@@ -212,8 +212,15 @@ int main() {
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Filter);
         live.apply_sample_soft(2);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::FiltEnv);
-        live.apply_sample_shift_soft(0); // Loop Lock toggle
+        live.apply_sample_shift_soft(0); // Loop Lock toggle (real secondary)
         assert(live.loop_lock.load());
+        // Shift+B2/B3 no longer fake Launch/FiltEnv jumps — cycle pages; NOTE ON stays Shift+Chop.
+        const bool note_before = live.focus().sample_note_on;
+        live.apply_sample_shift_soft(1);
+        assert(live.focus().sample_note_on == note_before);
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch
+               || SampleSub(live.sample_sub.load()) == SampleSub::PitchEnv
+               || SampleSub(live.sample_sub.load()) == SampleSub::Launch);
         live.enter_chop_page();
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Chop);
         live.enter_chop_page(); // toggle off

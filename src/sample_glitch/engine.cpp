@@ -714,9 +714,10 @@ void Engine::apply_sample_soft(unsigned soft_index) {
 
 void Engine::apply_sample_shift_soft(unsigned soft_index) {
     soft_index = std::min(soft_index, 2u);
-    // Stock Shift+soft secondaries (+ glitch Launch on B2).
+    // Only real secondaries. Fake Launch / FiltEnv Shift labels removed (Ash) —
+    // NOTE ON is Shift+Chop; FiltEnv is normal B3 cycle.
     if (soft_index == 0) {
-        // Loop Lock: keep loop_point glued to start.
+        // Loop Lock: keep loop_point glued to start (status toast; chips stay normal).
         const bool on = !loop_lock.load();
         loop_lock.store(on);
         if (on) {
@@ -726,18 +727,8 @@ void Engine::apply_sample_shift_soft(unsigned soft_index) {
         set_status(on ? "Loop Lock ON" : "Loop Lock OFF");
         return;
     }
-    if (soft_index == 1) {
-        // Jump to Play page + toggle SAMPLE NOTE ON (stock-ish secondary).
-        soft_col1.store(2);
-        soft_active_col.store(1);
-        set_sample_sub(SampleSub::Launch);
-        toggle_sample_note_on();
-        return;
-    }
-    // B3 secondary: jump to Filt Env (stock secondary of Filter column).
-    soft_col2.store(1);
-    soft_active_col.store(2);
-    set_sample_sub(SampleSub::FiltEnv);
+    // B2/B3: no fake Shift secondary — same as unshifted soft.
+    apply_sample_soft(soft_index);
 }
 
 void Engine::apply_seq_soft(unsigned soft_index) {

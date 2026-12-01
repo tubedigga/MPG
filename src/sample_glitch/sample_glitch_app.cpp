@@ -759,10 +759,10 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             engine_.set_status("PitchEnv decay");
             break;
         case sg::PadPage::Launch:
-            // Sample loop mode (One-shot/Forward/Ping-pong) — not pad launch.
-            voice.loop_mode = sg::LoopMode(discrete3(t));
-            push_live();
-            engine_.set_status(sg::loop_mode_name(voice.loop_mode));
+            // Play is pad launch / quant — not a second sample-loop editor (Ash).
+            pad.launch_quant = sg::LaunchQuant(std::min(5, int(t * 6.f)));
+            pad.use_global_quant = false;
+            engine_.set_status(std::string("quant ") + sg::quant_name(pad.launch_quant));
             break;
         case sg::PadPage::Filter:
             voice.filter_reso = t;
@@ -832,11 +832,8 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             engine_.set_status("PitchEnv sustain");
             break;
         case sg::PadPage::Launch:
-            pad.use_global_quant = t < 0.5f;
-            if (!pad.use_global_quant)
-                pad.launch_quant = sg::LaunchQuant(std::min(5, int(t * 6.f)));
-            engine_.set_status(pad.use_global_quant ? "quant GLOBAL"
-                : std::string("quant ") + sg::quant_name(pad.launch_quant));
+            pad.use_global_quant = t >= 0.5f;
+            engine_.set_status(pad.use_global_quant ? "quant GLOBAL" : "quant LOCAL");
             break;
         case sg::PadPage::Filter:
             // K3 = Env Depth (not “loop”). 0 → static cutoff; up → FiltEnv amount.
@@ -1017,12 +1014,9 @@ void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const 
 
 void SampleGlitchApp::draw_sample_column_chips(juce::Graphics& g) {
     // Soft chips = labeled columns with stock three-dot subpage cues — not a mid badge.
-    const bool shift = engine_.shift.load();
+    // Shift does NOT relabel to fake LpLock/Launch/FiltEnv chips (Ash) — only real
+    // secondaries get a label. Shift+B1 Loop Lock keeps normal Trim/Mix/Amp chips.
     const int active_col = int(engine_.soft_active_col.load() % 3u);
-    if (shift) {
-        draw_soft_labels(g, "LpLock\n*.*", "Launch\n*.*", "FiltEnv\n*.*", active_col);
-        return;
-    }
     if (sg::SampleSub(engine_.sample_sub.load()) == sg::SampleSub::Chop) {
         // CHOP hardware overlay — still label the three soft columns.
         draw_soft_labels(g, "CHOP\n***", "TUNE\n*. ", "FILT\n*. ", 0);
@@ -1224,6 +1218,23 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
         return;
     }
 
+    if (page == sg::PadPage::Launch) {
+        // Play: small pad-launch cue only — no giant mid block / no second loop editor (Ash).
+        g.setColour(pad.sample_note_on ? juce::Colour(0xff3b82f6) : juce::Colour(0xfff5d000));
+        g.setFont(14.0f);
+        g.drawText(pad.sample_note_on ? "NOTE ON" : "ONE SHOT", 8, 48, 160, 18,
+                   juce::Justification::centredLeft, false);
+        g.setColour(juce::Colour(0xff8aa0b8));
+        g.setFont(11.0f);
+        g.drawText("Shift+Chop", 200, 48, 112, 18, juce::Justification::centredRight, false);
+        if (engine_.auto_record.load()) {
+            g.setColour(juce::Colour(0xffef4444));
+            g.setFont(10.0f);
+            g.drawText("REC", 280, 66, 30, 12, juce::Justification::centredRight, false);
+        }
+        return;
+    }
+
     if (page == sg::PadPage::Pitch || page == sg::PadPage::PitchEnv) {
         // Mid = pitch-env graph (not duplicated SEM/FIN/OCT). Larger on PitchEnv page.
         const bool large = page == sg::PadPage::PitchEnv;
@@ -1291,19 +1302,6 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
         char pct[40];
         std::snprintf(pct, sizeof(pct), "CUT %.0f%%", double(cutoff_viz * 100.f));
         g.drawText(pct, 18, 142, 280, 24, juce::Justification::centred, false);
-        return;
-    }
-
-    if (page == sg::PadPage::Launch) {
-        // Play page = pad launch gate only (Shift+Chop). Loop mode lives on K2 / Loop btn.
-        g.setColour(pad.sample_note_on ? juce::Colour(0xff3b82f6) : juce::Colour(0xfff5d000));
-        g.setFont(22.0f);
-        g.drawText(pad.sample_note_on ? "NOTE ON" : "ONE SHOT", 18, 122, 284, 36,
-                   juce::Justification::centred, false);
-        g.setColour(juce::Colour(0xff8aa0b8));
-        g.setFont(12.0f);
-        g.drawText("pad launch · Shift+Chop", 18, 164, 284, 16,
-                   juce::Justification::centred, false);
         return;
     }
 
@@ -1459,10 +1457,12 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
     std::snprintf(pads_run, sizeof(pads_run), "P%d  %d bpm", focus + 1, int(engine_.clock.tempo()));
     g.drawText(pads_run, 8, 32, 304, 14, juce::Justification::centredLeft, false);
 
-    // Trim/Chop: big wave (Chop mid cleared). Mix: shrink wave for mixer/VU.
+    // Trim/Chop/Play: big wave (Chop/Play mid cleared of giant blocks). Mix: shrink for VU.
     // PitchEnv: skip wave — large pitch-env graph owns mid.
     if (page == sg::PadPage::Chop) {
         draw_waveform(g, 8, 48, 304, 140); // chops later; wave owns the page now
+    } else if (page == sg::PadPage::Launch) {
+        draw_waveform(g, 8, 70, 304, 118); // Play: useful wave + small launch cue
     } else if (page == sg::PadPage::Trim) {
         draw_waveform(g, 8, 48, 304, 100);
     } else if (page == sg::PadPage::Mix) {
@@ -1513,10 +1513,10 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
         }
         break;
     case sg::PadPage::Launch:
+        // Level + quant only — sample loop stays on Trim / Loop button (Ash).
         std::snprintf(k1, sizeof(k1), "LVL\n%.2f", double(pad.level));
-        std::snprintf(k2, sizeof(k2), "LOOP\n%s", sg::loop_mode_name(voice.loop_mode));
-        std::snprintf(k3, sizeof(k3), "QNT\n%s",
-                      pad.use_global_quant ? "GLB" : sg::quant_name(pad.launch_quant));
+        std::snprintf(k2, sizeof(k2), "QNT\n%s", sg::quant_name(pad.launch_quant));
+        std::snprintf(k3, sizeof(k3), "GLB\n%s", pad.use_global_quant ? "ON" : "OFF");
         break;
     case sg::PadPage::Filter:
         std::snprintf(k1, sizeof(k1), "CUT\n%.0f%%", double(voice.filter_base * 100.f));
