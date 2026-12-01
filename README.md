@@ -38,7 +38,14 @@ git submodule update --init
 ./scripts/deploy-to-sd.sh
 ```
 
-Cloud agents could not finish an aarch64 JUCE build here (qemu `exec format error`). Build on the iMac.
+For **FW 1.4** if redeploy still drops to stock after Yes:
+
+```sh
+./scripts/check-sd-card.sh
+./scripts/mac-rebuild-sample-base.sh   # Docker Desktop on iMac
+```
+
+Cloud agents cannot aarch64-build here (qemu `exec format error`).
 
 ## Docs
 
