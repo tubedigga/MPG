@@ -6,6 +6,7 @@
 #include "sample_glitch/voice.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdint>
 #include <memory>
@@ -655,6 +656,10 @@ struct PadCell {
     int fx_catalog = 1;           // wheel cursor in InsertFx suite (skip Off at 0 for assign)
     PadFxView fx_view = PadFxView::Slots;
 
+    // Sample Select raw preview (not pad trim/pitch/filter/FX).
+    bool browser_preview_ = false;
+    std::atomic<float> preview_gain {0.85f};
+
     std::shared_ptr<const LoadedSample> sample_ptr() const {
         return std::atomic_load_explicit(&sample, std::memory_order_acquire);
     }
@@ -705,6 +710,7 @@ struct PadCell {
     void trigger_clip(float velocity, unsigned host_sr, const SeqStep* step_locks = nullptr) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
+        browser_preview_ = false;
         sync_edit_to_voice();
         VoiceParams params = voice;
         if (step_locks) params = apply_step_locks(params, *step_locks);
@@ -717,24 +723,39 @@ struct PadCell {
     void trigger_audition(float velocity, unsigned host_sr, bool /*choke_audit*/ = true) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
+        browser_preview_ = false;
         sync_edit_to_voice();
         for (auto& v : voices) v.force_stop();
         voices[k_clip_voices].note_on(std::move(keep), voice, velocity, host_sr);
     }
 
-    // Browser preview only — local params; never writes pad loop/amp/launch.
-    void trigger_preview(std::shared_ptr<const LoadedSample> preview, float velocity,
+    // Browser preview — whole raw file; ignore pad trim/pitch/filter/FX (Ash).
+    // Gain is live via preview_gain (right knob); never writes pad edit state.
+    void trigger_preview(std::shared_ptr<const LoadedSample> preview, float /*velocity*/,
                          unsigned host_sr) {
         if (!preview || !preview->ok()) return;
-        VoiceParams params = voice;
+        VoiceParams params {}; // defaults: start→end, unity pitch, filter open
         params.loop_mode = LoopMode::OneShot;
         params.amp_mode = AmpEnvMode::Adsr;
         params.amp_attack_ms = 1.f;
-        params.amp_decay_ms = 180.f;
-        params.amp_sustain = 0.f; // preview-only local copy
-        params.amp_release_ms = 40.f;
+        params.amp_decay_ms = 1.f;
+        params.amp_sustain = 1.f; // hold through whole file (OneShot ends at end)
+        params.amp_release_ms = 20.f;
+        params.filter_mode = FilterEnvMode::Off;
+        params.filter_base = 1.f;
+        params.filter_amount = 0.f;
+        params.pitch_env_mode = PitchEnvMode::Off;
+        params.pitch_env_amount = 0.f;
+        params.level = 1.f;
+        browser_preview_ = true;
         for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
-        voices[k_clip_voices].note_on(std::move(preview), params, velocity, host_sr);
+        voices[k_clip_voices].note_on(std::move(preview), params, 1.f, host_sr);
+    }
+
+    void set_preview_gain(float g) { preview_gain.store(std::clamp(g, 0.05f, 1.f)); }
+    void clear_browser_preview() {
+        browser_preview_ = false;
+        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
     }
 
     // Legacy helper used by tests / seq audition when clip idle.
@@ -748,12 +769,21 @@ struct PadCell {
     }
 
     float render_voices(unsigned host_sr = 44100) {
-        float sum = 0.f;
-        for (auto& v : voices) {
-            if (v.active()) sum += v.process();
+        float pad_sum = 0.f;
+        float preview_sum = 0.f;
+        for (unsigned i = 0; i < k_clip_voices; ++i) {
+            if (voices[i].active()) pad_sum += voices[i].process();
         }
-        sum *= std::clamp(level, 0.f, 1.f);
-        return fx_chain.process(sum, inserts, host_sr);
+        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) {
+            if (!voices[i].active()) continue;
+            const float s = voices[i].process();
+            if (browser_preview_) preview_sum += s;
+            else pad_sum += s;
+        }
+        pad_sum *= std::clamp(level, 0.f, 1.f);
+        pad_sum = fx_chain.process(pad_sum, inserts, host_sr);
+        // Raw preview: no pad level / inserts; live gain from right knob.
+        return pad_sum + preview_sum * preview_gain.load();
     }
 
     void reorder_insert(int direction) {

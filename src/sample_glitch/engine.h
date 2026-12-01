@@ -76,7 +76,11 @@ public:
     std::atomic<uint8_t> browser_return_primary {uint8_t(PrimaryMode::Sample)};
     std::atomic<uint8_t> browser_return_page {uint8_t(PadPage::Trim)};
     std::atomic<uint8_t> browser_return_sample_sub {uint8_t(SampleSub::Trim)};
-    std::atomic<float> preview_volume {0.85f}; // Shift+knob/wheel in browser
+    std::atomic<float> preview_volume {0.85f}; // browser right knob (K3)
+    // Mid-screen assign flash: name + "assign to pad N" after wheel-click load.
+    std::atomic<int> assign_banner_pad {0}; // 1-based pad; 0 = idle
+    std::atomic<uint64_t> assign_banner_ns {0};
+    std::array<char, 48> assign_banner_name {{}};
 
     // Load queue: MIDI asks, service fulfills, audio swaps shared_ptr.
     std::mutex load_lock;
@@ -92,7 +96,9 @@ public:
     void browser_up();
     void browser_move(int delta); // scroll + wheel preview of focused file
     void browser_activate(); // wheel click: enter folder / .. OR load WAV onto pad
-    void nudge_preview_volume(float delta01); // Shift+knob/wheel in browser
+    void set_preview_volume(float v01); // browser K3 — live gain, no Shift+wheel
+    void nudge_preview_volume(float delta01); // kept for tests / absolute deltas
+    void flash_assign_banner(std::string_view name, int pad0);
     void queue_load_file(int pad, const std::string& path);
     void queue_preview_file(int pad, const std::string& path);
     void queue_demo_if_empty();

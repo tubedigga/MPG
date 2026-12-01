@@ -38,12 +38,8 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
         return;
     }
     auto page = sg::PadPage(engine_.page.load());
-    // Browser first — never fall through to pitch nudge.
+    // Browser first — never fall through to pitch nudge. No Shift+wheel vol (Ash).
     if (page == sg::PadPage::Browser) {
-        if (engine_.shift.load()) {
-            engine_.nudge_preview_volume(float(delta) * 0.05f);
-            return;
-        }
         engine_.browser_move(delta);
         return;
     }
@@ -400,15 +396,10 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
     }
     knobs_synced_ = true;
 
-    // Browser: Shift+knob = preview volume (Ash).
-    if (page == sg::PadPage::Browser
-        && (control == SurfaceControl::K1 || control == SurfaceControl::K2
-            || control == SurfaceControl::K3)) {
-        if (engine_.shift.load()) {
-            engine_.preview_volume.store(std::clamp(input.value / 127.f, 0.05f, 1.f));
-            engine_.set_status("preview vol "
-                               + std::to_string(int(engine_.preview_volume.load() * 100.f)) + "%");
-        }
+    // Browser: right knob (K3) = preview volume — no Shift (Ash).
+    if (page == sg::PadPage::Browser) {
+        if (control == SurfaceControl::K3)
+            engine_.set_preview_volume(input.value / 127.f);
         return;
     }
 
@@ -1586,41 +1577,72 @@ void SampleGlitchApp::draw_browser(juce::Graphics& g) {
     g.setColour(juce::Colour(0xffe8eef8));
     g.setFont(14.0f);
     char title[96];
-    std::snprintf(title, sizeof(title), "%s  ·  Pad %d  ·  vol %d%%",
-                  shown.c_str(), engine_.focused.load() + 1,
-                  int(engine_.preview_volume.load() * 100.f));
+    std::snprintf(title, sizeof(title), "%s  ·  Pad %d",
+                  shown.c_str(), engine_.focused.load() + 1);
     g.drawText(title, 8, 32, 304, 18, juce::Justification::centredLeft, false);
 
-    const int row_h = 22;
-    const int top = 52;
-    const int visible = 8;
-    int start = std::max(0, cursor - visible / 2);
-    if (start + visible > int(entries.size()))
-        start = std::max(0, int(entries.size()) - visible);
-    for (int row = 0; row < visible; ++row) {
-        int idx = start + row;
-        if (idx >= int(entries.size())) break;
-        const auto& e = entries[size_t(idx)];
-        const bool sel = idx == cursor;
-        const int y = top + row * row_h;
-        if (sel) {
-            g.setColour(juce::Colour(0xffff8c28));
-            g.fillRect(4, y, 312, row_h);
-            g.setColour(juce::Colour(0xff0a0e14));
-        } else {
-            g.setColour(e.is_folder ? juce::Colour(0xff38bdf8) : juce::Colour(0xff8aa0b8));
-        }
-        g.setFont(sel ? 16.0f : 15.0f);
-        juce::String label = (e.is_folder ? (e.name == ".." ? ".." : std::string("/ ") + e.name)
-                                         : std::string("  ") + e.name);
-        g.drawText(label, 10, y, 300, row_h, juce::Justification::centredLeft, false);
+    // Wheel-click assign flash: sample name + "assign to pad N" (Ash).
+    const int assign_pad = engine_.assign_banner_pad.load();
+    bool show_assign = false;
+    if (assign_pad > 0) {
+        const uint64_t set_ns = engine_.assign_banner_ns.load();
+        const auto now_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+        constexpr uint64_t k_flash_ns = 1600ull * 1000ull * 1000ull;
+        if (now_ns >= set_ns && now_ns - set_ns <= k_flash_ns) show_assign = true;
+        else engine_.assign_banner_pad.store(0);
     }
-    if (entries.empty()) {
-        g.setColour(juce::Colour(0xff8aa0b8));
+    if (show_assign) {
+        g.setColour(juce::Colour(0xcc0a0e14));
+        g.fillRoundedRectangle(16.f, 78.f, 288.f, 64.f, 5.f);
+        g.setColour(juce::Colour(0xffff8c28));
+        g.drawRoundedRectangle(16.f, 78.f, 288.f, 64.f, 5.f, 2.f);
+        g.setColour(juce::Colour(0xffe8eef8));
+        g.setFont(16.0f);
+        g.drawText(engine_.assign_banner_name.data(), 24, 84, 272, 24,
+                   juce::Justification::centred, false);
         g.setFont(14.0f);
-        g.drawText("Empty — add WAV/AIFF under Sample Library/", 10, 100, 300, 40,
-                   juce::Justification::centredLeft, true);
+        g.setColour(juce::Colour(0xffff8c28));
+        char asg[40];
+        std::snprintf(asg, sizeof(asg), "assign to pad %d", assign_pad);
+        g.drawText(asg, 24, 112, 272, 22, juce::Justification::centred, false);
+    } else {
+        const int row_h = 20;
+        const int top = 52;
+        const int visible = 6;
+        int start = std::max(0, cursor - visible / 2);
+        if (start + visible > int(entries.size()))
+            start = std::max(0, int(entries.size()) - visible);
+        for (int row = 0; row < visible; ++row) {
+            int idx = start + row;
+            if (idx >= int(entries.size())) break;
+            const auto& e = entries[size_t(idx)];
+            const bool sel = idx == cursor;
+            const int y = top + row * row_h;
+            if (sel) {
+                g.setColour(juce::Colour(0xffff8c28));
+                g.fillRect(4, y, 312, row_h);
+                g.setColour(juce::Colour(0xff0a0e14));
+            } else {
+                g.setColour(e.is_folder ? juce::Colour(0xff38bdf8) : juce::Colour(0xff8aa0b8));
+            }
+            g.setFont(sel ? 15.0f : 14.0f);
+            juce::String label = (e.is_folder ? (e.name == ".." ? ".." : std::string("/ ") + e.name)
+                                             : std::string("  ") + e.name);
+            g.drawText(label, 10, y, 300, row_h, juce::Justification::centredLeft, false);
+        }
+        if (entries.empty()) {
+            g.setColour(juce::Colour(0xff8aa0b8));
+            g.setFont(14.0f);
+            g.drawText("Empty — add WAV/AIFF under Sample Library/", 10, 100, 300, 40,
+                       juce::Justification::centredLeft, true);
+        }
     }
+
+    char k3[40];
+    std::snprintf(k3, sizeof(k3), "preview volume\n%d%%",
+                  int(engine_.preview_volume.load() * 100.f));
+    draw_knob_strip(g, "—", "—", k3);
 }
 
 void SampleGlitchApp::draw_global(juce::Graphics& g) {

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -117,11 +118,13 @@ void Engine::open_browser() {
     page.store(uint8_t(PadPage::Browser));
     const int focus = focused.load();
     set_status("Sample Library → Pad " + std::to_string(focus + 1)
-               + " · scroll=preview · click=enter/load · B1=Back");
+               + " · scroll=preview · click=assign · K3=vol · B1=Back");
+    set_preview_volume(preview_volume.load());
     maybe_preview_cursor();
 }
 
 void Engine::browser_back() {
+    for (auto& p : pads) p.clear_browser_preview();
     const auto pri = PrimaryMode(browser_return_primary.load());
     if (pri == PrimaryMode::Seq) {
         enter_seq_mode();
@@ -192,10 +195,29 @@ void Engine::maybe_preview_cursor() {
     queue_preview_file(focused.load(), chosen.path);
 }
 
-void Engine::nudge_preview_volume(float delta01) {
-    float v = std::clamp(preview_volume.load() + delta01, 0.05f, 1.f);
+void Engine::set_preview_volume(float v01) {
+    const float v = std::clamp(v01, 0.05f, 1.f);
     preview_volume.store(v);
-    set_status("preview vol " + std::to_string(int(v * 100.f)) + "%");
+    for (auto& p : pads) p.set_preview_gain(v);
+    set_status("preview volume " + std::to_string(int(v * 100.f)) + "%");
+}
+
+void Engine::nudge_preview_volume(float delta01) {
+    set_preview_volume(preview_volume.load() + delta01);
+}
+
+void Engine::flash_assign_banner(std::string_view name, int pad0) {
+    const int pad_n = std::clamp(pad0, 0, int(k_num_pads) - 1) + 1;
+    const size_t n = std::min(name.size(), assign_banner_name.size() - 1);
+    if (n) std::memcpy(assign_banner_name.data(), name.data(), n);
+    assign_banner_name[n] = '\0';
+    assign_banner_pad.store(pad_n);
+    assign_banner_ns.store(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count()));
+    char line[96];
+    std::snprintf(line, sizeof(line), "%s  assign to pad %d",
+                  assign_banner_name.data(), pad_n);
+    set_status(line);
 }
 
 void Engine::browser_activate() {
@@ -245,7 +267,9 @@ void Engine::browser_activate() {
         return;
     }
     // Commit assign; stay in browser — Soft B1 Back returns to prior screen.
-    queue_load_file(focused.load(), chosen.path);
+    const int pad = focused.load();
+    flash_assign_banner(chosen.name, pad);
+    queue_load_file(pad, chosen.path);
     page.store(uint8_t(PadPage::Browser));
 }
 
@@ -254,7 +278,6 @@ void Engine::queue_load_file(int pad_index, const std::string& path) {
     pending_load.kind = LoadRequestKind::File;
     pending_load.pad = std::clamp(pad_index, 0, int(k_num_pads) - 1);
     pending_load.path = path;
-    set_status("load " + std::filesystem::path(path).filename().string());
 }
 
 void Engine::queue_preview_file(int pad_index, const std::string& path) {
@@ -287,7 +310,9 @@ bool Engine::service_loads() {
         if (pad < 0 || pad >= int(k_num_pads) || !sample || !sample->ok()) return;
         std::atomic_store_explicit(&live_samples[size_t(pad)], sample, std::memory_order_release);
         pads[size_t(pad)].load(sample);
-        set_status(pads[size_t(pad)].name + " ← " + sample->name);
+        // Clear raw preview once the pad owns the file.
+        pads[size_t(pad)].clear_browser_preview();
+        flash_assign_banner(sample->name, pad);
     };
 
     if (req.kind == LoadRequestKind::Demo) {
@@ -326,10 +351,12 @@ bool Engine::service_loads() {
         return true;
     }
     if (req.kind == LoadRequestKind::Preview) {
-        if (req.pad >= 0 && req.pad < int(k_num_pads))
+        if (req.pad >= 0 && req.pad < int(k_num_pads)) {
+            pads[size_t(req.pad)].set_preview_gain(preview_volume.load());
             pads[size_t(req.pad)].trigger_preview(
                 loaded, preview_volume.load(), clock.sample_rate());
-        set_status("preview " + loaded->name + " · click=load · Shift+knob=vol");
+        }
+        set_status("preview " + loaded->name + " · K3=preview volume · click=assign");
         return true;
     }
     assign(req.pad, loaded);

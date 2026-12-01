@@ -336,7 +336,11 @@ int main() {
         }
         br.browser_activate(); // queue load — stay in browser; B1 Back exits
         assert(sg::PadPage(br.page.load()) == sg::PadPage::Browser);
+        assert(br.assign_banner_pad.load() == br.focused.load() + 1);
+        assert(std::string(br.assign_banner_name.data()).find(".wav") != std::string::npos
+               || br.assign_banner_name[0] != '\0');
         br.service_loads(); // clear pending File so later previews can queue
+        assert(br.assign_banner_pad.load() == br.focused.load() + 1);
         br.browser_back();
         assert(sg::PadPage(br.page.load()) == sg::PadPage::Filter);
 
@@ -536,6 +540,31 @@ int main() {
         assert(std::fabs(tp.clock.tempo() - 121.1f) < 1e-3f);
         tp.toggle_tempo_overlay();
         assert(!tp.tempo_overlay.load());
+    }
+
+    // Sample Select preview: K3 volume API + assign banner wording.
+    {
+        Engine pv;
+        pv.audio_opened(44100);
+        pv.set_preview_volume(0.42f);
+        assert(std::fabs(pv.preview_volume.load() - 0.42f) < 1e-3f);
+        assert(std::fabs(pv.focus().preview_gain.load() - 0.42f) < 1e-3f);
+        pv.flash_assign_banner("kick_raw.wav", 0);
+        assert(pv.assign_banner_pad.load() == 1);
+        assert(std::string(pv.assign_banner_name.data()) == "kick_raw.wav");
+        assert(pv.status_text().find("assign to pad 1") != std::string::npos);
+        assert(pv.status_text().find("kick_raw.wav") != std::string::npos);
+        // Pad trim must not leak into preview VoiceParams (raw whole file).
+        pv.focus().voice.start = 0.4f;
+        pv.focus().voice.end = 0.5f;
+        pv.focus().voice.transpose_semitones = 12.f;
+        auto demo = std::make_shared<sg::LoadedSample>(sg::synth_demo("kick"));
+        pv.focus().trigger_preview(demo, 1.f, 44100);
+        assert(pv.focus().browser_preview_);
+        // Render a few blocks — must produce audio (sustain holds whole file).
+        assert(render_peak(pv, 2048) > 1e-4f);
+        pv.focus().clear_browser_preview();
+        assert(!pv.focus().browser_preview_);
     }
 
     // Brace double duplicates inside brace and pushes later steps; trim condenses.
