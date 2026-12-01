@@ -387,7 +387,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         voice.end = std::clamp(t, 0.f, 1.f);
         push_live();
     };
-    auto discrete5 = [](float t) { return std::clamp(int(t * 4.999f), 0, 4); };
+    auto discrete3 = [](float t) { return std::clamp(int(t * 2.999f), 0, 2); };
     auto auto_for_knob = [&](SurfaceControl c) -> int {
         // Map active page + knob → AutoParam, or -1 if not recorded.
         if (page == sg::PadPage::Trim || page == sg::PadPage::Chop) {
@@ -629,10 +629,8 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             engine_.set_status("Fine");
             break;
         case sg::PadPage::Launch:
-            // Sample loop mode (fwd/pp/…) — not pad ONE SHOT/NOTE ON.
-            voice.loop_mode = sg::LoopMode(discrete5(t));
-            if (voice.loop_mode == sg::LoopMode::Scrub && voice.loop_length_ms <= 0.f)
-                voice.loop_length_ms = 40.f;
+            // Sample loop mode (One-shot/Forward/Ping-pong) — not pad launch.
+            voice.loop_mode = sg::LoopMode(discrete3(t));
             push_live();
             engine_.set_status(sg::loop_mode_name(voice.loop_mode));
             break;
@@ -675,9 +673,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             push_live();
             break;
         case sg::PadPage::Chop:
-            voice.loop_mode = sg::LoopMode(discrete5(t));
-            if (voice.loop_mode == sg::LoopMode::Scrub && voice.loop_length_ms <= 0.f)
-                voice.loop_length_ms = 40.f;
+            voice.loop_mode = sg::LoopMode(discrete3(t));
             push_live();
             break;
         case sg::PadPage::Mix:

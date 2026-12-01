@@ -124,7 +124,7 @@ public:
     void half_speed();   // Shift+Pad6 → focused clip
     void double_speed(); // Shift+Pad7 → focused clip
     void cycle_launch_mode(int pad);
-    // Sample playback loop (OneShot→Forward→PingPong→Wrap→Scrub). Audible; not a stub.
+    // Sample playback loop (OneShot→Forward→PingPong). Loop point = return when looping.
     void cycle_sample_loop(int pad);
 
     // Primary SAMPLE / SEQ modes — never stop clips.

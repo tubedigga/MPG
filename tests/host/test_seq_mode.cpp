@@ -412,13 +412,13 @@ int main() {
         assert(later > 1e-4f); // still audible under sustain + Forward
     }
 
-    // Loop labels + loop-point in Ping-pong / Wrap / Scrub (not one-shot no-ops).
+    // Loop labels + loop-point in Forward / Ping-pong (Wrap/Scrub removed).
     {
         assert(std::string(sg::loop_mode_name(sg::LoopMode::OneShot)) == "One-shot");
-        assert(std::string(sg::loop_mode_name(sg::LoopMode::Forward)) == "Fwd");
+        assert(std::string(sg::loop_mode_name(sg::LoopMode::Forward)) == "Forward");
         assert(std::string(sg::loop_mode_name(sg::LoopMode::PingPong)) == "Ping-pong");
-        assert(std::string(sg::loop_mode_name(sg::LoopMode::Wrap)).find("Wrap") != std::string::npos);
-        assert(std::string(sg::loop_mode_name(sg::LoopMode::Scrub)).find("Scrub") != std::string::npos);
+        assert(sg::clamp_loop_mode(3) == sg::LoopMode::PingPong); // legacy Wrap→clamp
+        assert(sg::clamp_loop_mode(4) == sg::LoopMode::PingPong); // legacy Scrub→clamp
 
         Engine lp;
         lp.audio_opened(44100);
@@ -438,17 +438,20 @@ int main() {
         assert(std::isfinite(peak) && peak > 1e-5f);
         assert(p.voices[sg::k_clip_voices].active());
 
-        p.voice.loop_mode = sg::LoopMode::Wrap;
-        p.sync_edit_to_voice();
-        peak = render_peak(lp, 22050);
-        assert(p.voices[sg::k_clip_voices].active());
-
-        p.voice.loop_mode = sg::LoopMode::Scrub;
-        p.voice.loop_length_ms = 30.f;
+        p.voice.loop_mode = sg::LoopMode::Forward;
         p.sync_edit_to_voice();
         peak = render_peak(lp, 22050);
         assert(p.voices[sg::k_clip_voices].active());
         assert(peak > 1e-5f);
+
+        // Cycle is 3 modes only.
+        p.voice.loop_mode = sg::LoopMode::OneShot;
+        lp.cycle_sample_loop(0);
+        assert(p.voice.loop_mode == sg::LoopMode::Forward);
+        lp.cycle_sample_loop(0);
+        assert(p.voice.loop_mode == sg::LoopMode::PingPong);
+        lp.cycle_sample_loop(0);
+        assert(p.voice.loop_mode == sg::LoopMode::OneShot);
     }
 
     // Stock-style knob automation: Record writes playhead step; Erase clears param.

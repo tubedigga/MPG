@@ -10,20 +10,23 @@
 
 namespace sg {
 
-enum class LoopMode : uint8_t { OneShot, Forward, PingPong, Wrap, Scrub };
+// Ash: One-shot / Forward / Ping-pong only. Wrap & Scrub removed.
+enum class LoopMode : uint8_t { OneShot, Forward, PingPong };
 enum class AmpEnvMode : uint8_t { Adsr, LoopAd, LoopFull };
 enum class FilterEnvMode : uint8_t { Off, Adsr, LoopAd, LoopFull };
 // Pitch env: Off | one-shot exponential drop (kick-from-noise) | loopable segment (glitch).
 enum class PitchEnvMode : uint8_t { Off, Decay, Loop };
 
+inline LoopMode clamp_loop_mode(int v) {
+    return LoopMode(std::clamp(v, 0, int(LoopMode::PingPong)));
+}
+
 // Clear cycle labels — never “loop one shot”.
 inline const char* loop_mode_name(LoopMode m) {
     switch (m) {
     case LoopMode::OneShot: return "One-shot";
-    case LoopMode::Forward: return "Fwd";
+    case LoopMode::Forward: return "Forward";
     case LoopMode::PingPong: return "Ping-pong";
-    case LoopMode::Wrap: return "Wrap";
-    case LoopMode::Scrub: return "Scrub";
     }
     return "?";
 }
@@ -138,12 +141,7 @@ public:
         const float start = std::clamp(params_.start, 0.f, 1.f);
         const float end = std::clamp(params_.end, 0.f, 1.f);
         pos_ = start * (n - 1.f);
-        if (params_.loop_mode == LoopMode::Scrub && params_.loop_length_ms > 0.f) {
-            float len = params_.loop_length_ms * 0.001f * float(raw->sample_rate ? raw->sample_rate : 44100);
-            scrub_end_ = pos_ + std::max(1.f, len);
-        } else {
-            scrub_end_ = end * (n - 1.f);
-        }
+        scrub_end_ = end * (n - 1.f);
     }
 
     void note_off() {
@@ -197,7 +195,8 @@ public:
         const float b = end * (n - 1.f);
         float lo = std::min(a, b), hi = std::max(a, b);
         if (hi <= lo + 1.f) hi = std::min(n - 1.f, lo + 1.f);
-        // Blue loop marker (Trim K3) — used by Fwd / Ping-pong / Wrap / Scrub.
+        // Blue loop marker (Trim K3): whenever looping, region is loop-point→end
+        // (or start→end when loop_point sits at/near start). Same for Forward + Ping-pong.
         float loop_ret = std::clamp(loop_u * (n - 1.f), lo, hi);
         if (loop_ret >= hi - 0.5f) loop_ret = lo;
 
@@ -214,40 +213,15 @@ public:
             if (dir_ < 0 && pos_ <= lo) { active_.store(false, std::memory_order_release); return 0.f; }
             break;
         case LoopMode::Forward:
-            // Play to end, jump to loop marker (not always start).
+            // Loop-point→end (or start→end if loop_point == start).
             if (pos_ > hi) pos_ = loop_ret;
             if (pos_ < loop_ret) pos_ = loop_ret;
             break;
         case LoopMode::PingPong: {
-            // Bounce between loop marker and end — loop point must matter.
+            // Bounce loop-point↔end (same region as Forward).
             const float ping_lo = loop_ret;
             if (pos_ >= hi) { pos_ = hi; dir_ = -std::fabs(dir_ == 0.f ? 1.f : dir_); }
             if (pos_ <= ping_lo) { pos_ = ping_lo; dir_ = std::fabs(dir_ == 0.f ? 1.f : dir_); }
-            break;
-        }
-        case LoopMode::Wrap: {
-            // Continuous fractional wrap in [loop_ret, hi] — not a one-shot stop.
-            float span = hi - loop_ret;
-            if (span < 1.f) span = std::max(1.f, hi - lo);
-            if (pos_ > hi) {
-                pos_ = loop_ret + std::fmod(pos_ - hi, span);
-                if (pos_ < loop_ret) pos_ = loop_ret;
-            } else if (pos_ < loop_ret) {
-                pos_ = hi - std::fmod(loop_ret - pos_, span);
-                if (pos_ > hi) pos_ = hi;
-            }
-            break;
-        }
-        case LoopMode::Scrub: {
-            // Micro-loop from loop marker for loop_length_ms (default 40 ms).
-            const float len_ms = params_.loop_length_ms > 1.f ? params_.loop_length_ms : 40.f;
-            const float win = std::max(1.f, len_ms * 0.001f * float(sr));
-            float s_lo = loop_ret;
-            float s_hi = std::min(hi, s_lo + win);
-            if (s_hi <= s_lo + 1.f) s_hi = std::min(n - 1.f, s_lo + 1.f);
-            scrub_end_ = s_hi;
-            if (pos_ > s_hi) pos_ = s_lo + std::fmod(pos_ - s_hi, std::max(1.f, s_hi - s_lo));
-            if (pos_ < s_lo) pos_ = s_lo;
             break;
         }
         }

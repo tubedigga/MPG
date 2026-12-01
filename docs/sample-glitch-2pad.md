@@ -16,18 +16,18 @@ Host tests: `make -C tests/host`
 | System | Control | Behaviour |
 | --- | --- | --- |
 | **Launch** | Shift+Chop | ONE SHOT vs NOTE ON (gate). Never mutates sample loop or amp shape. |
-| **Sample loop** | Loop button | **One-shot → Fwd → Ping-pong → Wrap → Scrub** (clear labels; never “loop one shot”). |
+| **Sample loop** | Loop button | **One-shot → Forward → Ping-pong** only (Wrap/Scrub removed). |
 | **Env loop** | Amp Shift+K1 | ADSR / ENV LOOP AD / ENV LOOP using real A/D/S/R. |
 
 ### Sample loop modes
 
 | Mode | Behaviour |
 | --- | --- |
-| **One-shot** | Play start→end once (no loop marker). |
-| **Fwd** | At end, jump to **loop point** (blue / Trim K3). |
-| **Ping-pong** | Bounce between **loop point** and end. |
-| **Wrap** | Continuous fractional wrap in [loop point, end]. |
-| **Scrub** | Micro-loop from loop point for `loop_length_ms` (default 40 ms). |
+| **One-shot** | Play start→end once (loop point unused). |
+| **Forward** | Loop **loop-point→end** (or **start→end** when loop point sits at start). |
+| **Ping-pong** | Bounce **loop-point↔end** (same region as Forward). |
+
+Independent loop point (Trim K3 / blue) is the default return whenever looping — no separate wrap mode.
 
 ## Knob automation (stock)
 
@@ -56,4 +56,4 @@ Root = SD **`Sample Library`** (capital S, space, Library) — not empty `Sample
 
 ## Layout (~2″)
 
-Soft chips → waveform → mid status/graph → large knob values (SEM/FIN/OCT …). Palette: reds/greens/oranges/yellows/blues on cool charcoal (no brown/pink). **Trim**: larger wave + **single** current loop mode (One-shot *or* Fwd/… — never sticky launch ONE SHOT under it). **Chop**: big wave, tiny loop corner only (chop points later). **Mix**: shrunk wave + mixer/VU. **Play**: pad launch NOTE ON / ONE SHOT only.
+Soft chips → waveform → mid status/graph → large knob values (SEM/FIN/OCT …). Palette: reds/greens/oranges/yellows/blues on cool charcoal (no brown/pink). **Trim**: larger wave + **single** current loop mode (One-shot *or* Forward/Ping-pong — never sticky launch ONE SHOT under it). **Chop**: big wave, tiny loop corner only (chop points later). **Mix**: shrunk wave + mixer/VU. **Play**: pad launch NOTE ON / ONE SHOT only.

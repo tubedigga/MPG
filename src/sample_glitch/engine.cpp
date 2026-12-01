@@ -729,12 +729,10 @@ void Engine::cycle_launch_mode(int pad_index) {
 }
 
 void Engine::cycle_sample_loop(int pad_index) {
-    // Loop button: sample playback mode only. Never touches launch or amp env.
+    // Loop button: One-shot → Forward → Ping-pong. Never touches launch or amp env.
     auto& p = pad(pad_index);
     auto& v = p.voice;
-    v.loop_mode = LoopMode((uint8_t(v.loop_mode) + 1) % 5);
-    if (v.loop_mode == LoopMode::Scrub && v.loop_length_ms <= 0.f)
-        v.loop_length_ms = 40.f;
+    v.loop_mode = LoopMode((uint8_t(clamp_loop_mode(int(v.loop_mode))) + 1) % 3);
     // Live param push only — no note_on / choke / amp or launch latch.
     p.sync_edit_to_voice();
     set_status(loop_mode_name(v.loop_mode));
@@ -1194,7 +1192,7 @@ bool Engine::load_project() {
         } else if (key == "loop") {
             int v = 0;
             in >> v;
-            pads[size_t(cur)].voice.loop_mode = LoopMode(std::clamp(v, 0, 4));
+            pads[size_t(cur)].voice.loop_mode = clamp_loop_mode(v); // drop legacy Wrap/Scrub
         } else if (key == "start") {
             float s = 0, e = 1;
             std::string end_key;
