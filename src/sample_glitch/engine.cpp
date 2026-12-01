@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+#include "sample_glitch/engine.h"
+#include <cmath>
+#include <filesystem>
+
+namespace sg {
+namespace {
+float main_volume_gain_local(uint8_t value) {
+    float position = (value > 127 ? 127 : value) / 127.0f;
+    return position * position;
+}
+} // namespace
+
+Engine::Engine() {
+    for (unsigned i = 0; i < k_num_pads; ++i) {
+        pads[i].index = i;
+        pads[i].name = "Pad " + std::to_string(i + 1);
+        pads[i].clip.ensure_length(16);
+        // Seed a simple 4-on-the-floor-ish lane on pad 1; offbeat chatter on pad 2.
+        if (i == 0) {
+            for (unsigned s = 0; s < 16; s += 4) pads[i].clip.steps[s].on = true;
+            pads[i].launch_mode = LaunchMode::Toggle;
+        } else {
+            pads[i].clip.steps[2].on = true;
+            pads[i].clip.steps[6].on = true;
+            pads[i].clip.steps[10].on = true;
+            pads[i].clip.steps[14].on = true;
+            pads[i].launch_mode = LaunchMode::OneShot;
+            pads[i].voice.loop_mode = LoopMode::Forward;
+            pads[i].voice.amp_mode = AmpEnvMode::LoopAd;
+            pads[i].voice.amp_loop_ms = 45.f;
+            pads[i].voice.filter_mode = FilterEnvMode::LoopAd;
+            pads[i].voice.filter_base = 0.35f;
+            pads[i].voice.filter_amount = 0.8f;
+            pads[i].voice.filter_loop_ms = 70.f;
+            pads[i].voice.start = 0.05f;
+            pads[i].voice.end = 0.55f;
+        }
+    }
+    refresh_card();
+    queue_demo_if_empty();
+}
+
+void Engine::refresh_card() {
+    std::lock_guard<std::mutex> guard(browser_lock);
+    card = discover_card();
+    if (browser_folder.empty()) browser_folder = card.default_folder;
+    browser_entries = list_browser_folder(browser_folder, card, true);
+    browser_cursor.store(0);
+    browser_dirty.store(false);
+    if (!card.card_top.empty())
+        status_line = "card " + card.card_top;
+    else
+        status_line = "no card — demos";
+}
+
+void Engine::open_browser() {
+    refresh_card();
+    page.store(uint8_t(PadPage::Browser));
+    status_line = "Browse samples";
+}
+
+void Engine::browser_up() {
+    std::lock_guard<std::mutex> guard(browser_lock);
+    if (browser_folder.empty()) return;
+    auto parent = std::filesystem::path(browser_folder).parent_path().string();
+    if (!card.card_top.empty() && browser_folder == card.card_top) return;
+    if (!card.card_top.empty() && parent.size() < card.card_top.size()) parent = card.card_top;
+    browser_folder = parent.empty() ? card.card_top : parent;
+    browser_entries = list_browser_folder(browser_folder, card, true);
+    browser_cursor.store(0);
+}
+
+void Engine::browser_move(int delta) {
+    std::lock_guard<std::mutex> guard(browser_lock);
+    if (browser_entries.empty()) return;
+    int n = int(browser_entries.size());
+    int cur = browser_cursor.load();
+    cur = (cur + delta) % n;
+    if (cur < 0) cur += n;
+    browser_cursor.store(cur);
+}
+
+void Engine::browser_activate() {
+    BrowserEntry chosen;
+    {
+        std::lock_guard<std::mutex> guard(browser_lock);
+        int cur = browser_cursor.load();
+        if (cur < 0 || cur >= int(browser_entries.size())) return;
+        chosen = browser_entries[size_t(cur)];
+        if (chosen.is_folder) {
+            browser_folder = chosen.path;
+            browser_entries = list_browser_folder(browser_folder, card, true);
+            browser_cursor.store(0);
+            status_line = chosen.name;
+            return;
+        }
+    }
+    queue_load_file(focused.load(), chosen.path);
+    page.store(uint8_t(PadPage::SampleEdit));
+}
+
+void Engine::queue_load_file(int pad_index, const std::string& path) {
+    std::lock_guard<std::mutex> guard(load_lock);
+    pending_load.kind = LoadRequestKind::File;
+    pending_load.pad = std::clamp(pad_index, 0, int(k_num_pads) - 1);
+    pending_load.path = path;
+    status_line = "load " + std::filesystem::path(path).filename().string();
+}
+
+void Engine::queue_demo_if_empty() {
+    std::lock_guard<std::mutex> guard(load_lock);
+    // Always seed demos at boot; file loads replace them.
+    pending_load.kind = LoadRequestKind::Demo;
+    pending_load.pad = -1; // means both
+    pending_load.path.clear();
+}
+
+bool Engine::service_loads() {
+    LoadRequest req;
+    {
+        std::lock_guard<std::mutex> guard(load_lock);
+        req = pending_load;
+        pending_load.kind = LoadRequestKind::None;
+    }
+    if (req.kind == LoadRequestKind::None) return false;
+
+    auto assign = [&](int pad, std::shared_ptr<const LoadedSample> sample) {
+        if (pad < 0 || pad >= int(k_num_pads) || !sample || !sample->ok()) return;
+        live_samples[size_t(pad)] = sample;
+        pads[size_t(pad)].load(sample);
+        status_line = pads[size_t(pad)].name + " ← " + sample->name;
+    };
+
+    if (req.kind == LoadRequestKind::Demo) {
+        assign(0, std::make_shared<LoadedSample>(synth_demo("kick")));
+        assign(1, std::make_shared<LoadedSample>(synth_demo("glitch")));
+        // Prefer card files when present (first wav in default folder).
+        std::lock_guard<std::mutex> guard(browser_lock);
+        auto entries = list_browser_folder(card.default_folder, card, false);
+        std::vector<std::string> files;
+        for (const auto& e : entries)
+            if (!e.is_folder) files.push_back(e.path);
+        if (!files.empty()) {
+            auto a = std::make_shared<LoadedSample>(load_audio_file(files[0]));
+            if (a->ok()) assign(0, a);
+            if (files.size() > 1) {
+                auto b = std::make_shared<LoadedSample>(load_audio_file(files[1]));
+                if (b->ok()) assign(1, b);
+            } else if (a->ok()) {
+                assign(1, a);
+            }
+        }
+        return true;
+    }
+
+    auto loaded = std::make_shared<LoadedSample>(load_audio_file(req.path));
+    if (!loaded->ok()) {
+        status_line = "fail " + loaded->error;
+        return true;
+    }
+    assign(req.pad, loaded);
+    return true;
+}
+
+void Engine::audio_opened(unsigned rate) {
+    clock.set_sample_rate(rate);
+}
+
+void Engine::apply_due_launches() {
+    PendingLaunch due[4];
+    unsigned n = clock.pop_due(due, 4);
+    for (unsigned i = 0; i < n; ++i) {
+        auto& p = pads[size_t(due[i].pad)];
+        p.clip.playing = due[i].want_on;
+        if (!due[i].want_on) {
+            p.clip.last_tick_step = -1;
+            p.release_all();
+        }
+    }
+}
+
+void Engine::render(float* interleaved_stereo, unsigned frames) {
+    apply_due_launches();
+    const unsigned sr = clock.sample_rate();
+    const double spb = clock.samples_per_beat();
+    const double frames_per_16th = spb * 0.25;
+
+    for (unsigned i = 0; i < frames; ++i) {
+        // Per-pad clip sequencers: independent lengths, tempo-locked.
+        if (clock.running() && frames_per_16th > 1.0) {
+            const int64_t abs = clock.sample_pos() + i;
+            for (auto& p : pads) {
+                if (!p.clip.playing || p.clip.muted || p.clip.length == 0) continue;
+                const double step_f = double(abs) / frames_per_16th;
+                const int step = int(std::floor(step_f)) % int(p.clip.length);
+                if (step != p.clip.last_tick_step) {
+                    p.clip.last_tick_step = step;
+                    p.clip.step_index = unsigned(step);
+                    const auto& st = p.clip.steps[size_t(step)];
+                    if (st.on) p.trigger(st.velocity, sr, false);
+                }
+            }
+        }
+
+        float mix = 0.f;
+        for (auto& p : pads) mix += p.render_voices();
+        float g = main_volume_gain_local(main_volume.load());
+        mix = std::clamp(mix * g, -0.95f, 0.95f);
+        interleaved_stereo[2 * i] = mix;
+        interleaved_stereo[2 * i + 1] = mix;
+    }
+    clock.advance(frames);
+}
+
+void Engine::pad_press(int pad_index, float velocity) {
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    focused.store(pad_index);
+    auto& p = pads[size_t(pad_index)];
+    p.held = true;
+    const unsigned sr = clock.sample_rate();
+
+    switch (p.launch_mode) {
+    case LaunchMode::Gate:
+        p.trigger(velocity, sr, true);
+        break;
+    case LaunchMode::OneShot: {
+        // Gate stays on with sustain 0 so attack→decay speaks once.
+        VoiceParams snap = p.voice;
+        snap.amp_mode = AmpEnvMode::Adsr;
+        snap.amp_sustain = 0.f;
+        snap.amp_decay_ms = std::max(snap.amp_decay_ms, 120.f);
+        Voice* slot = &p.voices[0];
+        for (auto& v : p.voices) {
+            if (!v.active()) { slot = &v; break; }
+        }
+        if (p.sample) slot->note_on(p.sample.get(), snap, velocity, sr);
+        break;
+    }
+    case LaunchMode::Toggle:
+        p.clip_want_on = !p.clip.playing;
+        clock.schedule(pad_index, p.clip_want_on, p.launch_quant, p.use_global_quant);
+        if (p.clip_want_on && quant_beats(p.use_global_quant ? clock.global_quant() : p.launch_quant) <= 0.f)
+            p.clip.playing = true;
+        if (!p.clip_want_on && quant_beats(p.use_global_quant ? clock.global_quant() : p.launch_quant) <= 0.f) {
+            p.clip.playing = false;
+            p.clip.last_tick_step = -1;
+            p.release_all();
+        }
+        break;
+    }
+}
+
+void Engine::pad_release(int pad_index) {
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    auto& p = pads[size_t(pad_index)];
+    p.held = false;
+    if (p.launch_mode == LaunchMode::Gate) p.release_all();
+}
+
+void Engine::half_length() { focus().clip.half(); }
+void Engine::double_length() { focus().clip.double_length(); }
+
+void Engine::cycle_launch_mode(int pad_index) {
+    auto& p = pad(pad_index);
+    p.launch_mode = LaunchMode((uint8_t(p.launch_mode) + 1) % 3);
+    status_line = p.name + " " + launch_name(p.launch_mode);
+}
+
+void Engine::toggle_step_at_cursor() {
+    auto& p = focus();
+    p.clip.toggle_step(unsigned(seq_cursor));
+}
+
+void Engine::nudge_edit(int which, float delta) {
+    auto& v = focus().voice;
+    if (which == 0) v.start = std::clamp(v.start + delta, 0.f, 1.f);
+    else if (which == 1) v.end = std::clamp(v.end + delta, 0.f, 1.f);
+    else if (which == 2) v.transpose_semitones = std::clamp(v.transpose_semitones + delta, -72.f, 72.f);
+    else if (which == 3) v.amp_loop_ms = std::clamp(v.amp_loop_ms + delta, 5.f, 2000.f);
+    focus().sync_edit_to_voice();
+}
+
+} // namespace sg

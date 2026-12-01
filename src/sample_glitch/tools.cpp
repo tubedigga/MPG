@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Offline tools the SD boot and device.py require before stopping stock.
 #include "sample_glitch/tools.h"
+#include "sample_glitch/engine.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <optional>
+#include <vector>
 
 namespace {
 
@@ -18,6 +20,13 @@ void little(std::ostream& out, unsigned value, int bytes) {
 int self_test(const std::string& wav_path) {
     constexpr unsigned rate = 44100;
     constexpr unsigned frames = rate; // 1 s
+    sg::Engine engine;
+    engine.audio_opened(rate);
+    engine.service_loads();
+    engine.pad_press(0, 1.f);
+    engine.pad_press(1, 0.9f);
+    engine.pads[0].clip.playing = true;
+
     std::ofstream file(wav_path, std::ios::binary);
     if (!file) {
         std::cerr << "sample-glitch: cannot create " << wav_path << '\n';
@@ -36,19 +45,22 @@ int self_test(const std::string& wav_path) {
     file.write("data", 4);
     little(file, frames * 4, 4);
 
-    double phase = 0;
     float peak = 0;
-    for (unsigned i = 0; i < frames; ++i) {
-        const float env = (i < 2000) ? i / 2000.0f : (i > frames - 4000) ? (frames - i) / 4000.0f : 1.0f;
-        const float s = float(std::sin(phase)) * 0.2f * env;
-        peak = std::max(peak, std::abs(s));
-        phase += 2.0 * 3.141592653589793 * 220.0 / rate;
-        if (phase > 2.0 * 3.141592653589793) phase -= 2.0 * 3.141592653589793;
-        const int16_t pcm = int16_t(s * 32767.0f);
-        little(file, uint16_t(pcm), 2);
-        little(file, uint16_t(pcm), 2);
+    std::vector<float> block(256);
+    unsigned written = 0;
+    while (written < frames) {
+        const unsigned n = std::min(128u, frames - written);
+        engine.render(block.data(), n);
+        for (unsigned i = 0; i < n; ++i) {
+            float s = block[2 * i];
+            peak = std::max(peak, std::abs(s));
+            const int16_t pcm = int16_t(std::clamp(s, -1.f, 1.f) * 32767.0f);
+            little(file, uint16_t(pcm), 2);
+            little(file, uint16_t(pcm), 2);
+        }
+        written += n;
     }
-    std::cout << "SELF_TEST peak=" << peak << '\n';
+    std::cout << "SELF_TEST peak=" << peak << " app=sample_glitch\n";
     if (!file.good() || peak < 0.01f) {
         std::cerr << "sample-glitch: self-test failed\n";
         return 1;

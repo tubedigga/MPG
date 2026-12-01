@@ -101,6 +101,9 @@ def main() -> None:
         f"App: {args.app}\n"
         "Deploy: ./scripts/deploy-to-sd.sh → /Volumes/MPC Sample/\n"
         "Overwrites existing autorun/ and autorun.sh (Ash confirmed OK).\n"
+        "Does not wipe stock Samples/. Optional demos: MPG/samples/\n"
+        "Browser opens Samples/ (preferred), samples/, MPG/samples, card top.\n"
+        "Sample Select = browser. Pads 1–2 = clip cells. Wheel push = stock.\n"
     )
     print(f"Wrote {out}")
 

@@ -8,3 +8,6 @@ __pycache__/
 base/build/
 *.o
 *.d
+
+tests/host/test_card_roots
+tests/host/test_sample_io

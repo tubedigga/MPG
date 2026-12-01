@@ -1,26 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Sample Glitch — first App on sample-base (2-pad vertical slice scaffold).
-// Chassis: keremimo/sample-base. Not pygame. Not EPICYCLE.
+// Sample Glitch — 2-pad clip cell app on sample-base.
 #pragma once
 #include "runtime/app.h"
-#include <array>
+#include "sample_glitch/engine.h"
 #include <atomic>
 
-// Hardware-proof / scaffold app: Hello on the SAMPLE display; pads 1–2
-// (and the rest) play short sine tones. Wheel push returns to stock
-// (runtime default). Build against sample-base as a submodule — see
-// docs/sample-autorun-path.md. Until that binary is built on a Mac with
-// Docker, packaging/sd-root ships upstream sample-base --app starter.
 class SampleGlitchApp : public App {
 public:
+    SampleGlitchApp();
+
     void render(const AudioBlock& input, AudioBlock& output) override;
+    void audio_opened(const AudioFormat& format) override;
     void surface(const SurfaceEvent& event) override;
     void lights(SurfaceLights& lights, Clock::time_point now) override;
     void draw(juce::Graphics& g) override;
+    void service(Hardware& hardware) override;
+    std::string status() const override;
+    std::string command_names() const override;
+    std::string command(const std::string& action, const std::string& argument, Hardware&) override;
 
 private:
-    std::array<std::atomic<float>, 16> loudness {};
-    struct Voice { double phase = 0; float level = 0; };
-    std::array<Voice, 16> voices {};
-    juce::Typeface::Ptr font;
+    void handle_button(SurfaceButton button, bool pressed);
+    void handle_control(SurfaceControl control, const SurfaceInput& input);
+    void draw_pad_page(juce::Graphics& g);
+    void draw_browser(juce::Graphics& g);
+    void draw_global(juce::Graphics& g);
+    void draw_waveform(juce::Graphics& g, int x, int y, int w, int h);
+
+    sg::Engine engine_;
+    juce::Typeface::Ptr font_;
+    std::atomic<uint64_t> last_card_returns_ {0};
+    bool knobs_synced_ = false;
 };

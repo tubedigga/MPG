@@ -3,51 +3,51 @@
 SAMPLE-class live glitch OS for the **Akai MPC Sample** — pad-as-clip-cell architecture.
 
 **Chassis: [sample-base](https://github.com/keremimo/sample-base) (AGPL).**  
-Not pygame. Not EPICYCLE. SD-card `autorun` only.
+Not pygame. Not EPICYCLE. SD-card `autorun` only. Stay on **FW 1.4.0.x**.
 
-## Hardware-proof package (run this first)
+## What runs
 
-`packaging/sd-root/` is a bootable SD layout using the upstream **sample-base v0.1.0** binary with `--app starter` (Hello screen + pad sine tones).
+2 identical pads (clip cells): waveform + edit, one-lane clip sequencer, launch modes
+(toggle / gate / one-shot), free-running master clock, global or per-pad launch quant.
+Micro-sound voice (huge pitch, looping envs, extreme loops).
 
-| Firmware | This zip |
+**Sample browser** (Sample Select) sees existing card audio:
+
+| Path on `/Volumes/MPC Sample/` | Role |
 | --- | --- |
-| **1.4.0.7 / 1.4.0.8** (Ash) | Multi-FW boot scripts; redeploy then Mac rebuild if needed |
-| **1.3.0.12** | Also accepted by the same worker |
+| `Samples/` | Stock SAMPLE layout (**preferred**) |
+| `samples/` | Lowercase variant |
+| `MPG/samples/` | Optional drop folder (demos seeded here) |
+| card top | Navigate anywhere else on the card |
 
-### iMac deploy (volume **MPC Sample**)
+WAV + AIFF. Built-in demos if nothing is found.
+
+## Mac deploy
 
 ```sh
 cd /path/to/MPG
-chmod +x scripts/deploy-to-sd.sh
-./scripts/deploy-to-sd.sh
-```
-
-- Mount path: `/Volumes/MPC Sample/`
-- **Overwrites** existing `autorun/` and `autorun.sh` (confirmed OK)
-- Eject → insert in SAMPLE → power on → Hello + pads → **wheel push** = stock
-
-Zip twin (also in the Project store): `dist/` via `./scripts/package-sd-zip.sh`
-
-## Own Sample Glitch binary (Mac + Docker)
-
-```sh
-git submodule add https://github.com/keremimo/sample-base.git base   # once
 git submodule update --init
-./scripts/build-sample-glitch.sh          # Docker linux/arm64
-./scripts/pack-sd-from-binary.sh build/sample-glitch
+chmod +x scripts/*.sh
+./scripts/mac-rebuild-sample-base.sh          # Docker → sample_glitch → SD
+# or, if packaging/sd-root already has a binary:
 ./scripts/deploy-to-sd.sh
 ```
 
-For **FW 1.4** if redeploy still drops to stock after Yes:
+- Volume: **`/Volumes/MPC Sample/`** (overwrite `autorun/` OK; `Samples/` kept)
+- Eject → SAMPLE → Dev Mode → **Yes**
+- Wheel push → stock
+
+FW 1.4 Hello-only fallback: `./scripts/mac-rebuild-sample-base.sh starter`
+
+## Host checks (no device)
 
 ```sh
-./scripts/check-sd-card.sh
-./scripts/mac-rebuild-sample-base.sh   # Docker Desktop on iMac
+make -C tests/host
+python3 scripts/gen-demo-wavs.py
 ```
-
-Cloud agents cannot aarch64-build here (qemu `exec format error`).
 
 ## Docs
 
-- Studio steps + FW notes: keep a copy at Project `docs/sample-autorun-path.md`
-- Product context: Sample Glitch 2-pad clip architecture (not SampQOL/DFOS clones)
+- `docs/sample-autorun-path.md` — FW 1.4 autorun / Yes→stock
+- `docs/sample-import-paths.md` — where Ash drops / browses samples
+- `docs/sample-glitch-2pad.md` — app controls
