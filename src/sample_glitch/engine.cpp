@@ -3,6 +3,7 @@
 #include "sample_glitch/sample_io.h"
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -497,6 +498,28 @@ std::string Engine::status_text() const {
     const unsigned epoch = status_epoch_.load(std::memory_order_acquire);
     const auto& buf = (epoch & 1u) ? status_buf1_ : status_buf0_;
     return std::string(buf.data());
+}
+
+void Engine::toggle_tempo_overlay() {
+    const bool on = !tempo_overlay.load();
+    tempo_overlay.store(on);
+    if (on) {
+        char line[48];
+        std::snprintf(line, sizeof(line), "TEMPO %.1f · wheel / Shift+wheel fine",
+                      double(clock.tempo()));
+        set_status(line);
+    } else {
+        set_status("tempo overlay off");
+    }
+}
+
+void Engine::nudge_tempo_from_wheel(int delta, bool fine) {
+    if (delta == 0) return;
+    const float step = fine ? 0.1f : 1.f;
+    clock.nudge_tempo(float(delta) * step);
+    char line[40];
+    std::snprintf(line, sizeof(line), "TEMPO %.1f BPM", double(clock.tempo()));
+    set_status(line);
 }
 
 void Engine::select_pad(int pad_index) {

@@ -522,6 +522,22 @@ int main() {
         assert(sg::PadPage(fx.page.load()) != sg::PadPage::PadFx);
     }
 
+    // Tap Tempo overlay: latch, wheel / fine, dismiss.
+    {
+        Engine tp;
+        tp.audio_opened(44100);
+        tp.clock.set_tempo(120.f);
+        assert(!tp.tempo_overlay.load());
+        tp.toggle_tempo_overlay();
+        assert(tp.tempo_overlay.load());
+        tp.nudge_tempo_from_wheel(1, false);
+        assert(std::fabs(tp.clock.tempo() - 121.f) < 1e-3f);
+        tp.nudge_tempo_from_wheel(1, true);
+        assert(std::fabs(tp.clock.tempo() - 121.1f) < 1e-3f);
+        tp.toggle_tempo_overlay();
+        assert(!tp.tempo_overlay.load());
+    }
+
     // Brace double duplicates inside brace and pushes later steps; trim condenses.
     {
         sg::ClipLane lane;

@@ -32,6 +32,11 @@ void SampleGlitchApp::render(const AudioBlock&, AudioBlock& output) {
 
 void SampleGlitchApp::handle_wheel_scroll(int delta) {
     if (delta == 0) return;
+    // Tap Tempo overlay latches wheel in any mode (Ash).
+    if (engine_.tempo_overlay.load()) {
+        engine_.nudge_tempo_from_wheel(delta, engine_.shift.load());
+        return;
+    }
     auto page = sg::PadPage(engine_.page.load());
     // Browser first — never fall through to pitch nudge.
     if (page == sg::PadPage::Browser) {
@@ -266,8 +271,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         engine_.set_status("clock stop");
         break;
     case B::TapTempo:
-        engine_.clock.nudge_tempo(0);
-        engine_.set_status("BPM " + std::to_string(int(engine_.clock.tempo())));
+        // Latch mid tempo overlay in any mode; press again to dismiss.
+        engine_.toggle_tempo_overlay();
         break;
     case B::Plus:
         if (page == sg::PadPage::PadFx) engine_.reorder_pad_fx_slot(1);
@@ -873,6 +878,8 @@ void SampleGlitchApp::lights(SurfaceLights& lights, Clock::time_point) {
     const bool pad_fx_on = sg::PadPage(engine_.page.load()) == sg::PadPage::PadFx;
     lights.button(SurfaceButton::PadFx, pad_fx_on ? ButtonLight::Bright : ButtonLight::Dim);
     lights.button(SurfaceButton::KnobFx, ButtonLight::Dim); // global send unimplemented
+    lights.button(SurfaceButton::TapTempo,
+                  engine_.tempo_overlay.load() ? ButtonLight::Bright : ButtonLight::Dim);
 
     for (unsigned pad = 0; pad < 16; ++pad) {
         if (pad >= sg::k_num_pads) { lights.pad(pad, Rgb {}); continue; }
@@ -1757,22 +1764,40 @@ void SampleGlitchApp::draw_pad_fx(juce::Graphics& g) {
     draw_knob_strip(g, k1, k2, k3);
 }
 
+void SampleGlitchApp::draw_tempo_overlay(juce::Graphics& g) {
+    // Mid-screen latch — large BPM; wheel / Shift+wheel fine (Ash).
+    if (!engine_.tempo_overlay.load()) return;
+    g.setColour(juce::Colour(0xcc0a0e14));
+    g.fillRoundedRectangle(24.f, 70.f, 272.f, 90.f, 6.f);
+    g.setColour(juce::Colour(0xffff8c28));
+    g.drawRoundedRectangle(24.f, 70.f, 272.f, 90.f, 6.f, 2.f);
+    g.setColour(juce::Colour(0xffe8eef8));
+    g.setFont(36.0f);
+    char bpm[24];
+    std::snprintf(bpm, sizeof(bpm), "%.1f", double(engine_.clock.tempo()));
+    g.drawText(bpm, 24, 78, 272, 44, juce::Justification::centred, false);
+    g.setFont(12.0f);
+    g.setColour(juce::Colour(0xff8aa0b8));
+    g.drawText("BPM  ·  wheel  ·  Shift+wheel fine  ·  Tap again = close",
+               24, 128, 272, 20, juce::Justification::centred, false);
+}
+
 void SampleGlitchApp::draw(juce::Graphics& g) {
     try {
         if (!font_) font_ = load_typeface();
         auto page = sg::PadPage(engine_.page.load());
         if (page == sg::PadPage::PadFx) {
             draw_pad_fx(g);
-            draw_cleared_banner(g);
-            return;
+        } else {
+            // Cool charcoal — clear reds/greens/oranges/yellows/blues (no brown/pink).
+            g.fillAll(juce::Colour(0xff0a0e14));
+            if (page == sg::PadPage::Browser) draw_browser(g);
+            else if (page == sg::PadPage::Global) draw_global(g);
+            else if (page == sg::PadPage::Project) draw_project(g);
+            else if (engine_.in_seq_mode() || page == sg::PadPage::Sequencer) draw_seq_mode(g);
+            else draw_sample_mode(g);
         }
-        // Cool charcoal — clear reds/greens/oranges/yellows/blues (no brown/pink).
-        g.fillAll(juce::Colour(0xff0a0e14));
-        if (page == sg::PadPage::Browser) draw_browser(g);
-        else if (page == sg::PadPage::Global) draw_global(g);
-        else if (page == sg::PadPage::Project) draw_project(g);
-        else if (engine_.in_seq_mode() || page == sg::PadPage::Sequencer) draw_seq_mode(g);
-        else draw_sample_mode(g);
+        draw_tempo_overlay(g); // any mode
         // Top flash last so it sits above the graphic without covering mid content.
         draw_cleared_banner(g);
     } catch (const std::exception& e) {

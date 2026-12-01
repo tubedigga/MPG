@@ -49,6 +49,7 @@ private:
     void draw_global(juce::Graphics& g);
     void draw_project(juce::Graphics& g);
     void draw_pad_fx(juce::Graphics& g); // Pad FX insert editor (FUI white-on-black)
+    void draw_tempo_overlay(juce::Graphics& g); // Tap Tempo mid latch (any mode)
     void draw_waveform(juce::Graphics& g, int x, int y, int w, int h);
 
     sg::Engine engine_;

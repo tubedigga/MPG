@@ -44,6 +44,8 @@ public:
     std::atomic<uint8_t> page {uint8_t(PadPage::Trim)};
     std::atomic<uint8_t> main_volume {100};
     std::atomic<bool> shift {false};
+    // Tap Tempo latches a mid-screen BPM overlay in any mode (press again = dismiss).
+    std::atomic<bool> tempo_overlay {false};
     // Wheel-press arms this step for per-step param locks (-1 = pad defaults).
     std::atomic<int> lock_step {-1};
     // Stock SEQ RECORD: while armed + clip playing, knob moves write automation.
@@ -184,6 +186,8 @@ public:
     int seq_view_clamped() const;
     void set_status(std::string_view text);
     std::string status_text() const;
+    void toggle_tempo_overlay(); // Tap Tempo button
+    void nudge_tempo_from_wheel(int delta, bool fine); // overlay: wheel / Shift+wheel
     bool in_sample_mode() const { return PrimaryMode(primary.load()) == PrimaryMode::Sample; }
     bool in_seq_mode() const { return PrimaryMode(primary.load()) == PrimaryMode::Seq; }
     bool is_overlay_page() const {

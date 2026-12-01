@@ -51,6 +51,10 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 | Softs | Brace / Zoom / Lock. **Shift** shows secondaries; **Shift+B1 Trim** deletes outside brace and condenses the groove to the brace range. |
 | **Shift+DOUBLE** (Pad3) | Duplicate content inside the current brace; push following steps later; brace expands to both copies. Re-brace and double again as needed. |
 
+## Tap Tempo
+
+Press **Tap Tempo** in any mode to latch a mid-screen BPM overlay; press again to dismiss. **Wheel** = ±1 BPM; **Shift+wheel** = ±0.1 BPM. Tap Tempo LED lit while open.
+
 ## Pad FX / Knob FX
 
 | Button | Behaviour |
