@@ -82,13 +82,18 @@ public:
     int seq_cursor_clamped() const;
     void set_status(std::string_view text);
     std::string status_text() const;
+    // Pause clip sequencers when entering Seq note-entry (stops audio/MIDI races).
+    void enter_sequencer_page();
 
-    int seq_cursor = 0;
+    // MIDI + draw share this without locks — aligned atomic only.
+    std::atomic<int> seq_cursor {0};
 
 private:
-    // Fixed buffer avoids std::string realloc races between MIDI and draw threads.
-    mutable std::mutex status_lock_;
-    std::array<char, 96> status_buf_ {{'S','a','m','p','l','e',' ','G','l','i','t','c','h','\0'}};
+    // Lock-free double-buffer status: MIDI is SCHED_FIFO; never block it on a mutex
+    // held by the screen thread (priority-inversion / watchdog reboot candidate).
+    std::atomic<unsigned> status_epoch_ {0};
+    std::array<char, 96> status_buf0_ {{'S','a','m','p','l','e',' ','G','l','i','t','c','h','\0'}};
+    std::array<char, 96> status_buf1_ {{}};
 };
 
 } // namespace sg

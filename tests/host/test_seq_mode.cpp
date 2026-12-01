@@ -56,7 +56,7 @@ int main() {
     // Ash path: Seq mode + pad 2 note entry (index 1), with and without sample.
     {
         engine.pads[1].sample.reset();
-        engine.seq_cursor = 0;
+        engine.seq_cursor.store(0);
         engine.seq_pad_note_entry(1, 0.9f);
         assert(engine.focused.load() == 1);
         assert(engine.pads[1].clip.steps[0].on);
@@ -69,7 +69,7 @@ int main() {
     engine.queue_demo_if_empty();
     engine.service_loads();
     assert(engine.pads[1].sample && engine.pads[1].sample->ok());
-    engine.seq_cursor = 3;
+    engine.seq_cursor.store(3);
     engine.page.store(uint8_t(PadPage::Sequencer));
     const bool before = engine.pads[1].clip.steps[3].on;
     engine.seq_pad_note_entry(1, 1.f);
@@ -78,15 +78,15 @@ int main() {
     if (engine.pads[1].clip.steps[3].on) assert(peak > 0.001f);
 
     // Stale cursor after half-length: clamp + toggle safe.
-    engine.seq_cursor = 15;
+    engine.seq_cursor.store(15);
     engine.pads[1].clip.ensure_length(16);
     engine.half_length();
     assert(engine.seq_cursor_clamped() < int(engine.focus().clip.safe_length()));
     engine.toggle_step_at_cursor();
     engine.move_seq_cursor(1000);
     engine.move_seq_cursor(-1000);
-    assert(engine.seq_cursor >= 0);
-    assert(engine.seq_cursor < int(engine.focus().clip.safe_length()));
+    assert(engine.seq_cursor.load() >= 0);
+    assert(engine.seq_cursor.load() < int(engine.focus().clip.safe_length()));
 
     // Wheel/step helpers with forced empty length.
     engine.focus().clip.length = 0;
@@ -106,7 +106,7 @@ int main() {
     assert(PadPage(engine.page.load()) == PadPage::Sequencer);
     engine.pads[1].clip.playing = true;
     engine.clock.set_running(true);
-    engine.seq_cursor = 2;
+    engine.seq_cursor.store(2);
     engine.seq_pad_note_entry(1, 0.7f);
     peak = render_peak(engine, 4096);
     assert(std::isfinite(peak));

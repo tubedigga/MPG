@@ -202,7 +202,8 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
                 if (int(step) != p.clip.last_tick_step) {
                     p.clip.last_tick_step = int(step);
                     p.clip.step_index = step;
-                    const auto& st = p.clip.step_at(step);
+                    // Const access only — never ensure_length on the audio thread.
+                    const auto& st = static_cast<const ClipLane&>(p.clip).step_at(step);
                     if (st.on) p.trigger(st.velocity, sr, false);
                 }
             }
@@ -280,15 +281,32 @@ void Engine::seq_pad_note_entry(int pad_index, float velocity) {
 }
 
 void Engine::set_status(std::string_view text) {
-    std::lock_guard<std::mutex> guard(status_lock_);
-    const size_t n = std::min(text.size(), status_buf_.size() - 1);
-    if (n) std::memcpy(status_buf_.data(), text.data(), n);
-    status_buf_[n] = '\0';
+    // Write the inactive buffer, then publish with a release on the epoch.
+    const unsigned epoch = status_epoch_.load(std::memory_order_relaxed);
+    auto& buf = ((epoch + 1) & 1u) ? status_buf1_ : status_buf0_;
+    const size_t n = std::min(text.size(), buf.size() - 1);
+    if (n) std::memcpy(buf.data(), text.data(), n);
+    buf[n] = '\0';
+    status_epoch_.store(epoch + 1, std::memory_order_release);
 }
 
 std::string Engine::status_text() const {
-    std::lock_guard<std::mutex> guard(status_lock_);
-    return std::string(status_buf_.data());
+    const unsigned epoch = status_epoch_.load(std::memory_order_acquire);
+    const auto& buf = (epoch & 1u) ? status_buf1_ : status_buf0_;
+    return std::string(buf.data());
+}
+
+void Engine::enter_sequencer_page() {
+    page.store(uint8_t(PadPage::Sequencer));
+    // Stop clip sequencers so wheel/draw are not racing audio step triggers.
+    for (auto& p : pads) {
+        p.clip.playing = false;
+        p.clip.last_tick_step = -1;
+        p.clip_want_on = false;
+        p.release_all();
+    }
+    clamp_seq_cursor();
+    set_status("seq — wheel moves step");
 }
 
 void Engine::half_length() {
@@ -308,39 +326,49 @@ void Engine::cycle_launch_mode(int pad_index) {
 
 void Engine::clamp_seq_cursor() {
     const int len = int(focus().clip.safe_length());
-    if (len <= 0) { seq_cursor = 0; return; }
-    if (seq_cursor < 0 || seq_cursor >= len) seq_cursor = ((seq_cursor % len) + len) % len;
+    if (len <= 0) { seq_cursor.store(0, std::memory_order_relaxed); return; }
+    int cur = seq_cursor.load(std::memory_order_relaxed);
+    if (cur < 0 || cur >= len) {
+        cur = ((cur % len) + len) % len;
+        seq_cursor.store(cur, std::memory_order_relaxed);
+    }
 }
 
 int Engine::seq_cursor_clamped() const {
     const int len = int(pads[size_t(std::clamp(focused.load(), 0, int(k_num_pads) - 1))].clip.safe_length());
     if (len <= 0) return 0;
-    if (seq_cursor < 0 || seq_cursor >= len) return ((seq_cursor % len) + len) % len;
-    return seq_cursor;
+    int cur = seq_cursor.load(std::memory_order_relaxed);
+    if (cur < 0 || cur >= len) return ((cur % len) + len) % len;
+    return cur;
 }
 
 void Engine::move_seq_cursor(int delta) {
-    // Ash wheel-scroll path after Shift+pad focus — must never SIGFPE/SIGSEGV.
+    // HARD PATH (Ash wheel scroll): only touch an atomic int. No locks, no
+    // ensure_length, no status, no sample access — anything heavier rebooted the SAMPLE.
     if (delta == 0) return;
-    auto& c = focus().clip;
-    if (c.length == 0 || c.length > k_max_steps) c.ensure_length(16);
-    else c.ensure_length(c.safe_length());
-    const int len = int(c.safe_length());
-    if (len <= 0) { seq_cursor = 0; return; }
-    int cur = seq_cursor;
-    if (cur < 0 || cur >= len) cur = ((cur % len) + len) % len;
-    int64_t next = int64_t(cur) + int64_t(delta);
-    next %= int64_t(len);
-    if (next < 0) next += len;
-    seq_cursor = int(next);
+    const int fi = std::clamp(focused.load(std::memory_order_relaxed), 0, int(k_num_pads) - 1);
+    unsigned raw = pads[size_t(fi)].clip.length;
+    const int len = int(raw == 0 || raw > k_max_steps ? 16u : raw);
+    int cur = seq_cursor.load(std::memory_order_relaxed);
+    if (cur < 0 || cur >= len) cur = 0;
+    // Keep delta tiny (surface sends ±1..±63); avoid wild jumps from bad MIDI.
+    if (delta > 8) delta = 8;
+    if (delta < -8) delta = -8;
+    int next = cur + delta;
+    while (next < 0) next += len;
+    while (next >= len) next -= len;
+    seq_cursor.store(next, std::memory_order_relaxed);
 }
 
 void Engine::set_seq_cursor(int index) {
-    auto& c = focus().clip;
-    c.ensure_length(c.safe_length());
-    const int len = int(c.safe_length());
-    if (len <= 0) { seq_cursor = 0; return; }
-    seq_cursor = ((index % len) + len) % len;
+    const int fi = std::clamp(focused.load(std::memory_order_relaxed), 0, int(k_num_pads) - 1);
+    unsigned raw = pads[size_t(fi)].clip.length;
+    const int len = int(raw == 0 || raw > k_max_steps ? 16u : raw);
+    int next = index;
+    if (len <= 0) { seq_cursor.store(0, std::memory_order_relaxed); return; }
+    next %= len;
+    if (next < 0) next += len;
+    seq_cursor.store(next, std::memory_order_relaxed);
 }
 
 void Engine::toggle_step_at_cursor() {

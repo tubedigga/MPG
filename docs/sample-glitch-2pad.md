@@ -10,7 +10,7 @@ Each pad is a clip cell: one sample, waveform edit, one-lane sequencer, launch m
 | --- | --- |
 | Pad 1 / 2 | Perform/Edit: launch per mode · **Seq: note entry** (toggle step at wheel cursor on that pad’s lane) |
 | Shift + pad | Focus pad + cycle **Perform → Seq → Edit** (Seq first = note entry) |
-| Data wheel | Seq: scroll step · **press = enter/toggle** · Edit: pitch · Perform: pitch (press returns stock) |
+| Data wheel | Seq: scroll step (atomic) · **press = enter/toggle** · −/+ also nudge step · Edit: pitch · Perform: press returns stock |
 | Sample Select | Browser (stock `Samples/` first) |
 | SAMPLE | Global page (tempo + launch quant) |
 | LOOP | Cycle launch mode on focused pad |

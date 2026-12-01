@@ -5,6 +5,7 @@
 #include "surface/controls.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <exception>
 #include <string>
 
@@ -84,12 +85,13 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 // Shift+pad: focus + cycle Perform → Seq → Edit (Seq first for note entry).
                 engine_.focused.store(event.pad);
                 auto page = sg::cycle_focus_page(sg::PadPage(engine_.page.load()));
-                engine_.page.store(uint8_t(page));
-                engine_.clamp_seq_cursor();
-                const char* label = page == sg::PadPage::SampleEdit ? "edit"
-                    : page == sg::PadPage::Sequencer ? "seq"
-                    : "perform";
-                engine_.set_status(engine_.pad(event.pad).name + " " + label);
+                if (page == sg::PadPage::Sequencer) {
+                    engine_.enter_sequencer_page();
+                } else {
+                    engine_.page.store(uint8_t(page));
+                    const char* label = page == sg::PadPage::SampleEdit ? "edit" : "perform";
+                    engine_.set_status(engine_.pad(event.pad).name + " " + label);
+                }
                 return;
             }
             // Seq page: pad press = note entry (toggle step at cursor on that pad's lane).
@@ -146,14 +148,17 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         break;
     case B::Plus:
         if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(1.f);
-        else if (page == sg::PadPage::Sequencer) engine_.double_length();
-        else if (page == sg::PadPage::Browser) engine_.browser_move(1);
+        else if (page == sg::PadPage::Sequencer) {
+            // Length edit moves to Shift+Plus later; Plus steps the cursor as a wheel backup.
+            engine_.move_seq_cursor(1);
+        } else if (page == sg::PadPage::Browser) engine_.browser_move(1);
         else engine_.clock.cycle_global_quant(1);
         break;
     case B::Minus:
         if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(-1.f);
-        else if (page == sg::PadPage::Sequencer) engine_.half_length();
-        else if (page == sg::PadPage::Browser) engine_.browser_move(-1);
+        else if (page == sg::PadPage::Sequencer) {
+            engine_.move_seq_cursor(-1);
+        } else if (page == sg::PadPage::Browser) engine_.browser_move(-1);
         else engine_.clock.cycle_global_quant(-1);
         break;
     case B::Loop:
@@ -190,9 +195,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         engine_.focused.store((engine_.focused.load() + 1) % int(sg::k_num_pads));
         break;
     case B::Seq:
-        engine_.page.store(uint8_t(sg::PadPage::Sequencer));
-        engine_.clamp_seq_cursor();
-        engine_.set_status("seq note entry");
+        engine_.enter_sequencer_page();
         break;
     case B::Chop:
         engine_.page.store(uint8_t(sg::PadPage::SampleEdit));
@@ -330,50 +333,54 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
 
 void SampleGlitchApp::draw_pad_page(juce::Graphics& g) {
     auto page = sg::PadPage(engine_.page.load());
-    auto& pad = engine_.focus();
-    const int focus = engine_.focused.load();
+    const int focus = std::clamp(engine_.focused.load(), 0, int(sg::k_num_pads) - 1);
+    const auto& pad = engine_.pads[size_t(focus)];
 
+    // Prefer float setFont on the Seq redraw path — avoid FontOptions churn while wheel-scrolling.
     g.setColour(juce::Colour(0xffe8f0ea));
-    g.setFont(juce::Font(juce::FontOptions(font_).withHeight(18)));
+    g.setFont(18.0f);
     g.drawText("Sample Glitch", 8, 4, 180, 18, juce::Justification::centredLeft, false);
-    g.setFont(juce::Font(juce::FontOptions(font_).withHeight(12)));
+    g.setFont(12.0f);
     g.setColour(juce::Colour(0xff9bb0a4));
-    juce::String header = "P" + juce::String(focus + 1) + "  "
-        + juce::String(int(engine_.clock.tempo())) + "bpm  q:"
-        + sg::quant_name(engine_.clock.global_quant()) + (pad.use_global_quant ? "G" : "P");
+    char header[48];
+    std::snprintf(header, sizeof(header), "P%d  %dbpm", focus + 1, int(engine_.clock.tempo()));
     g.drawText(header, 160, 4, 152, 18, juce::Justification::centredRight, false);
 
-    draw_waveform(g, 8, 26, 304, 70);
+    // Seq page: skip waveform (heavy sample walk). Ash crash correlates with wheel→redraw.
+    if (page != sg::PadPage::Sequencer)
+        draw_waveform(g, 8, 26, 304, 70);
+    else {
+        g.setColour(juce::Colour(0xff15201c));
+        g.fillRect(8, 26, 304, 70);
+        g.setFont(11.0f);
+        g.setColour(juce::Colour(0xff8fa399));
+        g.drawText("SEQ note entry", 8, 50, 304, 20, juce::Justification::centred, false);
+    }
 
+    g.setFont(11.0f);
     g.setColour(juce::Colour(0xffc8d8ce));
-    g.setFont(juce::Font(juce::FontOptions(font_).withHeight(11)));
     auto sample = pad.sample_ptr();
-    juce::String edit = (sample ? juce::String(sample->name) : "empty")
-        + "  st " + juce::String(pad.voice.start, 2)
-        + " en " + juce::String(pad.voice.end, 2)
-        + "  " + juce::String(pad.voice.transpose_semitones, 1) + "st";
-    g.drawText(edit, 8, 98, 304, 14, juce::Justification::centredLeft, false);
+    g.drawText(sample ? sample->name.c_str() : "empty", 8, 98, 304, 14,
+               juce::Justification::centredLeft, false);
+    g.drawText(sg::launch_name(pad.launch_mode), 8, 112, 304, 14,
+               juce::Justification::centredLeft, false);
 
-    juce::String mode = juce::String(sg::launch_name(pad.launch_mode))
-        + "  loop " + juce::String(int(pad.voice.loop_mode))
-        + "  envL " + juce::String(int(pad.voice.amp_loop_ms)) + "ms";
-    g.drawText(mode, 8, 112, 304, 14, juce::Justification::centredLeft, false);
+    // Snapshot lane state to locals — no live concurrent mutation during fill.
+    const unsigned raw_len = pad.clip.length;
+    const unsigned len = (raw_len == 0 || raw_len > sg::k_max_steps) ? 16u : raw_len;
+    const unsigned show = std::min(len, 16u); // fewer rects = less JUCE work on wheel redraw
+    const int cursor = engine_.seq_cursor_clamped();
+    bool step_on[16] {};
+    for (unsigned i = 0; i < show; ++i) step_on[i] = pad.clip.steps[i].on;
 
-    // One-lane clip sequencer
     const int lane_y = 132;
     const int lane_h = 36;
     g.setColour(juce::Colour(0xff101816));
     g.fillRect(8, lane_y, 304, lane_h);
-    const unsigned len = std::max(1u, pad.clip.length);
-    const unsigned show = std::min(len, 32u);
     const float step_w = 304.f / float(show);
     for (unsigned i = 0; i < show; ++i) {
-        const bool on = pad.clip.steps[i].on;
-        const bool cur = int(i) == engine_.seq_cursor_clamped();
-        const bool play = pad.clip.playing && pad.clip.step_index == i;
-        g.setColour(play ? juce::Colour(0xffd4893a)
-                         : on ? juce::Colour(0xff2f8f74)
-                              : juce::Colour(0xff1a2a24));
+        const bool cur = int(i) == cursor;
+        g.setColour(step_on[i] ? juce::Colour(0xff2f8f74) : juce::Colour(0xff1a2a24));
         g.fillRect(8 + int(i * step_w) + 1, lane_y + 4, std::max(2, int(step_w) - 2), lane_h - 8);
         if (cur) {
             g.setColour(juce::Colour(0xffe8f0ea));
@@ -382,19 +389,15 @@ void SampleGlitchApp::draw_pad_page(juce::Graphics& g) {
     }
 
     g.setColour(juce::Colour(0xff8fa399));
-    g.setFont(juce::Font(juce::FontOptions(font_).withHeight(11)));
-    juce::String lane = "lane " + juce::String(int(len))
-        + (page == sg::PadPage::Sequencer
-               ? "  wheel=step  press=enter  pad=note  (−/+) len"
-               : "  Shift+pad → seq note entry");
-    if (pad.clip.playing) lane += "  PLAYING";
-    if (pad.clip.muted) lane += "  MUTE";
+    char lane[64];
+    std::snprintf(lane, sizeof(lane), "lane %u  step %d/%u  wheel/-/+  press=enter",
+                  len, cursor + 1, len);
     g.drawText(lane, 8, 172, 304, 14, juce::Justification::centredLeft, false);
 
     g.setColour(juce::Colour(0xff6f857c));
     g.drawText(engine_.status_text(), 8, 190, 304, 14, juce::Justification::centredLeft, false);
-    g.drawText("Shift+pad seq · wheel step/press enter · LOOP mode · Perform: wheel push stock",
-               8, 210, 304, 20, juce::Justification::centredLeft, false);
+    g.drawText("Shift+pad seq · wheel step · press enter", 8, 210, 304, 20,
+               juce::Justification::centredLeft, false);
 }
 
 void SampleGlitchApp::draw_browser(juce::Graphics& g) {
@@ -470,10 +473,19 @@ void SampleGlitchApp::draw_global(juce::Graphics& g) {
 }
 
 void SampleGlitchApp::draw(juce::Graphics& g) {
-    if (!font_) font_ = load_typeface();
-    g.fillAll(juce::Colour(0xff0c1210));
-    auto page = sg::PadPage(engine_.page.load());
-    if (page == sg::PadPage::Browser) draw_browser(g);
-    else if (page == sg::PadPage::Global) draw_global(g);
-    else draw_pad_page(g);
+    // Never let a draw fault kill the process (SAMPLE reboot). Prefer a blank frame.
+    try {
+        if (!font_) font_ = load_typeface();
+        g.fillAll(juce::Colour(0xff0c1210));
+        auto page = sg::PadPage(engine_.page.load());
+        if (page == sg::PadPage::Browser) draw_browser(g);
+        else if (page == sg::PadPage::Global) draw_global(g);
+        else draw_pad_page(g);
+    } catch (const std::exception& e) {
+        g.fillAll(juce::Colour(0xff0c1210));
+        g.setColour(juce::Colour(0xffff6666));
+        g.drawSingleLineText(juce::String("draw err: ") + e.what(), 8, 24);
+    } catch (...) {
+        g.fillAll(juce::Colour(0xff0c1210));
+    }
 }

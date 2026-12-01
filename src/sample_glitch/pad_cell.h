@@ -60,11 +60,11 @@ struct ClipLane {
         st.on = !st.on;
         if (st.on) st.velocity = std::clamp(vel, 0.f, 1.f);
     }
-    SeqStep& step_at(unsigned i) {
-        ensure_length(safe_length());
+    // Const accessors never write length (safe on the audio thread).
+    const SeqStep& step_at(unsigned i) const {
         return steps[wrap_index(i)];
     }
-    const SeqStep& step_at(unsigned i) const {
+    SeqStep& step_at(unsigned i) {
         return steps[wrap_index(i)];
     }
 };
