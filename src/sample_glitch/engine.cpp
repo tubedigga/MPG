@@ -1390,7 +1390,7 @@ bool Engine::save_project() {
             << p.voice.amp_sustain << " " << p.voice.amp_release_ms << "\n";
         out << "filt " << int(p.voice.filter_mode) << " " << p.voice.filter_base << " "
             << p.voice.filter_amount << " " << p.voice.filter_loop_ms << " "
-            << p.voice.filter_reso << "\n";
+            << p.voice.filter_reso << " " << int(p.voice.filter_type) << "\n";
         out << "level " << p.level << "\n";
         out << "len " << p.clip.safe_length() << " brace " << p.clip.safe_loop_start() << " "
             << p.clip.safe_loop_end() << "\n";
@@ -1503,8 +1503,13 @@ bool Engine::load_project() {
             }
         } else if (key == "filt") {
             int mode = 0;
-            float base = 1, amt = 0, ms = 90;
+            float base = 1, amt = 0, ms = 90, reso = 0.2f;
+            int ftype = 0;
             in >> mode >> base >> amt >> ms;
+            // Optional trailing reso + type (older projects omit type).
+            if (in >> reso) pads[size_t(cur)].voice.filter_reso = reso;
+            if (in >> ftype)
+                pads[size_t(cur)].voice.filter_type = clamp_filter_type(ftype);
             pads[size_t(cur)].voice.filter_mode = FilterEnvMode(std::clamp(mode, 0, 3));
             pads[size_t(cur)].voice.filter_base = base;
             pads[size_t(cur)].voice.filter_amount = amt;

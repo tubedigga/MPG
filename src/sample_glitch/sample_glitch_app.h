@@ -43,6 +43,9 @@ private:
     void draw_pitch_env_graph(juce::Graphics& g, int x, int y, int w, int h,
                               float a_ms, float d_ms, float sustain, float amount,
                               bool looping);
+    // Filter page 1 mid: frequency-response style curve for type/cut/reso.
+    void draw_filter_curve(juce::Graphics& g, int x, int y, int w, int h,
+                           sg::FilterType type, float cutoff01, float reso);
     void draw_mixer_vu(juce::Graphics& g, int x, int y, int w, int h);
     void draw_cleared_banner(juce::Graphics& g);
     void draw_browser(juce::Graphics& g);

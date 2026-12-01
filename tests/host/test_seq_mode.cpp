@@ -793,6 +793,48 @@ int main() {
         assert(std::fabs(mu.pads[0].voice.filter_base - 0.6f) < 1e-4f);
     }
 
+    // Filter type suite + soft chip; live wave-marker viz via apply_step_locks (Ash).
+    {
+        assert(std::string(sg::filter_type_name(sg::FilterType::LowPass)) == "LP");
+        assert(std::string(sg::filter_type_name(sg::FilterType::HighPass)) == "HP");
+        assert(std::string(sg::filter_type_name(sg::FilterType::BandPass)) == "BP");
+        assert(std::string(sg::filter_type_name(sg::FilterType::Notch)) == "NOTCH");
+        assert(sg::clamp_filter_type(-1) == sg::FilterType::LowPass);
+        assert(sg::clamp_filter_type(99) == sg::FilterType::Notch);
+        assert(std::string(sg::sample_soft_chip(SampleSub::Filter)) == "FILTER");
+
+        Engine ft;
+        ft.audio_opened(44100);
+        ft.service_loads();
+        ft.clock.set_running(true);
+        auto& pad = ft.pads[0];
+        pad.voice.filter_type = sg::FilterType::HighPass;
+        pad.voice.filter_base = 0.35f;
+        pad.voice.filter_reso = 0.4f;
+        pad.voice.start = 0.05f;
+        pad.voice.end = 0.95f;
+        pad.clip.ensure_length(8);
+        pad.clip.playing = true;
+        pad.clip.step_index = 2;
+        pad.clip.steps[2].set_auto(sg::AutoStart, 0.42f);
+        pad.clip.steps[2].set_auto(sg::AutoEnd, 0.77f);
+        pad.clip.steps[2].set_auto(sg::AutoFiltCut, 0.18f);
+        // Display-only live params for wave markers / knob strip (no audio path change).
+        const auto viz = sg::apply_step_locks(pad.voice, pad.clip.steps[pad.clip.step_index]);
+        assert(std::fabs(viz.start - 0.42f) < 1e-4f);
+        assert(std::fabs(viz.end - 0.77f) < 1e-4f);
+        assert(std::fabs(viz.filter_base - 0.18f) < 1e-4f);
+        assert(std::fabs(pad.voice.start - 0.05f) < 1e-4f); // base unchanged
+        assert(std::fabs(pad.voice.end - 0.95f) < 1e-4f);
+        assert(pad.voice.filter_type == sg::FilterType::HighPass);
+        // Type suite stays audible (finite) without a second playhead.
+        float peak = render_peak(ft, 2048);
+        assert(std::isfinite(peak));
+        pad.voice.filter_type = sg::FilterType::Notch;
+        peak = render_peak(ft, 2048);
+        assert(std::isfinite(peak));
+    }
+
     std::cout << "OK test_seq_mode\n";
     return 0;
 }

@@ -484,14 +484,15 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             return -1;
         }
         if (page == sg::PadPage::Filter) {
+            // CUT / RES / TYPE — type is not an automation lane.
             if (c == SurfaceControl::K1) return int(sg::AutoFiltCut);
             if (c == SurfaceControl::K2) return int(sg::AutoFiltReso);
-            if (c == SurfaceControl::K3) return int(sg::AutoFiltAmt);
             return -1;
         }
         if (page == sg::PadPage::FiltEnv) {
             if (c == SurfaceControl::K1) return int(sg::AutoFiltAtk);
             if (c == SurfaceControl::K2) return int(sg::AutoFiltDec);
+            // Shape not automated; Shift depth = AutoFiltAmt.
             return -1;
         }
         return -1;
@@ -633,11 +634,37 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
                 return;
             }
         }
-        if ((page == sg::PadPage::Filter || page == sg::PadPage::FiltEnv)
-            && control == SurfaceControl::K2) {
-            voice.filter_sustain = t;
-            push_live();
+        if (page == sg::PadPage::Filter) {
+            // Ash: Shift does nothing on Filter page 1 (CUT/RES/TYPE only).
             return;
+        }
+        if (page == sg::PadPage::FiltEnv) {
+            // Shift: sustain / release / depth (Ash).
+            if (control == SurfaceControl::K1) {
+                voice.filter_sustain = t;
+                push_live();
+                engine_.record_auto(sg::AutoFiltSus, voice.filter_sustain);
+                engine_.set_status("FiltEnv sustain");
+                return;
+            }
+            if (control == SurfaceControl::K2) {
+                voice.filter_release_ms = 5.f + t * 900.f;
+                push_live();
+                engine_.set_status("FiltEnv release");
+                return;
+            }
+            if (control == SurfaceControl::K3) {
+                voice.filter_amount = t;
+                if (t < 0.02f) {
+                    voice.filter_mode = sg::FilterEnvMode::Off;
+                } else if (voice.filter_mode == sg::FilterEnvMode::Off) {
+                    voice.filter_mode = sg::FilterEnvMode::Adsr;
+                }
+                push_live();
+                engine_.record_auto(sg::AutoFiltAmt, voice.filter_amount);
+                engine_.set_status(t < 0.02f ? "FiltEnv depth OFF" : "FiltEnv depth");
+                return;
+            }
         }
         // Fall through for other Shift+K on pages without a dedicated secondary.
     }
@@ -692,14 +719,14 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             push_live();
             break;
         case sg::PadPage::Filter:
-            // Always LP; cutoff is audible. Env mode lives on FiltEnv.
             voice.filter_base = t;
             push_live();
             engine_.set_status("Cutoff");
             break;
         case sg::PadPage::FiltEnv:
-            // Attack + ensure envelope is active (ADSR).
-            if (voice.filter_mode == sg::FilterEnvMode::Off)
+            // Attack. Depth lives on Shift+K3 (Ash).
+            if (voice.filter_mode == sg::FilterEnvMode::Off
+                && voice.filter_amount > 0.02f)
                 voice.filter_mode = sg::FilterEnvMode::Adsr;
             voice.filter_attack_ms = 0.5f + t * 400.f;
             push_live();
@@ -762,11 +789,11 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             engine_.set_status("Resonance");
             break;
         case sg::PadPage::FiltEnv:
-            if (voice.filter_mode == sg::FilterEnvMode::Off)
+            // Decay only — release is Shift+K2 (Ash).
+            if (voice.filter_mode == sg::FilterEnvMode::Off
+                && voice.filter_amount > 0.02f)
                 voice.filter_mode = sg::FilterEnvMode::Adsr;
             voice.filter_decay_ms = 5.f + t * 800.f;
-            voice.filter_release_ms = 5.f + t * 600.f;
-            // Looping env time when in LoopAd/LoopFull.
             voice.filter_loop_ms = 15.f + t * 485.f;
             push_live();
             break;
@@ -826,19 +853,16 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             voice.octave = std::clamp(std::round((t - 0.5f) * 12.f), -6.f, 6.f);
             push_live();
             break;
-        case sg::PadPage::Filter:
-            // K3 = Env Depth (not “loop”). 0 → static cutoff; up → FiltEnv amount.
-            voice.filter_amount = t;
-            if (t < 0.02f) {
-                voice.filter_mode = sg::FilterEnvMode::Off;
-            } else if (voice.filter_mode == sg::FilterEnvMode::Off) {
-                voice.filter_mode = sg::FilterEnvMode::Adsr;
-            }
+        case sg::PadPage::Filter: {
+            // K3 = filter type suite (LP/HP/BP/NOTCH) — not depth (Ash).
+            voice.filter_type = sg::clamp_filter_type(
+                int(t * float(int(sg::FilterType::Count) - 1) + 0.5f));
             push_live();
-            engine_.set_status(t < 0.02f ? "Filter static" : "Env Depth");
+            engine_.set_status(std::string("Filter ") + sg::filter_type_name(voice.filter_type));
             break;
+        }
         case sg::PadPage::FiltEnv: {
-            // K3 cycles env shape only — depth is Filter K3 (DEP). Never touch cutoff.
+            // K3 = env shape. Depth is Shift+K3. Never touch cutoff.
             const int shape = std::clamp(int(t * 3.999f), 0, 3);
             voice.filter_mode = sg::FilterEnvMode(shape);
             if (shape >= 2 && voice.filter_loop_ms < 20.f) voice.filter_loop_ms = 80.f;
@@ -941,10 +965,18 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
     if (!sample || sample->mono.empty() || w <= 2) return;
     const auto& data = sample->mono;
     const size_t n = data.size();
+    // Display-only live params: if start/end (etc.) are automated on the playhead
+    // step, markers follow that — no audio cost / no second playhead (Ash).
+    sg::VoiceParams viz = pad.voice;
+    if (pad.clip.playing) {
+        const unsigned step = pad.clip.step_index;
+        if (step < pad.clip.safe_length())
+            viz = sg::apply_step_locks(pad.voice, pad.clip.steps[step]);
+    }
     // Stock Shift+K zoom: narrow the visible window around start/end/loop.
     const float z = std::max({pad.zoom_start, pad.zoom_end, pad.zoom_loop});
     const float span = std::max(0.05f, 1.f - z * 0.92f);
-    float center = 0.5f * (pad.voice.start + pad.voice.end);
+    float center = 0.5f * (viz.start + viz.end);
     float view0 = std::clamp(center - span * 0.5f, 0.f, 1.f - span);
     float view1 = view0 + span;
     const int mid = y + h / 2;
@@ -970,12 +1002,12 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
         float t = (u - view0) / std::max(1e-4f, view1 - view0);
         return x + int(std::clamp(t, 0.f, 1.f) * float(w - 1));
     };
-    g.setColour(juce::Colour(0xffff8c28)); // start orange
-    g.drawVerticalLine(x_at(pad.voice.start), float(y), float(y + h));
+    g.setColour(juce::Colour(0xffff8c28)); // start orange — live automated if any
+    g.drawVerticalLine(x_at(viz.start), float(y), float(y + h));
     g.setColour(juce::Colour(0xffef4444)); // end red
-    g.drawVerticalLine(x_at(pad.voice.end), float(y), float(y + h));
+    g.drawVerticalLine(x_at(viz.end), float(y), float(y + h));
     g.setColour(juce::Colour(0xff3b82f6)); // loop blue
-    g.drawVerticalLine(x_at(pad.voice.loop_point), float(y + 2), float(y + h - 2));
+    g.drawVerticalLine(x_at(viz.loop_point), float(y + 2), float(y + h - 2));
 }
 
 void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3) {
@@ -1004,9 +1036,8 @@ void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const 
 }
 
 void SampleGlitchApp::draw_sample_column_chips(juce::Graphics& g) {
-    // Soft chips = labeled columns with stock three-dot subpage cues — not a mid badge.
-    // Shift does NOT relabel to fake LpLock/Launch/FiltEnv chips (Ash) — only real
-    // secondaries get a label. Shift+B1 Loop Lock keeps normal Trim/Mix/Amp chips.
+    // Soft chips = real page names always. Never swap to LpLock/Launch/FiltEnv or
+    // any other Shift labels on SAMPLE pages (Ash) — Shift+B1 Loop Lock is status-only.
     const int active_col = int(engine_.soft_active_col.load() % 3u);
     if (sg::SampleSub(engine_.sample_sub.load()) == sg::SampleSub::Chop) {
         // CHOP hardware overlay — still label the three soft columns.
@@ -1107,6 +1138,56 @@ void SampleGlitchApp::draw_pitch_env_graph(juce::Graphics& g, int x, int y, int 
     g.drawText(amt, x + 4, y + 2, w - 8, 14, juce::Justification::centredRight, false);
 }
 
+void SampleGlitchApp::draw_filter_curve(juce::Graphics& g, int x, int y, int w, int h,
+                                        sg::FilterType type, float cutoff01, float reso) {
+    g.setColour(juce::Colour(0xff0c121c));
+    g.fillRect(x, y, w, h);
+    g.setColour(juce::Colour(0xff2a3648));
+    g.drawRect(x, y, w, h, 1);
+    cutoff01 = std::clamp(cutoff01, 0.f, 1.f);
+    reso = std::clamp(reso, 0.f, 1.f);
+    const float peak = 1.f + 1.6f * reso;
+    juce::Path path;
+    bool started = false;
+    for (int i = 0; i < w; ++i) {
+        const float f = float(i) / float(std::max(1, w - 1)); // 0..1 log-ish axis
+        const float d = f - cutoff01;
+        float mag = 1.f;
+        switch (type) {
+        case sg::FilterType::HighPass:
+            mag = f < cutoff01 ? std::clamp(f / std::max(0.02f, cutoff01), 0.f, 1.f) : 1.f;
+            if (std::fabs(d) < 0.08f) mag *= peak;
+            break;
+        case sg::FilterType::BandPass:
+            mag = std::exp(-22.f * d * d) * peak;
+            break;
+        case sg::FilterType::Notch:
+            mag = 1.f - std::exp(-35.f * d * d) * (0.55f + 0.4f * reso);
+            break;
+        case sg::FilterType::LowPass:
+        default:
+            mag = f > cutoff01
+                ? std::clamp(1.f - (f - cutoff01) / std::max(0.08f, 1.f - cutoff01), 0.f, 1.f)
+                : 1.f;
+            if (std::fabs(d) < 0.08f) mag *= peak;
+            break;
+        }
+        mag = std::clamp(mag, 0.f, peak);
+        const float px = float(x + i);
+        const float py = float(y + h - 3) - float(h - 6) * (mag / peak);
+        if (!started) {
+            path.startNewSubPath(px, py);
+            started = true;
+        } else path.lineTo(px, py);
+    }
+    g.setColour(juce::Colour(0xff22c55e));
+    g.strokePath(path, juce::PathStrokeType(2.2f));
+    // Cutoff marker.
+    const int cx = x + int(float(w - 1) * cutoff01);
+    g.setColour(juce::Colour(0xff3b82f6));
+    g.drawVerticalLine(cx, float(y + 2), float(y + h - 2));
+}
+
 void SampleGlitchApp::draw_mixer_vu(juce::Graphics& g, int x, int y, int w, int h) {
     g.setColour(juce::Colour(0xff141c28));
     g.fillRoundedRectangle(float(x), float(y), float(w), float(h), 4.f);
@@ -1167,7 +1248,13 @@ void SampleGlitchApp::draw_cleared_banner(juce::Graphics& g) {
 
 void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad, sg::PadPage page) {
     // Mid = status / graph only — never a duplicate knob dump. No brown/pink wells.
-    const auto& voice = pad.voice;
+    // Use playhead step locks for automated knobs (display-only; no env-modulated cutoff).
+    sg::VoiceParams voice = pad.voice;
+    if (pad.clip.playing) {
+        const unsigned step = pad.clip.step_index;
+        if (step < pad.clip.safe_length())
+            voice = sg::apply_step_locks(pad.voice, pad.clip.steps[step]);
+    }
 
     if (page == sg::PadPage::Mix) {
         draw_mixer_vu(g, 8, 78, 304, 110);
@@ -1211,8 +1298,7 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
 
     if (page == sg::PadPage::Pitch || page == sg::PadPage::PitchEnv
         || page == sg::PadPage::Launch) {
-        // Both Tune pages: mid = pitch-env graph like amp (Ash). Never SEM/FIN/OCT dump.
-        // Play page dropped — legacy Launch draws the same Tune mid.
+        // Tune: mid = pitch-env graph like amp (Ash). Never SEM/FIN/OCT dump.
         g.setColour(juce::Colour(0xff141c28));
         g.fillRoundedRectangle(8.f, 100.f, 304.f, 90.f, 4.f);
         g.setColour(juce::Colour(0xff3b82f6));
@@ -1224,6 +1310,38 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
         g.setColour(juce::Colour(0xffe8eef8));
         g.setFont(14.0f);
         g.drawText(sg::pitch_env_name(voice.pitch_env_mode), 16, 170, 292, 16,
+                   juce::Justification::centred, false);
+        return;
+    }
+
+    if (page == sg::PadPage::Filter) {
+        // Page 1: wave above (draw_sample_mode) + filter curve mid (Ash).
+        // CUT = filter_base only — never live env-modulated cutoff.
+        g.setColour(juce::Colour(0xff141c28));
+        g.fillRoundedRectangle(8.f, 100.f, 304.f, 90.f, 4.f);
+        g.setColour(juce::Colour(0xff22c55e));
+        g.fillRect(8, 100, 4, 90);
+        draw_filter_curve(g, 16, 106, 292, 62,
+                          voice.filter_type, voice.filter_base, voice.filter_reso);
+        g.setColour(juce::Colour(0xffe8eef8));
+        g.setFont(14.0f);
+        g.drawText(sg::filter_type_name(voice.filter_type), 16, 170, 292, 16,
+                   juce::Justification::centred, false);
+        return;
+    }
+
+    if (page == sg::PadPage::FiltEnv) {
+        // Page 2: filter envelope like Amp (Ash).
+        g.setColour(juce::Colour(0xff141c28));
+        g.fillRoundedRectangle(8.f, 100.f, 304.f, 90.f, 4.f);
+        g.setColour(juce::Colour(0xff22c55e));
+        g.fillRect(8, 100, 4, 90);
+        draw_adsr_graph(g, 16, 106, 292, 62,
+                        voice.filter_attack_ms, voice.filter_decay_ms,
+                        voice.filter_sustain, voice.filter_release_ms);
+        g.setColour(juce::Colour(0xffe8eef8));
+        g.setFont(14.0f);
+        g.drawText(sg::filter_mode_name(voice.filter_mode), 16, 170, 292, 16,
                    juce::Justification::centred, false);
         return;
     }
@@ -1241,38 +1359,6 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
         g.setFont(14.0f);
         g.drawText(sg::amp_mode_name(voice.amp_mode), 16, 170, 292, 16,
                    juce::Justification::centred, false);
-        return;
-    }
-
-    if (page == sg::PadPage::FiltEnv) {
-        draw_adsr_graph(g, 16, 106, 292, 62,
-                        voice.filter_attack_ms, voice.filter_decay_ms,
-                        voice.filter_sustain, voice.filter_release_ms);
-        g.setColour(juce::Colour(0xffe8eef8));
-        g.setFont(14.0f);
-        g.drawText(sg::filter_mode_name(voice.filter_mode), 16, 170, 292, 16,
-                   juce::Justification::centred, false);
-        return;
-    }
-
-    if (page == sg::PadPage::Filter) {
-        // CUT graphic = filter_base only (K1). Never live env-modulated cutoff —
-        // that made the bar jump with no AutoFiltCut automation (Ash).
-        const float cutoff_viz = std::clamp(voice.filter_base, 0.f, 1.f);
-        g.setColour(juce::Colour(0xffe8eef8));
-        g.setFont(18.0f);
-        g.drawText("LP FILTER", 18, 108, 280, 22, juce::Justification::centredLeft, false);
-        g.setColour(juce::Colour(0xff0c121c));
-        g.fillRect(18, 136, 280, 36);
-        g.setColour(juce::Colour(0xff22c55e));
-        g.fillRect(18, 136, int(280.f * cutoff_viz), 36);
-        g.setColour(juce::Colour(0xff3b82f6));
-        g.drawRect(18, 136, 280, 36, 1);
-        g.setColour(juce::Colour(0xffe8eef8));
-        g.setFont(16.0f);
-        char pct[40];
-        std::snprintf(pct, sizeof(pct), "CUT %.0f%%", double(cutoff_viz * 100.f));
-        g.drawText(pct, 18, 142, 280, 24, juce::Justification::centred, false);
         return;
     }
 
@@ -1417,7 +1503,14 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
     auto page = sg::PadPage(engine_.page.load());
     const int focus = std::clamp(engine_.focused.load(), 0, int(sg::k_num_pads) - 1);
     const auto& pad = engine_.pads[size_t(focus)];
-    const auto& voice = pad.voice;
+    // Live display voice: merge playhead step locks so automated knobs show live values
+    // (markers/knob strip only — not a second audio path) (Ash).
+    sg::VoiceParams voice = pad.voice;
+    if (pad.clip.playing) {
+        const unsigned step = pad.clip.step_index;
+        if (step < pad.clip.safe_length())
+            voice = sg::apply_step_locks(pad.voice, pad.clip.steps[step]);
+    }
     const bool shift = engine_.shift.load();
 
     draw_sample_column_chips(g);
@@ -1428,16 +1521,19 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
     std::snprintf(pads_run, sizeof(pads_run), "P%d  %d bpm", focus + 1, int(engine_.clock.tempo()));
     g.drawText(pads_run, 8, 32, 304, 14, juce::Justification::centredLeft, false);
 
-    // Trim/Chop: big wave. Mix: shrink for VU. Tune/PitchEnv: no wave — mid graph owns it.
+    // Trim/Chop: big wave. Filter: wave top + curve mid. Mix: shrink for VU.
+    // Tune/FiltEnv: no wave — envelope graph owns mid.
     if (page == sg::PadPage::Chop) {
         draw_waveform(g, 8, 48, 304, 140); // chops later; wave owns the page now
     } else if (page == sg::PadPage::Trim) {
         draw_waveform(g, 8, 48, 304, 100);
+    } else if (page == sg::PadPage::Filter) {
+        draw_waveform(g, 8, 48, 304, 48); // Filter page 1 — wave above curve
     } else if (page == sg::PadPage::Mix) {
         draw_waveform(g, 8, 48, 304, 26);
     } else if (page == sg::PadPage::Pitch || page == sg::PadPage::PitchEnv
-               || page == sg::PadPage::Launch) {
-        // no wave — pitch-env graph in mid; SEM/FIN/OCT only above knobs
+               || page == sg::PadPage::Launch || page == sg::PadPage::FiltEnv) {
+        // envelope graph owns mid
     } else {
         draw_waveform(g, 8, 48, 304, 48);
     }
@@ -1482,14 +1578,22 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
         }
         break;
     case sg::PadPage::Filter:
+        // Page 1: cutoff / resonance / type — Shift does nothing (Ash).
         std::snprintf(k1, sizeof(k1), "CUT\n%.0f%%", double(voice.filter_base * 100.f));
         std::snprintf(k2, sizeof(k2), "RES\n%.0f%%", double(voice.filter_reso * 100.f));
-        std::snprintf(k3, sizeof(k3), "DEP\n%.0f%%", double(voice.filter_amount * 100.f));
+        std::snprintf(k3, sizeof(k3), "TYPE\n%s", sg::filter_type_name(voice.filter_type));
         break;
     case sg::PadPage::FiltEnv:
-        std::snprintf(k1, sizeof(k1), "ATK\n%dms", int(voice.filter_attack_ms));
-        std::snprintf(k2, sizeof(k2), "DEC\n%dms", int(voice.filter_decay_ms));
-        std::snprintf(k3, sizeof(k3), "SHP\n%s", sg::filter_mode_name(voice.filter_mode));
+        // Page 2: A/D/shape; Shift = sustain / release / depth (Ash).
+        if (shift) {
+            std::snprintf(k1, sizeof(k1), "SUS\n%.0f%%", double(voice.filter_sustain * 100.f));
+            std::snprintf(k2, sizeof(k2), "REL\n%dms", int(voice.filter_release_ms));
+            std::snprintf(k3, sizeof(k3), "DEP\n%.0f%%", double(voice.filter_amount * 100.f));
+        } else {
+            std::snprintf(k1, sizeof(k1), "ATK\n%dms", int(voice.filter_attack_ms));
+            std::snprintf(k2, sizeof(k2), "DEC\n%dms", int(voice.filter_decay_ms));
+            std::snprintf(k3, sizeof(k3), "SHP\n%s", sg::filter_mode_name(voice.filter_mode));
+        }
         break;
     case sg::PadPage::Chop:
         std::snprintf(k1, sizeof(k1), "ST\n%.2f", double(voice.start));

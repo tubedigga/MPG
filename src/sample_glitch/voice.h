@@ -14,6 +14,8 @@ namespace sg {
 enum class LoopMode : uint8_t { OneShot, Forward, PingPong };
 enum class AmpEnvMode : uint8_t { Adsr, LoopAd, LoopFull };
 enum class FilterEnvMode : uint8_t { Off, Adsr, LoopAd, LoopFull };
+// Filter page type knob — full suite (Ash).
+enum class FilterType : uint8_t { LowPass, HighPass, BandPass, Notch, Count };
 // Pitch env: Off | one-shot A/D/S (kick-from-noise) | loopable A/D/S segment (glitch).
 enum class PitchEnvMode : uint8_t { Off, Decay, Loop };
 
@@ -50,6 +52,20 @@ inline const char* filter_mode_name(FilterEnvMode m) {
     return "?";
 }
 
+inline const char* filter_type_name(FilterType t) {
+    switch (t) {
+    case FilterType::LowPass: return "LP";
+    case FilterType::HighPass: return "HP";
+    case FilterType::BandPass: return "BP";
+    case FilterType::Notch: return "NOTCH";
+    default: return "?";
+    }
+}
+
+inline FilterType clamp_filter_type(int v) {
+    return FilterType(std::clamp(v, 0, int(FilterType::Count) - 1));
+}
+
 inline const char* pitch_env_name(PitchEnvMode m) {
     switch (m) {
     case PitchEnvMode::Off: return "off";
@@ -67,6 +83,7 @@ struct VoiceParams {
     LoopMode loop_mode = LoopMode::OneShot;
     float loop_length_ms = 0.f;
     float filter_reso = 0.2f; // 0..1 resonance (Filter page K2)
+    FilterType filter_type = FilterType::LowPass; // Filter page K3 type suite
 
     // Tune page: semi (−12..+12) / fine (±100¢) / octave (−6..+6). No duplicate knobs.
     float transpose_semitones = 0.f;
@@ -245,7 +262,7 @@ public:
 
         float amp = amp_envelope();
         const float cutoff01 = filter_cutoff01();
-        s = apply_resonant_lp(s, cutoff01);
+        s = apply_resonant_filter(s, cutoff01);
 
         age_++;
         // Envelope silence ends the voice. Sample OneShot also ends above.
@@ -419,12 +436,13 @@ private:
         return last_cutoff01_;
     }
 
-    // Chamberlin-ish 2-pole resonant LP — cutoff and Q are actually audible.
-    float apply_resonant_lp(float input, float cutoff01) {
+    // Chamberlin SVF — LP/HP/BP/Notch from the same state (Ash type suite).
+    float apply_resonant_filter(float input, float cutoff01) {
         const float sr = float(host_sr_ ? host_sr_ : 44100);
         const float reso = std::clamp(params_.filter_reso, 0.f, 1.f);
-        // Bypass only when fully open and no resonance — otherwise always filter.
-        if (cutoff01 >= 0.995f && reso < 0.02f) {
+        const FilterType type = clamp_filter_type(int(params_.filter_type));
+        // LP fully open + no Q ≈ bypass; other types still filter.
+        if (type == FilterType::LowPass && cutoff01 >= 0.995f && reso < 0.02f) {
             filt_lp_ = input;
             filt_bp_ = 0.f;
             return input;
@@ -436,10 +454,18 @@ private:
         f = std::clamp(f, 0.0005f, 1.f);
         // Higher reso → less damping (self-osc near 1).
         const float q = 1.f - 0.92f * reso;
-        filt_bp_ += f * (input - (filt_lp_ + q * filt_bp_));
+        const float hp = input - filt_lp_ - q * filt_bp_;
+        filt_bp_ += f * hp;
         filt_lp_ += f * filt_bp_;
-        // Soft clip the resonant peak so high Q stays musical, not NaN.
         float out = filt_lp_;
+        switch (type) {
+        case FilterType::HighPass: out = hp; break;
+        case FilterType::BandPass: out = filt_bp_; break;
+        case FilterType::Notch: out = hp + filt_lp_; break;
+        case FilterType::LowPass:
+        default: out = filt_lp_; break;
+        }
+        // Soft clip the resonant peak so high Q stays musical, not NaN.
         if (out > 1.5f) out = 1.5f;
         else if (out < -1.5f) out = -1.5f;
         if (!std::isfinite(out) || !std::isfinite(filt_lp_) || !std::isfinite(filt_bp_)) {

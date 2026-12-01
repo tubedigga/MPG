@@ -133,7 +133,7 @@ inline const char* sample_soft_chip(SampleSub s) {
     case SampleSub::Pitch: return "TUNE";
     case SampleSub::PitchEnv: return "TUNE"; // legacy → Tune
     case SampleSub::Launch: return "TUNE";
-    case SampleSub::Filter: return "FILT";
+    case SampleSub::Filter: return "FILTER";
     case SampleSub::FiltEnv: return "FENV";
     case SampleSub::Chop: return "CHOP";
     }
