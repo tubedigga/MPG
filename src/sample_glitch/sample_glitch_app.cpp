@@ -599,8 +599,9 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
                 return;
             }
         }
-        if (page == sg::PadPage::PitchEnv) {
-            // Shift on PitchEnv = amount + loop on/off + loop ms (Ash).
+        if (page == sg::PadPage::Pitch || page == sg::PadPage::PitchEnv
+            || page == sg::PadPage::Launch) {
+            // One Tune page: Shift = pitch-env amount / ms / mode (drop, loop, off) — Ash.
             if (control == SurfaceControl::K1) {
                 voice.pitch_env_amount = (t - 0.5f) * 48.f; // ±24 st peak
                 if (std::fabs(voice.pitch_env_amount) > 0.5f
@@ -611,27 +612,24 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
                 return;
             }
             if (control == SurfaceControl::K2) {
-                // Loop on/off — keep ADS one-shot when off.
-                const bool want_loop = t >= 0.5f;
-                if (want_loop) {
-                    voice.pitch_env_mode = sg::PitchEnvMode::Loop;
-                    if (std::fabs(voice.pitch_env_amount) < 0.5f)
-                        voice.pitch_env_amount = 12.f;
-                } else if (voice.pitch_env_mode == sg::PitchEnvMode::Loop) {
-                    voice.pitch_env_mode = sg::PitchEnvMode::Decay;
-                }
+                const float ms = 5.f + t * 495.f;
+                voice.pitch_env_decay_ms = ms;
+                voice.pitch_env_loop_ms = ms;
                 push_live();
-                engine_.set_status(want_loop ? "PitchEnv loop ON" : "PitchEnv loop OFF");
+                engine_.set_status("PitchEnv ms");
                 return;
             }
             if (control == SurfaceControl::K3) {
-                voice.pitch_env_loop_ms = 15.f + t * 485.f;
-                if (voice.pitch_env_mode != sg::PitchEnvMode::Loop)
-                    voice.pitch_env_mode = sg::PitchEnvMode::Loop;
-                if (std::fabs(voice.pitch_env_amount) < 0.5f)
+                // 0..1 → drop / loop / off
+                const int sel = std::clamp(int(t * 2.999f), 0, 2);
+                if (sel == 0) voice.pitch_env_mode = sg::PitchEnvMode::Decay;
+                else if (sel == 1) voice.pitch_env_mode = sg::PitchEnvMode::Loop;
+                else voice.pitch_env_mode = sg::PitchEnvMode::Off;
+                if (voice.pitch_env_mode != sg::PitchEnvMode::Off
+                    && std::fabs(voice.pitch_env_amount) < 0.5f)
                     voice.pitch_env_amount = 12.f;
                 push_live();
-                engine_.set_status("PitchEnv loop ms");
+                engine_.set_status(std::string("PitchEnv ") + sg::pitch_env_name(voice.pitch_env_mode));
                 return;
             }
         }
@@ -684,12 +682,9 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             engine_.set_status("Semi");
             break;
         case sg::PadPage::PitchEnv:
-            // A/D/S — second soft press of Tune column (not Shift).
-            if (voice.pitch_env_mode == sg::PitchEnvMode::Off)
-                voice.pitch_env_mode = sg::PitchEnvMode::Decay;
-            voice.pitch_env_attack_ms = 0.2f + t * 400.f;
+            // Pitch Env page dropped — legacy maps to Tune semi.
+            voice.transpose_semitones = (t - 0.5f) * 24.f;
             push_live();
-            engine_.set_status("PitchEnv attack");
             break;
         case sg::PadPage::Launch:
             // Play dropped — legacy maps to Tune semi.
@@ -752,11 +747,9 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             engine_.set_status("Fine");
             break;
         case sg::PadPage::PitchEnv:
-            if (voice.pitch_env_mode == sg::PitchEnvMode::Off)
-                voice.pitch_env_mode = sg::PitchEnvMode::Decay;
-            voice.pitch_env_decay_ms = 5.f + t * 395.f;
+            // Pitch Env page dropped — legacy maps to Tune fine.
+            voice.fine_cents = (t - 0.5f) * 200.f;
             push_live();
-            engine_.set_status("PitchEnv decay");
             break;
         case sg::PadPage::Launch:
             // Play dropped — legacy maps to Tune fine.
@@ -824,11 +817,9 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             engine_.set_status("Octave");
             break;
         case sg::PadPage::PitchEnv:
-            if (voice.pitch_env_mode == sg::PitchEnvMode::Off)
-                voice.pitch_env_mode = sg::PitchEnvMode::Decay;
-            voice.pitch_env_sustain = t;
+            // Pitch Env page dropped — legacy maps to Tune octave.
+            voice.octave = std::clamp(std::round((t - 0.5f) * 12.f), -6.f, 6.f);
             push_live();
-            engine_.set_status("PitchEnv sustain");
             break;
         case sg::PadPage::Launch:
             // Play dropped — legacy maps to Tune octave.
@@ -1474,23 +1465,20 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
         }
         break;
     case sg::PadPage::Pitch:
-    case sg::PadPage::Launch: // legacy Play → Tune knobs
-        // Values only above knobs — mid is the pitch-env graph (Ash).
-        std::snprintf(k1, sizeof(k1), "SEM\n%+.0f", double(voice.transpose_semitones));
-        std::snprintf(k2, sizeof(k2), "FIN\n%+.0f", double(voice.fine_cents));
-        std::snprintf(k3, sizeof(k3), "OCT\n%+.0f", double(voice.octave));
-        break;
-    case sg::PadPage::PitchEnv:
+    case sg::PadPage::PitchEnv: // legacy → Tune
+    case sg::PadPage::Launch:   // legacy → Tune
+        // One Tune page: default SEM/FIN/OCT; Shift = amount / ms / mode (Ash).
+        // Values only above knobs — mid is the pitch-env graph.
         if (shift) {
-            // Shift on pitch env = amount / loop on-off / loop ms (Ash).
+            const float ms = voice.pitch_env_mode == sg::PitchEnvMode::Loop
+                ? voice.pitch_env_loop_ms : voice.pitch_env_decay_ms;
             std::snprintf(k1, sizeof(k1), "AMT\n%+.0f", double(voice.pitch_env_amount));
-            std::snprintf(k2, sizeof(k2), "LOOP\n%s",
-                          voice.pitch_env_mode == sg::PitchEnvMode::Loop ? "ON" : "OFF");
-            std::snprintf(k3, sizeof(k3), "LMS\n%dms", int(voice.pitch_env_loop_ms));
+            std::snprintf(k2, sizeof(k2), "MS\n%dms", int(ms));
+            std::snprintf(k3, sizeof(k3), "MODE\n%s", sg::pitch_env_name(voice.pitch_env_mode));
         } else {
-            std::snprintf(k1, sizeof(k1), "ATK\n%dms", int(voice.pitch_env_attack_ms));
-            std::snprintf(k2, sizeof(k2), "DEC\n%dms", int(voice.pitch_env_decay_ms));
-            std::snprintf(k3, sizeof(k3), "SUS\n%.0f%%", double(voice.pitch_env_sustain * 100.f));
+            std::snprintf(k1, sizeof(k1), "SEM\n%+.0f", double(voice.transpose_semitones));
+            std::snprintf(k2, sizeof(k2), "FIN\n%+.0f", double(voice.fine_cents));
+            std::snprintf(k3, sizeof(k3), "OCT\n%+.0f", double(voice.octave));
         }
         break;
     case sg::PadPage::Filter:

@@ -53,7 +53,7 @@ inline const char* filter_mode_name(FilterEnvMode m) {
 inline const char* pitch_env_name(PitchEnvMode m) {
     switch (m) {
     case PitchEnvMode::Off: return "off";
-    case PitchEnvMode::Decay: return "ADS";
+    case PitchEnvMode::Decay: return "drop"; // Ash: drop / loop / off
     case PitchEnvMode::Loop: return "loop";
     }
     return "?";

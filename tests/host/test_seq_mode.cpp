@@ -197,16 +197,14 @@ int main() {
         assert(sounding == 1);
         assert(live.pads[0].clip.playing);
 
-        // Soft columns: B1 Trim/Mix/Env · B2 Tune/PitchEnv (Play dropped) · B3 Filter/FiltEnv.
+        // Soft columns: B1 Trim/Mix/Env · B2 Tune only · B3 Filter/FiltEnv.
         live.apply_sample_soft(0); // already on col0 Trim → cycle to Mix
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Mix);
         live.apply_sample_soft(0);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Env);
-        live.apply_sample_soft(1); // switch to Tune without cycling B2 yet
+        live.apply_sample_soft(1); // switch to Tune
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
-        live.apply_sample_soft(1); // 2nd press = PitchEnv (not Shift)
-        assert(SampleSub(live.sample_sub.load()) == SampleSub::PitchEnv);
-        live.apply_sample_soft(1); // wrap back to Tune (no Play page)
+        live.apply_sample_soft(1); // re-press stays on Tune (no Pitch Env / Play)
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
         live.apply_sample_soft(2);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Filter);
@@ -214,16 +212,18 @@ int main() {
         assert(SampleSub(live.sample_sub.load()) == SampleSub::FiltEnv);
         live.apply_sample_shift_soft(0); // Loop Lock toggle (real secondary)
         assert(live.loop_lock.load());
-        // Shift+B2/B3 no longer fake Launch/FiltEnv jumps — cycle pages; NOTE ON stays Shift+Chop.
+        // Shift+B2/B3 no longer fake Launch/FiltEnv jumps — NOTE ON stays Shift+Chop.
         const bool note_before = live.focus().sample_note_on;
         live.apply_sample_shift_soft(1);
         assert(live.focus().sample_note_on == note_before);
-        assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch
-               || SampleSub(live.sample_sub.load()) == SampleSub::PitchEnv);
-        // Legacy Launch soft maps to Tune.
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
+        // Legacy Launch / PitchEnv softs map to Tune.
         live.set_sample_sub(SampleSub::Launch);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
+        live.set_sample_sub(SampleSub::PitchEnv);
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
         assert(sg::PadPage(live.page.load()) == sg::PadPage::Pitch);
+        assert(std::string(sg::pitch_env_name(sg::PitchEnvMode::Decay)) == "drop");
         live.enter_chop_page();
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Chop);
         live.enter_chop_page(); // toggle off
@@ -278,12 +278,12 @@ int main() {
         assert(std::string(chip).find('*') != std::string::npos);
         sg::format_sample_column_chip(chip, sizeof(chip), 0, 2);
         assert(std::string(chip).find("AMP") != std::string::npos);
-        sg::format_sample_column_chip(chip, sizeof(chip), 1, 1);
-        assert(std::string(chip).find("PENV") != std::string::npos);
-        sg::format_sample_column_chip(chip, sizeof(chip), 1, 2); // wraps — still Tune/PENV only
+        sg::format_sample_column_chip(chip, sizeof(chip), 1, 0);
+        assert(std::string(chip).find("TUNE") != std::string::npos);
+        sg::format_sample_column_chip(chip, sizeof(chip), 1, 1); // still Tune only
+        assert(std::string(chip).find("TUNE") != std::string::npos);
         assert(std::string(chip).find("PLAY") == std::string::npos);
-        assert(std::string(chip).find("TUNE") != std::string::npos
-               || std::string(chip).find("PENV") != std::string::npos);
+        assert(std::string(chip).find("PENV") == std::string::npos);
     }
 
     // Pitch: semi + octave combine; pitch env drop is non-zero at note start.

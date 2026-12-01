@@ -33,7 +33,7 @@ public:
     std::atomic<uint8_t> sample_sub {uint8_t(SampleSub::Trim)};
     std::atomic<uint8_t> seq_sub {uint8_t(SeqSub::Grid)};
     // Stock SAMPLE soft columns: each Bi cycles its own page independently.
-    // Indices: B1 0..2 (Trim/Mix/Env), B2 0..2 (Tune/PitchEnv/Play), B3 0..1 (Filter/FiltEnv).
+    // Indices: B1 0..2 (Trim/Mix/Env), B2 0 (Tune only), B3 0..1 (Filter/FiltEnv).
     std::atomic<uint8_t> soft_col0 {0};
     std::atomic<uint8_t> soft_col1 {0};
     std::atomic<uint8_t> soft_col2 {0};

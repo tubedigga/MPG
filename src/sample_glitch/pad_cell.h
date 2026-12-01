@@ -31,7 +31,7 @@ enum class PrimaryMode : uint8_t { Sample, Seq };
 
 // Stock-aligned SAMPLE soft columns (B1/B2/B3 each cycle their own pages):
 //   B1: Trim → Mix → AmpEnv
-//   B2: Tune → PitchEnv  (Play page dropped — Ash)
+//   B2: Tune only (Play + Pitch Env pages dropped — Ash; Shift on Tune = pitch env)
 //   B3: Filter → FiltEnv
 // CHOP hardware button toggles Chop (replaces Trim knobs, stock-style).
 enum class SampleSub : uint8_t {
@@ -39,8 +39,8 @@ enum class SampleSub : uint8_t {
     Mix,
     Env,
     Pitch,
-    PitchEnv,
-    Launch, // legacy enum slot — redirects to Tune (Play page removed)
+    PitchEnv, // legacy — redirects to Tune
+    Launch,   // legacy — redirects to Tune
     Filter,
     FiltEnv,
     Chop,
@@ -115,8 +115,8 @@ inline const char* sample_sub_label(SampleSub s) {
     case SampleSub::Mix: return "MIX";
     case SampleSub::Env: return "AMP ENV";
     case SampleSub::Pitch: return "TUNE";
-    case SampleSub::PitchEnv: return "PITCH ENV";
-    case SampleSub::Launch: return "TUNE"; // legacy → Tune
+    case SampleSub::PitchEnv: return "TUNE"; // legacy → Tune
+    case SampleSub::Launch: return "TUNE";   // legacy → Tune
     case SampleSub::Filter: return "FILTER";
     case SampleSub::FiltEnv: return "FILT ENV";
     case SampleSub::Chop: return "CHOP";
@@ -131,8 +131,8 @@ inline const char* sample_soft_chip(SampleSub s) {
     case SampleSub::Mix: return "MIX";
     case SampleSub::Env: return "AMP";
     case SampleSub::Pitch: return "TUNE";
-    case SampleSub::PitchEnv: return "PENV";
-    case SampleSub::Launch: return "TUNE"; // legacy → Tune
+    case SampleSub::PitchEnv: return "TUNE"; // legacy → Tune
+    case SampleSub::Launch: return "TUNE";
     case SampleSub::Filter: return "FILT";
     case SampleSub::FiltEnv: return "FENV";
     case SampleSub::Chop: return "CHOP";
@@ -156,8 +156,8 @@ inline PadPage page_for_sample_sub(SampleSub s) {
     case SampleSub::Mix: return PadPage::Mix;
     case SampleSub::Env: return PadPage::Envs;
     case SampleSub::Pitch: return PadPage::Pitch;
-    case SampleSub::PitchEnv: return PadPage::PitchEnv;
-    case SampleSub::Launch: return PadPage::Pitch; // Play dropped
+    case SampleSub::PitchEnv: return PadPage::Pitch; // Pitch Env page dropped
+    case SampleSub::Launch: return PadPage::Pitch;   // Play dropped
     case SampleSub::Filter: return PadPage::Filter;
     case SampleSub::FiltEnv: return PadPage::FiltEnv;
     case SampleSub::Chop: return PadPage::Chop;
@@ -171,8 +171,8 @@ inline const char* page_label(PadPage page) {
     case PadPage::Trim: return "TRIM";
     case PadPage::Mix: return "MIX";
     case PadPage::Pitch: return "TUNE";
-    case PadPage::PitchEnv: return "PITCH ENV";
-    case PadPage::Launch: return "TUNE"; // legacy Play → Tune
+    case PadPage::PitchEnv: return "TUNE"; // legacy → Tune
+    case PadPage::Launch: return "TUNE";
     case PadPage::Chop: return "CHOP";
     case PadPage::Envs: return "AMP ENV";
     case PadPage::Filter: return "FILTER";
@@ -188,18 +188,19 @@ inline const char* page_label(PadPage page) {
 // Stock: each soft button cycles its own column independently.
 inline SampleSub sample_soft_column_page(unsigned soft_index, unsigned step) {
     static constexpr SampleSub col0[] = {SampleSub::Trim, SampleSub::Mix, SampleSub::Env};
-    static constexpr SampleSub col1[] = {SampleSub::Pitch, SampleSub::PitchEnv};
+    static constexpr SampleSub col1[] = {SampleSub::Pitch};
     static constexpr SampleSub col2[] = {SampleSub::Filter, SampleSub::FiltEnv};
     soft_index = std::min(soft_index, 2u);
     if (soft_index == 0) return col0[step % 3u];
-    if (soft_index == 1) return col1[step % 2u];
+    if (soft_index == 1) return col1[0];
     return col2[step % 2u];
 }
 
 inline unsigned sample_soft_column_len(unsigned soft_index) {
     soft_index = std::min(soft_index, 2u);
     if (soft_index == 0) return 3u;
-    return 2u; // B2 Tune/PitchEnv · B3 Filter/FiltEnv
+    if (soft_index == 1) return 1u; // Tune only
+    return 2u; // Filter/FiltEnv
 }
 
 // Stock-style column chip: page name + three-dot cue for which subpage is active.
@@ -657,7 +658,7 @@ inline PadPage cycle_focus_page(PadPage page) {
     switch (page) {
     case PadPage::Sequencer: return PadPage::Trim;
     case PadPage::Trim: return PadPage::Pitch;
-    case PadPage::Pitch: return PadPage::PitchEnv;
+    case PadPage::Pitch: return PadPage::Chop;
     case PadPage::PitchEnv: return PadPage::Chop;
     case PadPage::Chop: return PadPage::Envs;
     case PadPage::Envs: return PadPage::Sequencer;
