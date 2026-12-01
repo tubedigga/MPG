@@ -470,15 +470,18 @@ int main() {
         Engine aut;
         aut.audio_opened(44100);
         aut.service_loads();
-        // RECORD must not force SAMPLE→SEQ.
+        // RECORD latch must not force SAMPLE→SEQ or stop clips.
         aut.enter_sample_mode();
         assert(!aut.in_seq_mode());
         aut.clock.set_running(true);
         aut.pads[0].clip.playing = true;
         aut.pads[0].clip.step_index = 3;
+        aut.pads[1].clip.playing = true;
+        aut.pads[1].clip.step_index = 2;
         aut.toggle_auto_record();
         assert(aut.auto_record.load());
         assert(!aut.in_seq_mode());
+        assert(aut.pads[0].clip.playing);
         aut.record_auto(sg::AutoStart, 0.25f);
         assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoStart));
         assert(std::fabs(aut.pads[0].clip.steps[3].start - 0.25f) < 1e-4f);
@@ -491,8 +494,27 @@ int main() {
         assert(!aut.pads[0].clip.steps[3].has_auto(sg::AutoStart));
         assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoLoop));
 
+        // SEQ while REC latched: pad hits write notes; clips stay playing (no launch toggle).
+        aut.enter_seq_mode();
+        assert(aut.auto_record.load());
+        assert(aut.pads[0].clip.playing);
+        assert(aut.pads[1].clip.playing);
+        const bool p0 = aut.pads[0].clip.playing;
+        const bool p1 = aut.pads[1].clip.playing;
+        aut.live_record_pad_note(0, 0.8f);
+        aut.live_record_pad_note(1, 0.6f);
+        assert(aut.pads[0].clip.steps[3].on);
+        assert(aut.pads[1].clip.steps[2].on);
+        assert(aut.pads[0].clip.playing == p0);
+        assert(aut.pads[1].clip.playing == p1);
+        // Latch off restores launch behaviour (playing state unchanged by REC itself).
+        aut.toggle_auto_record();
+        assert(!aut.auto_record.load());
+        assert(aut.pads[0].clip.playing == p0);
+
         // SEQ Shift+/- cycles lock params; Shift+wheel writes empty steps.
         aut.enter_seq_mode();
+        aut.select_pad(0);
         aut.lock_param.store(uint8_t(sg::AutoStart));
         aut.cycle_lock_param(1);
         assert(aut.current_lock_param() == sg::AutoEnd);

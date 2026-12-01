@@ -53,6 +53,10 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 | Shift graphical | While Shift+param selected, step bars fill with that param’s color-coded level; notes without that lock stay default note red. |
 | **Shift+DOUBLE** (Pad3) | Duplicate content inside the current brace; push following steps later; brace expands to both copies. |
 
+## Record
+
+**RECORD** latches (press on / press off) — not hold-only. Never stops clips. While latched in **SEQ**, any/multiple pad hits write notes into those pads’ lanes and do **not** launch/stop; clips keep playing. Launch returns when Record is pressed off. **SAMPLE** pads still trigger the sample. Knobs still write automation while latched + clip playing.
+
 ## Mute
 
 Hold **Mute** + pad = quantized **audio** mute/unmute for that pad (multiple pads OK). Sequence/clip **keeps running**. Release Mute = normal pad behaviour. While held, soft **B2 = Mute All** (performance cut). Dry silent; delay/reverb insert tails may remain. Per-pad mute quant default = **next bar**.

@@ -556,6 +556,27 @@ void Engine::seq_pad_note_entry(int pad_index, float velocity) {
     set_status(p.name + (on ? " step on " : " step off ") + std::to_string(step + 1));
 }
 
+void Engine::live_record_pad_note(int pad_index, float velocity) {
+    // Ash: Record+pad writes into that pad's lane while playback continues.
+    // Never launch/stop clips; never choke sounding clip voices.
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    focused.store(pad_index);
+    auto& p = pads[size_t(pad_index)];
+    p.clip.ensure_length(p.clip.safe_length());
+    p.clip.clamp_brace();
+    unsigned step = p.clip.step_index;
+    if (!p.clip.playing || step >= p.clip.safe_length()) {
+        // Idle lane: write at brace start (still no launch).
+        step = p.clip.safe_loop_start();
+    }
+    auto& st = p.clip.steps[step];
+    st.on = true;
+    st.velocity = std::clamp(velocity, 0.05f, 1.f);
+    const bool was_playing = p.clip.playing;
+    set_status(p.name + " REC note @" + std::to_string(step + 1)
+               + (was_playing ? " (playing)" : ""));
+}
+
 void Engine::set_status(std::string_view text) {
     // Write the inactive buffer, then publish with a release on the epoch.
     const unsigned epoch = status_epoch_.load(std::memory_order_relaxed);
@@ -947,13 +968,14 @@ void Engine::cycle_sample_loop(int pad_index) {
 }
 
 void Engine::toggle_auto_record() {
-    // Stay on whatever page we're on — never SAMPLE↔SEQ flip.
+    // Latch (press on / press off) — never SAMPLE↔SEQ flip, never stop clips.
     const bool on = !auto_record.load();
     auto_record.store(on);
     erase_auto_param.store(-1);
     auto_cleared_banner.store(-1);
-    set_status(on ? "REC AUTO on — knobs write while clip plays"
-                  : "REC AUTO off");
+    // SEQ while latched: pads write notes (no launch). SAMPLE pads still trigger.
+    set_status(on ? "REC latch — SEQ pads=notes · SAMPLE=trig · knobs=auto"
+                  : "REC off — SEQ pads launch again");
 }
 
 void Engine::record_auto(AutoParam param, float value) {

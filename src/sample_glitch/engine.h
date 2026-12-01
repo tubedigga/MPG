@@ -48,8 +48,9 @@ public:
     std::atomic<bool> tempo_overlay {false};
     // Wheel-press arms this step for per-step param locks (-1 = pad defaults).
     std::atomic<int> lock_step {-1};
-    // Stock SEQ RECORD: while armed + clip playing, knob moves write automation.
-    // Does NOT switch SAMPLE↔SEQ — stays on the current page.
+    // RECORD latch (press on/off): knob automation + SEQ live note write.
+    // Never stops clips; never SAMPLE↔SEQ flip. SEQ pads do not launch while on;
+    // SAMPLE pads still trigger the sample.
     std::atomic<bool> auto_record {false};
     // Erase+knob prompt pending (-1 = none). Cleared notice = brief white top flash.
     std::atomic<int> erase_auto_param {-1};
@@ -133,8 +134,10 @@ public:
     void select_pad(int pad);
     void toggle_sample_note_on(); // Shift+Chop — per focused pad; visible on screen
 
-    // Sequencer note entry helper (tests / optional pad step-record — pending Ash).
+    // Sequencer note entry helper (cursor step — wheel path / tests).
     void seq_pad_note_entry(int pad, float velocity);
+    // Record+pad: write note at that pad's playhead; never stop/launch clips (Ash).
+    void live_record_pad_note(int pad, float velocity);
 
     // Transport / edit helpers
     void half_length();
@@ -177,7 +180,7 @@ public:
     void arm_lock_step_at_cursor();
     void toggle_step_at_cursor(); // wheel press ONLY: add/toggle note at hover
     void clear_focused_lane();    // Erase+Seq ONLY: clear all notes on focused pad lane
-    void toggle_auto_record();    // SEQ RECORD — arm only; never flips SAMPLE/SEQ
+    void toggle_auto_record();    // RECORD arm — never stops clips / never flips SAMPLE/SEQ
     void record_auto(AutoParam param, float value); // write to playhead step if recording
     void request_erase_auto(AutoParam param);       // Erase+knob → clear + brief top flash
     void confirm_erase_auto();                      // B2 yes (if prompt path used)

@@ -130,7 +130,7 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
             }
 
             if (engine_.shift.load() && event.pad >= 0) {
-                // Ash: Shift+pad = ONLY stock shortcuts — never page cycle.
+                // Ash: Shift+pad = ONLY stock shortcuts (half/double) — never start/stop.
                 switch (event.pad) {
                 case 1: // PAD 2 HALF SEQ
                     engine_.half_length();
@@ -155,7 +155,7 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
 
             if (event.pad >= int(sg::k_num_pads)) return;
 
-            // SAMPLE: hold SAMPLE+pad = select only (stock). Else one-shot / NOTE ON play.
+            // SAMPLE: pads still trigger the sample even while Record is latched (Ash).
             // Never launches the sequencer from SAMPLE pads.
             if (engine_.in_sample_mode() && !engine_.is_overlay_page()) {
                 if (sample_held_) {
@@ -166,7 +166,15 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 return;
             }
 
-            // SEQ: pads launch that pad's clip only — never note entry.
+            // SEQ + Record latched: any/multiple pad hits write notes into those lanes.
+            // Does NOT launch/stop — clips keep playing; launch returns when REC off.
+            if (engine_.auto_record.load() && engine_.in_seq_mode()
+                && !engine_.is_overlay_page()) {
+                engine_.live_record_pad_note(event.pad, event.midi.value / 127.0f);
+                return;
+            }
+
+            // SEQ (Record off): pads launch that pad's clip only.
             if (engine_.in_seq_mode() && !engine_.is_overlay_page()) {
                 engine_.pad_press(event.pad, event.midi.value / 127.0f);
                 return;
@@ -379,7 +387,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         engine_.set_status("SAMPLE REC → import (record DSP not in slice)");
         break;
     case B::SeqRecord:
-        // Stock: Record above Play arms knob automation while sequence plays.
+        // Record arms note+auto write; never stops clips (Ash).
         engine_.toggle_auto_record();
         break;
     default:
