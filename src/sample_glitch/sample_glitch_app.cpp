@@ -42,7 +42,7 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
         engine_.browser_move(delta);
         return;
     }
-    // Seq: wheel = hover. Shift+wheel = lock value. 16LVL+wheel = zoom (knobs stay brace/zoom).
+    // Seq: wheel = step hover. Shift+wheel ONLY = lock value (knobs stay brace — Ash).
     if (page == sg::PadPage::Sequencer || engine_.in_seq_mode()) {
         if (sixteen_levels_held_) {
             engine_.nudge_seq_zoom(delta > 0 ? 1 : -1);
@@ -168,7 +168,23 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
 
 void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     if (button == SurfaceButton::Shift) {
+        const bool was = engine_.shift.load();
         engine_.shift.store(pressed);
+        if (pressed && !was && engine_.in_seq_mode()
+            && sg::PadPage(engine_.page.load()) != sg::PadPage::Browser) {
+            seq_shift_locks_ = true;
+            engine_.begin_seq_shift_locks();
+        } else if (!pressed && was) {
+            if (seq_shift_locks_) {
+                seq_shift_locks_ = false;
+                engine_.end_seq_shift_locks();
+            } else if (sg::PadPage(engine_.page.load()) == sg::PadPage::Browser
+                       && sg::PrimaryMode(engine_.browser_return_primary.load())
+                              == sg::PrimaryMode::Seq) {
+                // Shift gesture accidentally opened Sample Select — leave browser.
+                engine_.browser_back();
+            }
+        }
         return;
     }
     if (button == SurfaceButton::SixteenLevels) {
@@ -214,6 +230,11 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
 
     switch (button) {
     case B::SampleSelect:
+        // While SEQ Shift-lock session: never open browser (Ash accidental Select).
+        if (seq_shift_locks_ || (shift && engine_.in_seq_mode())) {
+            engine_.set_status("SEQ locks — release Shift (Sample Select blocked)");
+            break;
+        }
         if (shift) engine_.save_focused_sample();
         else engine_.open_browser();
         break;
@@ -317,6 +338,10 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         engine_.double_speed();
         break;
     case B::SampleRecord:
+        if (seq_shift_locks_ || (shift && engine_.in_seq_mode())) {
+            engine_.set_status("SEQ locks — release Shift");
+            break;
+        }
         engine_.open_browser();
         engine_.set_status("SAMPLE REC → import (record DSP not in slice)");
         break;
@@ -549,7 +574,9 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             return;
         }
         if (seq_mode) {
-            if (seq_tool == sg::SeqSub::Brace || seq_tool == sg::SeqSub::Grid) {
+            // Ash: brace knobs stay brace even while Shift+wheel edits locks.
+            if (shift || seq_tool == sg::SeqSub::Brace || seq_tool == sg::SeqSub::Grid
+                || seq_tool == sg::SeqSub::Zoom) {
                 const unsigned len = pad.clip.safe_length();
                 engine_.set_loop_brace_start(unsigned(t * float(std::max(1u, len) - 1)));
             } else if (lock) {
@@ -617,7 +644,8 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             return;
         }
         if (seq_mode) {
-            if (seq_tool == sg::SeqSub::Brace || seq_tool == sg::SeqSub::Grid) {
+            if (shift || seq_tool == sg::SeqSub::Brace || seq_tool == sg::SeqSub::Grid
+                || seq_tool == sg::SeqSub::Zoom) {
                 const unsigned len = pad.clip.safe_length();
                 engine_.set_loop_brace_end(unsigned(t * float(std::max(1u, len) - 1)));
             } else if (lock) {
@@ -681,7 +709,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
     } else if (control == SurfaceControl::K3) {
         float t = input.value / 127.f;
         if (seq_mode) {
-            if (seq_tool == sg::SeqSub::Zoom || seq_tool == sg::SeqSub::Grid
+            if (shift || seq_tool == sg::SeqSub::Zoom || seq_tool == sg::SeqSub::Grid
                 || seq_tool == sg::SeqSub::Brace) {
                 engine_.set_seq_zoom_from_knob(t);
             } else if (lock) {
@@ -1219,9 +1247,12 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     const auto lock_ap = engine_.current_lock_param();
     const juce::Colour lock_col(sg::auto_param_argb(lock_ap));
 
-    // SEQ soft chips: Brace/Zoom/Lock. Shift shows secondaries (Trim = condense).
-    if (engine_.shift.load()) {
-        draw_soft_labels(g, "TRIM\n*.*", "ZOOM\n*.*", "LOCK\n*.*", -1);
+    // SEQ soft chips: Brace/Zoom/Lock. Shift: ± pick param shown under LOCK.
+    const bool shift_locks = engine_.shift.load();
+    if (shift_locks) {
+        char lock_chip[28];
+        std::snprintf(lock_chip, sizeof(lock_chip), "LOCK\n%s", sg::auto_param_name(lock_ap));
+        draw_soft_labels(g, "TRIM\n*.*", "ZOOM\n*.*", lock_chip, 2);
     } else {
         draw_soft_labels(g,
                          active_col == 0 ? "BRACE\n*.." : "BRACE\n...",
@@ -1270,22 +1301,36 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     for (unsigned i = 0; i < show; ++i) {
         const unsigned abs = unsigned(view) + i;
         if (abs >= len) break;
-        const bool on = pad.clip.steps[abs].on;
+        const auto& st = pad.clip.steps[abs];
+        const bool on = st.on;
         const bool in_br = abs >= brace_a && abs <= brace_b;
         const bool cur = int(abs) == cursor;
         const bool play = pad.clip.playing && play_step == abs;
         const bool is_armed = armed >= 0 && abs == unsigned(armed);
-        const bool has_lock = pad.clip.steps[abs].auto_mask != 0
-            || pad.clip.steps[abs].lock_start || pad.clip.steps[abs].lock_end
-            || pad.clip.steps[abs].lock_pitch || pad.clip.steps[abs].lock_amp
-            || pad.clip.steps[abs].lock_filt;
+        const bool has_lock = st.auto_mask != 0
+            || st.lock_start || st.lock_end
+            || st.lock_pitch || st.lock_amp
+            || st.lock_filt;
         juce::Colour fill = juce::Colour(0xff1a2230);
         if (!in_br) fill = juce::Colour(0xff10161e);
         if (on) fill = juce::Colour(0xffef4444);          // note = red
         else if (has_lock) fill = lock_col.withMultipliedAlpha(0.55f);
         if (play) fill = juce::Colour(0xfff5d000);        // playhead yellow
+        // Shift lock edit: bar height follows selected param (wheel moves bars).
+        const int slot_h = lane_h - 12;
+        int bar_h = slot_h;
+        if (shift_locks && (on || st.has_auto(lock_ap) || cur)) {
+            const float unit = sg::auto_param_to_unit(
+                lock_ap, sg::seq_step_auto_value(st, lock_ap, pad.voice));
+            bar_h = std::max(3, int(float(slot_h) * std::clamp(unit, 0.06f, 1.f)));
+            if (!on && st.has_auto(lock_ap)) fill = lock_col;
+            else if (!on && cur) fill = lock_col.withMultipliedAlpha(0.7f);
+        }
+        const int bx = 8 + int(i * step_w) + 1;
+        const int bw = std::max(2, int(step_w) - 2);
+        const int by = lane_y + 6 + (slot_h - bar_h);
         g.setColour(fill);
-        g.fillRect(8 + int(i * step_w) + 1, lane_y + 6, std::max(2, int(step_w) - 2), lane_h - 12);
+        g.fillRect(bx, by, bw, bar_h);
         if (is_armed) {
             g.setColour(juce::Colour(0xff3b82f6));
             g.drawRect(8 + int(i * step_w), lane_y + 2, std::max(3, int(step_w)), lane_h - 4, 2);

@@ -54,7 +54,10 @@ public:
     std::atomic<int> auto_cleared_banner {-1}; // AutoParam index while flashing
     std::atomic<uint64_t> auto_cleared_ns {0}; // steady_clock ns when erase fired
     // SEQ Shift+/- cycles which AutoParam Shift+wheel edits on the hover step.
+    // Brace knobs stay brace — only the data wheel nudges the lock value (Ash).
     std::atomic<uint8_t> lock_param {uint8_t(AutoStart)};
+    // Soft tool restored when Shift released (Ash: back to brace / note scroll).
+    std::atomic<uint8_t> seq_sub_before_shift {uint8_t(SeqSub::Brace)};
     // Per-pad peak for Mix VU (0..1), updated on audio thread.
     std::array<std::atomic<float>, k_num_pads> pad_peak {};
 
@@ -157,6 +160,8 @@ public:
     void apply_playhead_automation(PadCell& p);      // live-push locks without retrigger
     void cycle_lock_param(int direction);            // Shift+/- on SEQ
     void nudge_lock_param_value(int wheel_delta);    // Shift+wheel on hover step (empty OK)
+    void begin_seq_shift_locks();                    // Shift down in SEQ → Lock tool + arm step
+    void end_seq_shift_locks();                      // Shift up → brace; leave accidental browser
     AutoParam current_lock_param() const;
     // Copy/paste + multi-select deferred (Ash).
     // 0 start, 1 end, 2 pitch, 3 amp_loop_ms, 4 filter_base, 5 filter_loop_ms

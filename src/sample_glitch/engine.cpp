@@ -798,6 +798,30 @@ void Engine::cycle_lock_param(int direction) {
     set_status(std::string("LOCK ") + auto_param_name(AutoParam(cur)));
 }
 
+void Engine::begin_seq_shift_locks() {
+    // Shift held: ± pick param (under LOCK), wheel edits value. Brace knobs untouched.
+    seq_sub_before_shift.store(seq_sub.load());
+    set_seq_sub(SeqSub::Lock);
+    arm_lock_step_at_cursor();
+    set_status(std::string("LOCK ") + auto_param_name(current_lock_param())
+               + " · ± pick · wheel nudge");
+}
+
+void Engine::end_seq_shift_locks() {
+    // Release Shift → note-position scroll + brace knobs again.
+    const auto prev = SeqSub(seq_sub_before_shift.load());
+    if (prev == SeqSub::Lock) set_seq_sub(SeqSub::Brace);
+    else set_seq_sub(prev == SeqSub::Grid ? SeqSub::Brace : prev);
+    lock_step.store(-1, std::memory_order_relaxed);
+    // Accidental Sample Select during Shift often lands in Browser — bail back to SEQ.
+    if (PadPage(page.load()) == PadPage::Browser
+        && PrimaryMode(browser_return_primary.load()) == PrimaryMode::Seq) {
+        browser_back();
+        return;
+    }
+    set_status("SEQ — wheel scrolls steps · knobs = brace");
+}
+
 void Engine::nudge_lock_param_value(int wheel_delta) {
     // Shift+wheel: edit current lock param on hover step — works on empty steps too.
     if (wheel_delta == 0) return;

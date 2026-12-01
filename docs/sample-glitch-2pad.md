@@ -44,9 +44,10 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 | Gesture | Behaviour |
 | --- | --- |
 | **Wheel** | Move hover / press toggles note (empty or occupied). |
-| **Shift + ±** | Cycle lock param (Trim/Amp/Pitch/Filter colors match SAMPLE pages). |
-| **Shift + wheel** | Nudge current lock param on hover step (works on empty steps too). |
-| **K1–K3** | Brace start / brace end / zoom (unchanged). |
+| **Shift + ±** | Pick lock param (name under **LOCK** chip; colors match SAMPLE pages). |
+| **Shift + wheel** | **Only** control that edits the selected lock on the hover step (bars move). Empty steps OK. |
+| **K1–K3** | Always brace start / brace end / zoom — **not** remapped during Shift (leave them alone while locking). |
+| Release Shift | Wheel scrolls steps again; soft tool returns toward brace. Accidental Sample Select during Shift is blocked / leaves browser. |
 | Softs | Brace / Zoom / Lock. **Shift** shows secondaries; **Shift+B1 Trim** deletes outside brace and condenses the groove to the brace range. |
 | **Shift+DOUBLE** (Pad3) | Duplicate content inside the current brace; push following steps later; brace expands to both copies. Re-brace and double again as needed. |
 

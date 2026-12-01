@@ -230,6 +230,38 @@ inline const char* auto_param_name(AutoParam p) {
     }
 }
 
+// Map lock values ↔ 0..1 for knobs / bar height (SEQ Shift edit).
+inline float auto_param_to_unit(AutoParam p, float v) {
+    switch (p) {
+    case AutoStart: case AutoEnd: case AutoLoop:
+    case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+        return std::clamp(v, 0.f, 1.f);
+    case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
+    case AutoFiltAtk: case AutoFiltDec:
+        return std::clamp(v / 900.f, 0.f, 1.f);
+    case AutoPitch: return std::clamp((v + 72.f) / 144.f, 0.f, 1.f);
+    case AutoFine: return std::clamp((v + 100.f) / 200.f, 0.f, 1.f);
+    case AutoOct: return std::clamp((v + 6.f) / 12.f, 0.f, 1.f);
+    default: return 0.f;
+    }
+}
+
+inline float auto_param_from_unit(AutoParam p, float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    switch (p) {
+    case AutoStart: case AutoEnd: case AutoLoop:
+    case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+        return t;
+    case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
+    case AutoFiltAtk: case AutoFiltDec:
+        return 0.2f + t * 899.8f;
+    case AutoPitch: return (t - 0.5f) * 144.f;
+    case AutoFine: return (t - 0.5f) * 200.f;
+    case AutoOct: return std::round((t - 0.5f) * 12.f);
+    default: return 0.f;
+    }
+}
+
 // Color-code lock params to SAMPLE pages: Trim=orange, Amp=yellow, Pitch=blue, Filter=cyan/green.
 inline uint32_t auto_param_argb(AutoParam p) {
     switch (p) {
@@ -336,6 +368,50 @@ struct SeqStep {
         }
     }
 };
+
+inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoiceParams& seed) {
+    if (st.has_auto(p)) {
+        switch (p) {
+        case AutoStart: return st.start;
+        case AutoEnd: return st.end;
+        case AutoLoop: return st.loop_point;
+        case AutoAmpAtk: return st.amp_attack_ms;
+        case AutoAmpDec: return st.amp_decay_ms;
+        case AutoAmpSus: return st.amp_sustain;
+        case AutoAmpRel: return st.amp_release_ms;
+        case AutoPitch: return st.pitch;
+        case AutoFine: return st.fine_cents;
+        case AutoOct: return st.octave;
+        case AutoFiltCut: return st.filter_base;
+        case AutoFiltReso: return st.filter_reso;
+        case AutoFiltAmt: return st.filter_amount;
+        case AutoFiltAtk: return st.filter_attack_ms;
+        case AutoFiltDec: return st.filter_decay_ms;
+        case AutoFiltSus: return st.filter_sustain;
+        default: break;
+        }
+    }
+    // Seed from pad voice so bars move from a sensible baseline before first write.
+    switch (p) {
+    case AutoStart: return seed.start;
+    case AutoEnd: return seed.end;
+    case AutoLoop: return seed.loop_point;
+    case AutoAmpAtk: return seed.amp_attack_ms;
+    case AutoAmpDec: return seed.amp_decay_ms;
+    case AutoAmpSus: return seed.amp_sustain;
+    case AutoAmpRel: return seed.amp_release_ms;
+    case AutoPitch: return seed.transpose_semitones;
+    case AutoFine: return seed.fine_cents;
+    case AutoOct: return seed.octave;
+    case AutoFiltCut: return seed.filter_base;
+    case AutoFiltReso: return seed.filter_reso;
+    case AutoFiltAmt: return seed.filter_amount;
+    case AutoFiltAtk: return seed.filter_attack_ms;
+    case AutoFiltDec: return seed.filter_decay_ms;
+    case AutoFiltSus: return seed.filter_sustain;
+    default: return 0.f;
+    }
+}
 
 struct ClipLane {
     unsigned length = 32;

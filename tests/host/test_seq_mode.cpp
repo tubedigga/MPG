@@ -493,6 +493,13 @@ int main() {
         assert(!aut.pads[0].clip.steps[5].on);
         aut.nudge_lock_param_value(1);
         assert(aut.pads[0].clip.steps[5].has_auto(sg::AutoEnd));
+
+        // Shift session: Lock tool while held; release restores brace (wheel = steps).
+        aut.set_seq_sub(sg::SeqSub::Brace);
+        aut.begin_seq_shift_locks();
+        assert(sg::SeqSub(aut.seq_sub.load()) == sg::SeqSub::Lock);
+        aut.end_seq_shift_locks();
+        assert(sg::SeqSub(aut.seq_sub.load()) == sg::SeqSub::Brace);
     }
 
     // Brace double duplicates inside brace and pushes later steps; trim condenses.
