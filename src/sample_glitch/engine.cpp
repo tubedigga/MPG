@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "sample_glitch/engine.h"
 #include "sample_glitch/sample_io.h"
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -77,13 +80,14 @@ void Engine::refresh_card() {
     if (browser_root.empty())
         browser_root = card.default_folder.empty() ? card.card_top : card.default_folder;
     if (browser_folder.empty()) browser_folder = browser_root;
-    // Prefer staying under Samples/; if current folder vanished, snap back to root.
+    // Prefer staying under Sample Library/; if current folder vanished, snap back.
     if (!browser_root.empty() && !browser_folder.empty()
         && browser_folder.rfind(browser_root, 0) != 0)
         browser_folder = browser_root;
     const int old_cur = browser_cursor.load();
-    // Never inject card-top root dump — Sample Select is Samples/-only.
+    // Never inject card-top root dump — Sample Select stays under library root.
     browser_entries = list_browser_folder(browser_folder, card, false);
+    inject_browser_parent_row();
     if (old_cur < 0 || old_cur >= int(browser_entries.size()))
         browser_cursor.store(0);
     else
@@ -96,66 +100,76 @@ void Engine::refresh_card() {
 }
 
 void Engine::open_browser() {
-    // Sample Select: straight into stock Samples/ (asterisk folder) — no soft-button hop.
+    // Remember prior screen so Soft B1 Back can restore SAMPLE/SEQ.
+    browser_return_primary.store(primary.load());
+    browser_return_page.store(page.load());
+    browser_return_sample_sub.store(sample_sub.load());
+    // Sample Select: SD "Sample Library" (nested folders). Wheel previews files.
     {
         std::lock_guard<std::mutex> guard(browser_lock);
         card = discover_card();
         browser_root = card.default_folder.empty() ? card.card_top : card.default_folder;
         browser_folder = browser_root;
         browser_entries = list_browser_folder(browser_folder, card, false);
+        inject_browser_parent_row();
         browser_cursor.store(0);
         browser_dirty.store(false);
     }
     page.store(uint8_t(PadPage::Browser));
     const int focus = focused.load();
-    std::string where = browser_root;
-    std::string first_audio;
-    {
-        std::lock_guard<std::mutex> guard(browser_lock);
-        if (!card.card_top.empty() && where.rfind(card.card_top, 0) == 0
-            && where.size() > card.card_top.size())
-            where = where.substr(card.card_top.size() + 1);
-        // Cursor may land on a folder first (folders sort before files).
-        for (const auto& e : browser_entries) {
-            if (!e.is_folder) { first_audio = e.path; break; }
-        }
+    set_status("Sample Library → Pad " + std::to_string(focus + 1)
+               + " · scroll=preview · click=assign · K3=vol · B1=Back");
+    set_preview_volume(preview_volume.load());
+    maybe_preview_cursor();
+}
+
+void Engine::browser_back() {
+    for (auto& p : pads) p.clear_browser_preview();
+    const auto pri = PrimaryMode(browser_return_primary.load());
+    if (pri == PrimaryMode::Seq) {
+        enter_seq_mode();
+        return;
     }
-    if (where.empty()) where = "Samples";
-    set_status("Sample Select → " + where + " → Pad " + std::to_string(focus + 1)
-               + " · wheel click = enter/load");
-    if (!first_audio.empty())
-        queue_preview_file(focus, first_audio);
+    // Restore SAMPLE soft page that was active before browse.
+    set_sample_sub(SampleSub(browser_return_sample_sub.load()));
+}
+
+void Engine::inject_browser_parent_row() {
+    // Caller holds browser_lock. ".." for back-out when below library root.
+    if (browser_root.empty() || browser_folder.empty()) return;
+    if (browser_folder == browser_root) return;
+    BrowserEntry up;
+    up.path = std::filesystem::path(browser_folder).parent_path().string();
+    if (up.path.size() < browser_root.size() || up.path.rfind(browser_root, 0) != 0)
+        up.path = browser_root;
+    up.name = "..";
+    up.is_folder = true;
+    browser_entries.insert(browser_entries.begin(), std::move(up));
 }
 
 void Engine::browser_up() {
-    std::string preview_path;
-    {
-        std::lock_guard<std::mutex> guard(browser_lock);
-        if (browser_folder.empty()) return;
-        // Stay inside Samples/ — never climb to card top / projects dump.
-        if (!browser_root.empty() && browser_folder == browser_root) {
-            set_status("Samples/ root");
-            return;
-        }
-        auto parent = std::filesystem::path(browser_folder).parent_path().string();
-        if (!browser_root.empty()) {
-            if (parent.size() < browser_root.size()
-                || parent.rfind(browser_root, 0) != 0)
-                parent = browser_root;
-        }
-        browser_folder = parent.empty() ? browser_root : parent;
-        browser_entries = list_browser_folder(browser_folder, card, false);
-        browser_cursor.store(0);
-        set_status("up → " + std::filesystem::path(browser_folder).filename().string());
-        if (!browser_entries.empty() && !browser_entries.front().is_folder)
-            preview_path = browser_entries.front().path;
+    std::lock_guard<std::mutex> guard(browser_lock);
+    if (browser_folder.empty()) return;
+    if (!browser_root.empty() && browser_folder == browser_root) {
+        set_status("Sample Library/");
+        return;
     }
-    if (!preview_path.empty())
-        queue_preview_file(focused.load(), preview_path);
+    auto parent = std::filesystem::path(browser_folder).parent_path().string();
+    if (!browser_root.empty()) {
+        if (parent.size() < browser_root.size() || parent.rfind(browser_root, 0) != 0)
+            parent = browser_root;
+    }
+    browser_folder = parent.empty() ? browser_root : parent;
+    browser_entries = list_browser_folder(browser_folder, card, false);
+    inject_browser_parent_row();
+    browser_cursor.store(0);
+    set_status(browser_folder == browser_root
+                   ? "Sample Library/"
+                   : ("Sample Library/" + std::filesystem::path(browser_folder).filename().string()));
 }
 
 void Engine::browser_move(int delta) {
-    std::string preview_path;
+    // Wheel scroll = list + preview focused WAV/AIFF (Ash).
     {
         std::lock_guard<std::mutex> guard(browser_lock);
         if (browser_entries.empty()) return;
@@ -164,26 +178,57 @@ void Engine::browser_move(int delta) {
         cur = (cur + delta) % n;
         if (cur < 0) cur += n;
         browser_cursor.store(cur);
-        if (cur >= 0 && cur < n && !browser_entries[size_t(cur)].is_folder)
-            preview_path = browser_entries[size_t(cur)].path;
-        else if (cur >= 0 && cur < n)
-            set_status(std::string("folder ") + browser_entries[size_t(cur)].name
-                       + " · wheel click to enter");
     }
-    if (!preview_path.empty())
-        queue_preview_file(focused.load(), preview_path);
+    maybe_preview_cursor();
+}
+
+void Engine::maybe_preview_cursor() {
+    BrowserEntry chosen;
+    {
+        std::lock_guard<std::mutex> guard(browser_lock);
+        const int cur = browser_cursor.load();
+        if (cur < 0 || cur >= int(browser_entries.size())) return;
+        chosen = browser_entries[size_t(cur)];
+    }
+    if (chosen.is_folder || chosen.path.empty() || chosen.name == "..") return;
+    if (!is_audio_filename(chosen.name)) return;
+    queue_preview_file(focused.load(), chosen.path);
+}
+
+void Engine::set_preview_volume(float v01) {
+    const float v = std::clamp(v01, 0.05f, 1.f);
+    preview_volume.store(v);
+    for (auto& p : pads) p.set_preview_gain(v);
+    set_status("preview volume " + std::to_string(int(v * 100.f)) + "%");
+}
+
+void Engine::nudge_preview_volume(float delta01) {
+    set_preview_volume(preview_volume.load() + delta01);
+}
+
+void Engine::flash_assign_banner(std::string_view name, int pad0) {
+    const int pad_n = std::clamp(pad0, 0, int(k_num_pads) - 1) + 1;
+    const size_t n = std::min(name.size(), assign_banner_name.size() - 1);
+    if (n) std::memcpy(assign_banner_name.data(), name.data(), n);
+    assign_banner_name[n] = '\0';
+    assign_banner_pad.store(pad_n);
+    assign_banner_ns.store(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count()));
+    char line[96];
+    std::snprintf(line, sizeof(line), "%s  assign to pad %d",
+                  assign_banner_name.data(), pad_n);
+    set_status(line);
 }
 
 void Engine::browser_activate() {
-    // Wheel click / soft LOAD: enter folder OR commit WAV/AIFF onto focused pad.
+    // Wheel click: ".." / folder → enter; WAV/AIFF → assign to focused pad (stay in browser).
     BrowserEntry chosen;
-    std::string preview_path;
     bool entered_folder = false;
     {
         std::lock_guard<std::mutex> guard(browser_lock);
         int cur = browser_cursor.load();
         if (browser_entries.empty()) {
-            set_status("Samples/ empty — drop WAV/AIFF");
+            set_status("Sample Library empty — add WAV/AIFF");
             return;
         }
         if (cur < 0 || cur >= int(browser_entries.size())) {
@@ -191,33 +236,41 @@ void Engine::browser_activate() {
             cur = 0;
         }
         chosen = browser_entries[size_t(cur)];
-        // Treat path as folder if flagged OR if it exists as a directory on disk
-        // (FAT mounts sometimes report oddly; never leave Ash stuck on a folder row).
         std::error_code ec;
-        const bool dir_on_disk = std::filesystem::is_directory(chosen.path, ec);
+        const bool dir_on_disk = !chosen.path.empty()
+            && std::filesystem::is_directory(chosen.path, ec);
         if (chosen.is_folder || dir_on_disk) {
-            browser_folder = chosen.path;
+            // Parent ".." or nested subfolder.
+            std::string next = chosen.path;
+            if (chosen.name == "..") {
+                next = std::filesystem::path(browser_folder).parent_path().string();
+                if (!browser_root.empty()
+                    && (next.size() < browser_root.size() || next.rfind(browser_root, 0) != 0))
+                    next = browser_root;
+            }
+            browser_folder = next.empty() ? browser_root : next;
             browser_entries = list_browser_folder(browser_folder, card, false);
+            inject_browser_parent_row();
             browser_cursor.store(0);
             entered_folder = true;
-            set_status(std::string("entered ") + chosen.name + " ("
-                       + std::to_string(browser_entries.size()) + ")");
-            for (const auto& e : browser_entries) {
-                if (!e.is_folder) { preview_path = e.path; break; }
-            }
+            set_status(chosen.name == ".."
+                           ? "Sample Library/"
+                           : (std::string("entered ") + chosen.name));
         }
     }
     if (entered_folder) {
-        if (!preview_path.empty())
-            queue_preview_file(focused.load(), preview_path);
+        maybe_preview_cursor();
         return;
     }
     if (chosen.path.empty() || chosen.is_folder) {
         set_status("cannot open selection");
         return;
     }
-    queue_load_file(focused.load(), chosen.path);
-    set_sample_sub(SampleSub::Trim); // stock: load → SAMPLE trim
+    // Commit assign; stay in browser — Soft B1 Back returns to prior screen.
+    const int pad = focused.load();
+    flash_assign_banner(chosen.name, pad);
+    queue_load_file(pad, chosen.path);
+    page.store(uint8_t(PadPage::Browser));
 }
 
 void Engine::queue_load_file(int pad_index, const std::string& path) {
@@ -225,7 +278,6 @@ void Engine::queue_load_file(int pad_index, const std::string& path) {
     pending_load.kind = LoadRequestKind::File;
     pending_load.pad = std::clamp(pad_index, 0, int(k_num_pads) - 1);
     pending_load.path = path;
-    set_status("load " + std::filesystem::path(path).filename().string());
 }
 
 void Engine::queue_preview_file(int pad_index, const std::string& path) {
@@ -258,7 +310,9 @@ bool Engine::service_loads() {
         if (pad < 0 || pad >= int(k_num_pads) || !sample || !sample->ok()) return;
         std::atomic_store_explicit(&live_samples[size_t(pad)], sample, std::memory_order_release);
         pads[size_t(pad)].load(sample);
-        set_status(pads[size_t(pad)].name + " ← " + sample->name);
+        // Clear raw preview once the pad owns the file.
+        pads[size_t(pad)].clear_browser_preview();
+        flash_assign_banner(sample->name, pad);
     };
 
     if (req.kind == LoadRequestKind::Demo) {
@@ -282,12 +336,12 @@ bool Engine::service_loads() {
             } else if (a->ok()) {
                 assign(1, a);
             }
-            set_status("loaded from Samples/");
+            set_status("loaded from Sample Library/");
             return true;
         }
         assign(0, std::make_shared<LoadedSample>(synth_demo("kick")));
         assign(1, std::make_shared<LoadedSample>(synth_demo("glitch")));
-        set_status("no Samples/ audio — use Sample Select on SD");
+        set_status("no Sample Library audio — use Sample Select on SD");
         return true;
     }
 
@@ -297,10 +351,12 @@ bool Engine::service_loads() {
         return true;
     }
     if (req.kind == LoadRequestKind::Preview) {
-        if (req.pad >= 0 && req.pad < int(k_num_pads))
-            pads[size_t(req.pad)].trigger_preview(loaded, 0.85f, clock.sample_rate());
-        set_status("preview " + loaded->name + " · wheel click = load Pad "
-                   + std::to_string(req.pad + 1));
+        if (req.pad >= 0 && req.pad < int(k_num_pads)) {
+            pads[size_t(req.pad)].set_preview_gain(preview_volume.load());
+            pads[size_t(req.pad)].trigger_preview(
+                loaded, preview_volume.load(), clock.sample_rate());
+        }
+        set_status("preview " + loaded->name + " · K3=preview volume · click=assign");
         return true;
     }
     assign(req.pad, loaded);
@@ -325,18 +381,63 @@ void Engine::apply_due_launches() {
     }
 }
 
+void Engine::request_pad_audio_mute(int pad_index, bool muted) {
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    auto& p = pads[size_t(pad_index)];
+    const int64_t when = clock.next_quant_sample(p.mute_quant);
+    if (when <= clock.sample_pos() || p.mute_quant == LaunchQuant::Immediate) {
+        p.audio_muted.store(muted, std::memory_order_relaxed);
+        p.mute_pending.store(false, std::memory_order_relaxed);
+        set_status(p.name + (muted ? " MUTE" : " unmute"));
+        return;
+    }
+    p.mute_want.store(muted, std::memory_order_relaxed);
+    p.mute_when.store(when, std::memory_order_relaxed);
+    p.mute_pending.store(true, std::memory_order_relaxed);
+    set_status(p.name + (muted ? " mute @" : " unmute @")
+               + quant_name(p.mute_quant));
+}
+
+void Engine::toggle_pad_audio_mute(int pad_index) {
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    auto& p = pads[size_t(pad_index)];
+    bool cur = p.audio_muted.load(std::memory_order_relaxed);
+    if (p.mute_pending.load(std::memory_order_relaxed))
+        cur = p.mute_want.load(std::memory_order_relaxed);
+    request_pad_audio_mute(pad_index, !cur);
+}
+
+void Engine::mute_all_pads() {
+    for (int i = 0; i < int(k_num_pads); ++i)
+        request_pad_audio_mute(i, true);
+    set_status("MUTE ALL");
+}
+
+void Engine::apply_due_mutes() {
+    const int64_t now = clock.sample_pos();
+    for (auto& p : pads) {
+        if (!p.mute_pending.load(std::memory_order_relaxed)) continue;
+        if (p.mute_when.load(std::memory_order_relaxed) > now) continue;
+        p.audio_muted.store(p.mute_want.load(std::memory_order_relaxed),
+                            std::memory_order_relaxed);
+        p.mute_pending.store(false, std::memory_order_relaxed);
+    }
+}
+
 void Engine::render(float* interleaved_stereo, unsigned frames) {
     apply_due_launches();
+    apply_due_mutes();
     const unsigned sr = clock.sample_rate();
     const double spb = clock.samples_per_beat();
     const double frames_per_16th = spb * 0.25;
 
     for (unsigned i = 0; i < frames; ++i) {
         // Per-pad clip sequencers: independent lengths, tempo-locked.
+        // Audio mute never stops stepping (Ash).
         if (clock.running() && frames_per_16th > 1.0) {
             const int64_t abs = clock.sample_pos() + i;
             for (auto& p : pads) {
-                if (!p.clip.playing || p.clip.muted) continue;
+                if (!p.clip.playing) continue;
                 const unsigned len = p.clip.safe_length();
                 if (len == 0) continue;
                 // Clip always loops the brace (active step range), not the full lane.
@@ -352,14 +453,32 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
                     p.clip.step_index = step;
                     // Const access only — never ensure_length on the audio thread.
                     const auto& st = lane.step_at(step);
-                    // Clip pool only — SAMPLE audition voices keep ringing over the clip.
-                    if (st.on) p.trigger_clip(st.velocity, sr, &st);
+                    if (st.on) {
+                        p.trigger_clip(st.velocity, sr, &st);
+                        apply_step_insert_locks(p, st);
+                    } else if (st.auto_mask != 0 || st.lock_start || st.lock_end
+                               || st.lock_pitch || st.lock_amp || st.lock_filt) {
+                        // Automation continues under ringing voices without retrigger.
+                        VoiceParams live = apply_step_locks(p.voice, st);
+                        for (auto& v : p.voices) {
+                            if (v.active()) v.live_params(live);
+                        }
+                        apply_step_insert_locks(p, st);
+                    }
                 }
             }
         }
 
         float mix = 0.f;
-        for (auto& p : pads) mix += p.render_voices();
+        for (size_t pi = 0; pi < pads.size(); ++pi) {
+            const float s = pads[pi].render_voices(sr);
+            mix += s;
+            // Peak hold with fast decay for Mix VU meters.
+            const float abs_s = std::fabs(s);
+            float pk = pad_peak[pi].load(std::memory_order_relaxed);
+            pk = abs_s > pk ? abs_s : pk * 0.995f;
+            pad_peak[pi].store(pk, std::memory_order_relaxed);
+        }
         float g = main_volume_gain_local(main_volume.load());
         mix = std::clamp(mix * g, -0.95f, 0.95f);
         interleaved_stereo[2 * i] = mix;
@@ -390,8 +509,8 @@ void Engine::pad_press(int pad_index, float velocity) {
 }
 
 void Engine::pad_press_sample(int pad_index, float velocity) {
-    // SAMPLE: mono-choke audition (one-shot / NOTE ON). Never starts/stops the sequencer.
-    // Polyphony deferred — fast hits must not stack/double.
+    // SAMPLE: mono-choke audition. Launch mode (ONE SHOT / NOTE ON) only controls
+    // gate-on-release — never mutates sample loop mode or amp envelope settings.
     if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
     focused.store(pad_index);
     auto& p = pads[size_t(pad_index)];
@@ -401,19 +520,10 @@ void Engine::pad_press_sample(int pad_index, float velocity) {
         set_status(p.name + " empty");
         return;
     }
-    if (p.sample_note_on) {
-        p.trigger_audition(velocity, sr, true);
-        set_status(p.name + " NOTE ON");
-        return;
-    }
-    // One-shot: snap amp for the sounding voice, then restore pad edit params.
-    VoiceParams saved = p.voice;
-    p.voice.amp_mode = AmpEnvMode::Adsr;
-    p.voice.amp_sustain = 0.f;
-    p.voice.amp_decay_ms = std::max(p.voice.amp_decay_ms, 120.f);
+    // Fire with pad voice as-is. ONE SHOT: pad_release will not note_off.
+    // NOTE ON: pad_release gates off. Sample LoopMode + amp_mode stay independent.
     p.trigger_audition(velocity, sr, true);
-    p.voice = saved;
-    set_status(p.name + " ONE SHOT");
+    set_status(p.name + (p.sample_note_on ? " NOTE ON" : " ONE SHOT"));
 }
 
 void Engine::pad_release(int pad_index) {
@@ -446,6 +556,27 @@ void Engine::seq_pad_note_entry(int pad_index, float velocity) {
     set_status(p.name + (on ? " step on " : " step off ") + std::to_string(step + 1));
 }
 
+void Engine::live_record_pad_note(int pad_index, float velocity) {
+    // Ash: Record+pad writes into that pad's lane while playback continues.
+    // Never launch/stop clips; never choke sounding clip voices.
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    focused.store(pad_index);
+    auto& p = pads[size_t(pad_index)];
+    p.clip.ensure_length(p.clip.safe_length());
+    p.clip.clamp_brace();
+    unsigned step = p.clip.step_index;
+    if (!p.clip.playing || step >= p.clip.safe_length()) {
+        // Idle lane: write at brace start (still no launch).
+        step = p.clip.safe_loop_start();
+    }
+    auto& st = p.clip.steps[step];
+    st.on = true;
+    st.velocity = std::clamp(velocity, 0.05f, 1.f);
+    const bool was_playing = p.clip.playing;
+    set_status(p.name + " REC note @" + std::to_string(step + 1)
+               + (was_playing ? " (playing)" : ""));
+}
+
 void Engine::set_status(std::string_view text) {
     // Write the inactive buffer, then publish with a release on the epoch.
     const unsigned epoch = status_epoch_.load(std::memory_order_relaxed);
@@ -460,6 +591,28 @@ std::string Engine::status_text() const {
     const unsigned epoch = status_epoch_.load(std::memory_order_acquire);
     const auto& buf = (epoch & 1u) ? status_buf1_ : status_buf0_;
     return std::string(buf.data());
+}
+
+void Engine::toggle_tempo_overlay() {
+    const bool on = !tempo_overlay.load();
+    tempo_overlay.store(on);
+    if (on) {
+        char line[48];
+        std::snprintf(line, sizeof(line), "TEMPO %.1f · wheel / Shift+wheel fine",
+                      double(clock.tempo()));
+        set_status(line);
+    } else {
+        set_status("tempo overlay off");
+    }
+}
+
+void Engine::nudge_tempo_from_wheel(int delta, bool fine) {
+    if (delta == 0) return;
+    const float step = fine ? 0.1f : 1.f;
+    clock.nudge_tempo(float(delta) * step);
+    char line[40];
+    std::snprintf(line, sizeof(line), "TEMPO %.1f BPM", double(clock.tempo()));
+    set_status(line);
 }
 
 void Engine::select_pad(int pad_index) {
@@ -492,6 +645,8 @@ void Engine::set_sample_sub(SampleSub sub) {
     primary.store(uint8_t(PrimaryMode::Sample));
     // Soft-page changes must not carry SEQ lock arm into SAMPLE sound design.
     lock_step.store(-1, std::memory_order_relaxed);
+    // Play + Pitch Env pages dropped — legacy softs redirect to Tune (Ash).
+    if (sub == SampleSub::Launch || sub == SampleSub::PitchEnv) sub = SampleSub::Pitch;
     sample_sub.store(uint8_t(sub));
     page.store(uint8_t(page_for_sample_sub(sub)));
     // Keep soft-column indices coherent when jumped via CHOP / dedicated buttons.
@@ -500,7 +655,8 @@ void Engine::set_sample_sub(SampleSub sub) {
     case SampleSub::Mix: soft_col0.store(1); soft_active_col.store(0); break;
     case SampleSub::Env: soft_col0.store(2); soft_active_col.store(0); break;
     case SampleSub::Pitch: soft_col1.store(0); soft_active_col.store(1); break;
-    case SampleSub::Launch: soft_col1.store(1); soft_active_col.store(1); break;
+    case SampleSub::PitchEnv: soft_col1.store(0); soft_active_col.store(1); break;
+    case SampleSub::Launch: soft_col1.store(0); soft_active_col.store(1); break;
     case SampleSub::Filter: soft_col2.store(0); soft_active_col.store(2); break;
     case SampleSub::FiltEnv: soft_col2.store(1); soft_active_col.store(2); break;
     case SampleSub::Chop: soft_active_col.store(0); break;
@@ -560,9 +716,10 @@ void Engine::apply_sample_soft(unsigned soft_index) {
 
 void Engine::apply_sample_shift_soft(unsigned soft_index) {
     soft_index = std::min(soft_index, 2u);
-    // Stock Shift+soft secondaries (+ glitch Launch on B2).
+    // Only real secondaries. Fake Launch / FiltEnv Shift labels removed (Ash) —
+    // NOTE ON is Shift+Chop; FiltEnv is normal B3 cycle.
     if (soft_index == 0) {
-        // Loop Lock: keep loop_point glued to start.
+        // Loop Lock: keep loop_point glued to start (status toast; chips stay normal).
         const bool on = !loop_lock.load();
         loop_lock.store(on);
         if (on) {
@@ -572,31 +729,101 @@ void Engine::apply_sample_shift_soft(unsigned soft_index) {
         set_status(on ? "Loop Lock ON" : "Loop Lock OFF");
         return;
     }
-    if (soft_index == 1) {
-        // Jump to Play page + toggle SAMPLE NOTE ON (stock-ish secondary).
-        soft_col1.store(1);
-        soft_active_col.store(1);
-        set_sample_sub(SampleSub::Launch);
-        toggle_sample_note_on();
-        return;
-    }
-    // B3 secondary: jump to Filt Env (stock secondary of Filter column).
-    soft_col2.store(1);
-    soft_active_col.store(2);
-    set_sample_sub(SampleSub::FiltEnv);
+    // B2/B3: no fake Shift secondary — same as unshifted soft.
+    apply_sample_soft(soft_index);
 }
 
 void Engine::apply_seq_soft(unsigned soft_index) {
+    // Ash: brace/zoom already on knobs — softs write lock shapes over the brace.
     switch (soft_index) {
-    case 0: set_seq_sub(SeqSub::Brace); break;
-    case 1: set_seq_sub(SeqSub::Zoom); break;
-    case 2:
-        // Notes are wheel-only — B3 arms step locks for knobs.
-        set_seq_sub(SeqSub::Lock);
-        arm_lock_step_at_cursor();
-        break;
-    default: set_seq_sub(SeqSub::Grid); break;
+    case 0: cycle_lock_shape(); break;
+    case 1: double_lock_shape_res(); break;
+    case 2: half_lock_shape_res(); break;
+    default: break;
     }
+}
+
+void Engine::apply_seq_shift_soft(unsigned soft_index) {
+    // Shift→Trim secondary dropped — softs stay lock-shape tools.
+    apply_seq_soft(soft_index);
+}
+
+void Engine::cycle_lock_shape() {
+    const unsigned n = unsigned(LockShape::Count);
+    const unsigned next = (unsigned(lock_shape.load()) + 1u) % n;
+    lock_shape.store(uint8_t(next));
+    apply_lock_shape_to_brace();
+}
+
+void Engine::double_lock_shape_res() {
+    const unsigned r = std::min(16u, unsigned(std::max(uint8_t(1), lock_shape_res.load())) * 2u);
+    lock_shape_res.store(uint8_t(r));
+    apply_lock_shape_to_brace();
+}
+
+void Engine::half_lock_shape_res() {
+    const unsigned r = std::max(1u, unsigned(lock_shape_res.load()) / 2u);
+    lock_shape_res.store(uint8_t(r));
+    apply_lock_shape_to_brace();
+}
+
+void Engine::apply_lock_shape_to_brace() {
+    auto& p = focus();
+    p.clip.clamp_brace();
+    const unsigned ls = p.clip.safe_loop_start();
+    const unsigned le = p.clip.safe_loop_end();
+    const unsigned blen = le >= ls ? (le - ls + 1u) : 1u;
+    const AutoParam ap = current_lock_param();
+    const LockShape shape = current_lock_shape();
+    unsigned periods = std::max(uint8_t(1), lock_shape_res.load());
+    if (shape == LockShape::ZigZag2) periods = std::max(2u, periods * 2u);
+
+    // Simple LCG for Random — re-roll each apply.
+    uint32_t rng = 0xA5u ^ (periods * 0x9E37u) ^ unsigned(ap) * 17u;
+    auto rnd01 = [&]() {
+        rng = rng * 1664525u + 1013904223u;
+        return float((rng >> 8) & 0xffffu) / 65535.f;
+    };
+
+    for (unsigned i = 0; i < blen; ++i) {
+        auto& st = p.clip.steps[ls + i];
+        // Single-period ramps include both endpoints; multi-period uses i/blen phase.
+        float phase = 0.f;
+        if (periods <= 1u) {
+            phase = blen <= 1u ? 0.f : float(i) / float(blen - 1u);
+        } else {
+            phase = std::fmod((float(i) / float(blen)) * float(periods), 1.f);
+            if (phase < 0.f) phase += 1.f;
+        }
+        float unit = 0.f;
+        switch (shape) {
+        case LockShape::RampUp:
+            unit = phase;
+            break;
+        case LockShape::RampDown:
+            unit = 1.f - phase;
+            break;
+        case LockShape::ZigZag2:
+            unit = (phase < 0.5f) ? (phase * 2.f) : ((1.f - phase) * 2.f);
+            break;
+        case LockShape::Random:
+            unit = rnd01();
+            break;
+        default:
+            unit = phase;
+            break;
+        }
+        const float v = auto_param_from_unit(ap, unit);
+        st.set_auto(ap, v);
+        if (ap == AutoFxA || ap == AutoFxB || ap == AutoFxC)
+            st.fx_lock_slot = p.fx_slot % k_insert_slots;
+    }
+    apply_playhead_automation(p);
+    char line[72];
+    std::snprintf(line, sizeof(line), "SHAPE %s ×%u → %s over brace",
+                  lock_shape_name(shape), unsigned(lock_shape_res.load()),
+                  auto_param_lock_label(ap));
+    set_status(line);
 }
 
 void Engine::enter_sequencer_page() {
@@ -628,6 +855,56 @@ void Engine::enter_filter_page() {
     set_sample_sub(SampleSub::Filter);
 }
 
+void Engine::enter_pad_fx_page() {
+    // Toggle: Pad FX opens insert editor; again returns to prior SAMPLE/SEQ screen.
+    if (PadPage(page.load()) == PadPage::PadFx) {
+        if (PrimaryMode(pad_fx_return_primary.load()) == PrimaryMode::Seq) {
+            enter_seq_mode();
+            return;
+        }
+        set_sample_sub(SampleSub(pad_fx_return_sample_sub.load()));
+        return;
+    }
+    pad_fx_return_primary.store(primary.load());
+    pad_fx_return_sample_sub.store(sample_sub.load());
+    page.store(uint8_t(PadPage::PadFx));
+    focus().fx_view = PadFxView::Slots;
+    set_status("PAD FX — B1 slots · B2 params · B3 mix · wheel=list · click=assign · ± reorder");
+}
+
+void Engine::set_pad_fx_view(PadFxView v) {
+    focus().fx_view = v;
+    page.store(uint8_t(PadPage::PadFx));
+    switch (v) {
+    case PadFxView::Slots: set_status("PAD FX · SLOTS — wheel list · click assign"); break;
+    case PadFxView::Params: set_status("PAD FX · PARAMS — knobs = insert A/B/C"); break;
+    case PadFxView::Mixer: set_status("PAD FX · MIX — knobs = slot wet"); break;
+    }
+}
+
+void Engine::nudge_pad_fx_catalog(int delta) {
+    if (delta == 0) return;
+    auto& p = focus();
+    int n = int(InsertFx::Count);
+    int cur = p.fx_catalog + delta;
+    while (cur < 0) cur += n;
+    while (cur >= n) cur -= n;
+    p.fx_catalog = cur;
+    set_status(std::string("FX ") + insert_fx_name(InsertFx(cur)));
+}
+
+void Engine::assign_pad_fx_from_catalog() {
+    auto& p = focus();
+    p.assign_catalog_to_slot();
+    set_status(std::string("slot ") + std::to_string(int(p.fx_slot) + 1) + " ← "
+               + insert_fx_name(p.inserts[p.fx_slot % k_insert_slots].type));
+}
+
+void Engine::reorder_pad_fx_slot(int direction) {
+    focus().reorder_insert(direction);
+    set_status(std::string("slot ") + std::to_string(int(focus().fx_slot) + 1));
+}
+
 void Engine::arm_lock_step_at_cursor() {
     clamp_seq_cursor();
     const int step = seq_cursor_clamped();
@@ -642,10 +919,17 @@ void Engine::half_length() {
     set_status(focus().name + " HALF SEQ len " + std::to_string(focus().clip.safe_length()));
 }
 void Engine::double_length() {
-    focus().clip.double_length();
+    // Stock Shift+DOUBLE: duplicate brace contents; push later steps; expand brace.
+    focus().clip.double_brace();
     clamp_seq_cursor();
     follow_seq_view();
-    set_status(focus().name + " DOUBLE SEQ len " + std::to_string(focus().clip.safe_length()));
+    set_status(focus().name + " DOUBLE brace → len " + std::to_string(focus().clip.safe_length()));
+}
+void Engine::trim_seq_to_brace() {
+    focus().clip.trim_to_brace();
+    clamp_seq_cursor();
+    follow_seq_view();
+    set_status(focus().name + " TRIM to brace len " + std::to_string(focus().clip.safe_length()));
 }
 void Engine::half_speed() {
     focus().clip.half_speed();
@@ -667,14 +951,182 @@ void Engine::cycle_launch_mode(int pad_index) {
 }
 
 void Engine::cycle_sample_loop(int pad_index) {
+    // Loop button: One-shot → Forward → Ping-pong. Never touches launch or amp env.
     auto& p = pad(pad_index);
     auto& v = p.voice;
-    v.loop_mode = LoopMode((uint8_t(v.loop_mode) + 1) % 5);
-    if (v.loop_mode == LoopMode::Scrub && v.loop_length_ms <= 0.f)
-        v.loop_length_ms = 40.f;
-    // Live loop-mode change on sounding voices — no choke/restart.
+    v.loop_mode = LoopMode((uint8_t(clamp_loop_mode(int(v.loop_mode))) + 1) % 3);
+    // Live param push only — no note_on / choke / amp or launch latch.
     p.sync_edit_to_voice();
-    set_status(std::string("SAMPLE LOOP ") + loop_mode_name(v.loop_mode));
+    set_status(loop_mode_name(v.loop_mode));
+}
+
+void Engine::toggle_auto_record() {
+    // Latch (press on / press off) — never SAMPLE↔SEQ flip, never stop clips.
+    const bool on = !auto_record.load();
+    auto_record.store(on);
+    erase_auto_param.store(-1);
+    auto_cleared_banner.store(-1);
+    // SEQ while latched: pads write notes (no launch). SAMPLE pads still trigger.
+    set_status(on ? "REC latch — SEQ pads=notes · SAMPLE=trig · knobs=auto"
+                  : "REC off — SEQ pads launch again");
+}
+
+void Engine::record_auto(AutoParam param, float value) {
+    if (!auto_record.load()) return;
+    auto& p = focus();
+    if (!p.clip.playing || !clock.running()) return;
+    const unsigned step = p.clip.step_index;
+    if (step >= p.clip.safe_length()) return;
+    p.clip.steps[step].set_auto(param, value);
+    if (param == AutoFxA || param == AutoFxB || param == AutoFxC)
+        p.clip.steps[step].fx_lock_slot = p.fx_slot % k_insert_slots;
+    // Live push so automation is audible immediately without retrigger.
+    apply_playhead_automation(p);
+    if (param == AutoFxA || param == AutoFxB || param == AutoFxC)
+        apply_step_insert_locks(p, p.clip.steps[step]);
+}
+
+void Engine::request_erase_auto(AutoParam param) {
+    // Immediate clear + brief white flash at top of graphic (Ash — not a blocking overlay).
+    clear_auto_param(focused.load(), param);
+    erase_auto_param.store(-1);
+    auto_cleared_banner.store(int(param));
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    auto_cleared_ns.store(uint64_t(ns));
+    set_status(std::string("automation cleared for ") + auto_param_name(param));
+}
+
+void Engine::confirm_erase_auto() {
+    const int p = erase_auto_param.load();
+    if (p < 0 || p >= int(AutoCount)) {
+        erase_auto_param.store(-1);
+        return;
+    }
+    request_erase_auto(AutoParam(p));
+}
+
+void Engine::cancel_erase_auto() {
+    if (erase_auto_param.load() < 0) return;
+    erase_auto_param.store(-1);
+    set_status("Erase cancelled");
+}
+
+AutoParam Engine::current_lock_param() const {
+    return AutoParam(std::min(uint8_t(AutoCount - 1), lock_param.load()));
+}
+
+void Engine::cycle_lock_param(int direction) {
+    int cur = int(lock_param.load());
+    cur = (cur + direction) % int(AutoCount);
+    if (cur < 0) cur += int(AutoCount);
+    lock_param.store(uint8_t(cur));
+    set_status(std::string("LOCK ") + auto_param_lock_label(AutoParam(cur)));
+}
+
+void Engine::begin_seq_shift_locks() {
+    // Shift held: ± pick param (under LOCK), wheel edits value. Brace knobs untouched.
+    seq_sub_before_shift.store(seq_sub.load());
+    set_seq_sub(SeqSub::Lock);
+    arm_lock_step_at_cursor();
+    set_status(std::string("LOCK ") + auto_param_lock_label(current_lock_param())
+               + " · ± pick · wheel nudge");
+}
+
+void Engine::end_seq_shift_locks() {
+    // Release Shift → note-position scroll + brace knobs again.
+    const auto prev = SeqSub(seq_sub_before_shift.load());
+    if (prev == SeqSub::Lock) set_seq_sub(SeqSub::Brace);
+    else set_seq_sub(prev == SeqSub::Grid ? SeqSub::Brace : prev);
+    lock_step.store(-1, std::memory_order_relaxed);
+    // Accidental Sample Select during Shift often lands in Browser — bail back to SEQ.
+    if (PadPage(page.load()) == PadPage::Browser
+        && PrimaryMode(browser_return_primary.load()) == PrimaryMode::Seq) {
+        browser_back();
+        return;
+    }
+    set_status("SEQ — wheel scrolls steps · knobs = brace");
+}
+
+void Engine::nudge_lock_param_value(int wheel_delta) {
+    // Shift+wheel: edit current lock param on hover step — works on empty steps too.
+    if (wheel_delta == 0) return;
+    auto& p = focus();
+    clamp_seq_cursor();
+    const int cur = seq_cursor_clamped();
+    if (cur < 0 || cur >= int(p.clip.safe_length())) return;
+    auto& st = p.clip.steps[size_t(cur)];
+    const AutoParam ap = current_lock_param();
+    // Seed from pad defaults if step has no lock yet.
+    VoiceParams base = apply_step_locks(p.voice, st);
+    float v = 0.f;
+    float step = 0.02f;
+    switch (ap) {
+    case AutoStart: v = base.start; break;
+    case AutoEnd: v = base.end; break;
+    case AutoLoop: v = base.loop_point; break;
+    case AutoAmpAtk: v = base.amp_attack_ms; step = 8.f; break;
+    case AutoAmpDec: v = base.amp_decay_ms; step = 10.f; break;
+    case AutoAmpSus: v = base.amp_sustain; break;
+    case AutoAmpRel: v = base.amp_release_ms; step = 10.f; break;
+    case AutoPitch: v = base.transpose_semitones; step = 1.f; break;
+    case AutoFine: v = base.fine_cents; step = 5.f; break;
+    case AutoOct: v = base.octave; step = 1.f; break;
+    case AutoFiltCut: v = base.filter_base; break;
+    case AutoFiltReso: v = base.filter_reso; break;
+    case AutoFiltAmt: v = base.filter_amount; break;
+    case AutoFiltAtk: v = base.filter_attack_ms; step = 5.f; break;
+    case AutoFiltDec: v = base.filter_decay_ms; step = 8.f; break;
+    case AutoFiltSus: v = base.filter_sustain; break;
+    case AutoFxA: case AutoFxB: case AutoFxC: {
+        const unsigned s = (st.has_auto(ap) ? st.fx_lock_slot : p.fx_slot) % k_insert_slots;
+        if (ap == AutoFxA) v = st.has_auto(AutoFxA) ? st.fx_a : p.inserts[s].a;
+        else if (ap == AutoFxB) v = st.has_auto(AutoFxB) ? st.fx_b : p.inserts[s].b;
+        else v = st.has_auto(AutoFxC) ? st.fx_c : p.inserts[s].c;
+        break;
+    }
+    default: break;
+    }
+    v += float(wheel_delta) * step;
+    switch (ap) {
+    case AutoStart: case AutoEnd: case AutoLoop:
+    case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+    case AutoFxA: case AutoFxB: case AutoFxC:
+        v = std::clamp(v, 0.f, 1.f); break;
+    case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
+    case AutoFiltAtk: case AutoFiltDec:
+        v = std::clamp(v, 0.2f, 900.f); break;
+    case AutoPitch: v = std::clamp(v, -72.f, 72.f); break;
+    case AutoFine: v = std::clamp(v, -100.f, 100.f); break;
+    case AutoOct: v = std::clamp(std::round(v), -6.f, 6.f); break;
+    default: break;
+    }
+    st.set_auto(ap, v);
+    if (ap == AutoFxA || ap == AutoFxB || ap == AutoFxC)
+        st.fx_lock_slot = p.fx_slot % k_insert_slots;
+    apply_playhead_automation(p);
+    set_status(std::string("LOCK ") + auto_param_lock_label(ap) + " @" + std::to_string(cur + 1));
+}
+
+void Engine::clear_auto_param(int pad_index, AutoParam param) {
+    auto& p = pad(pad_index);
+    const unsigned len = p.clip.safe_length();
+    for (unsigned i = 0; i < len; ++i)
+        p.clip.steps[i].clear_auto(param);
+    apply_playhead_automation(p);
+}
+
+void Engine::apply_playhead_automation(PadCell& p) {
+    // Merge current step locks into pad voice for sounding voices — no note_on.
+    const unsigned step = p.clip.step_index;
+    VoiceParams params = p.voice;
+    if (p.clip.playing && step < p.clip.safe_length()) {
+        params = apply_step_locks(params, p.clip.steps[step]);
+        apply_step_insert_locks(p, p.clip.steps[step]);
+    }
+    for (auto& v : p.voices) {
+        if (v.active()) v.live_params(params);
+    }
 }
 
 void Engine::clamp_seq_cursor() {
@@ -844,20 +1296,18 @@ void Engine::nudge_edit(int which, float delta) {
         v.amp_mode = AmpEnvMode::LoopAd;
         v.amp_loop_ms = std::clamp(v.amp_loop_ms + delta, 5.f, 2000.f);
     } else if (which == 4) {
-        v.filter_mode = FilterEnvMode::LoopAd;
+        // Cutoff only — never latch filter_mode / filter_amount (Ash isolation).
         v.filter_base = std::clamp(v.filter_base + delta, 0.f, 1.f);
-        if (v.filter_amount < 0.25f) v.filter_amount = 0.7f;
     } else if (which == 5) {
-        v.filter_mode = FilterEnvMode::LoopAd;
+        // Loop ms only — never latch cutoff or force amount.
         v.filter_loop_ms = std::clamp(v.filter_loop_ms + delta, 5.f, 2000.f);
-        if (v.filter_amount < 0.25f) v.filter_amount = 0.7f;
     }
     // Live push — never retrigger / choke other pads.
     pad.sync_edit_to_voice();
 }
 
 void Engine::enter_project_page() {
-    // Stock: Shift+Pad16 PROJECT only. Pad FX stays unassigned. Never stops clips.
+    // Stock: Shift+Pad16 PROJECT only. Never stops clips.
     page.store(uint8_t(PadPage::Project));
     set_status("PROJECT — B1 save · B2 load · B3 new · Shift+Pad16");
 }
@@ -933,13 +1383,14 @@ bool Engine::save_project() {
         out << "pitch " << p.voice.transpose_semitones << " " << p.voice.fine_cents << " "
             << p.voice.octave << "\n";
         out << "penv " << int(p.voice.pitch_env_mode) << " " << p.voice.pitch_env_amount << " "
-            << p.voice.pitch_env_decay_ms << " " << p.voice.pitch_env_loop_ms << "\n";
+            << p.voice.pitch_env_attack_ms << " " << p.voice.pitch_env_decay_ms << " "
+            << p.voice.pitch_env_sustain << " " << p.voice.pitch_env_loop_ms << "\n";
         out << "amp " << int(p.voice.amp_mode) << " " << p.voice.amp_loop_ms << " "
             << p.voice.amp_attack_ms << " " << p.voice.amp_decay_ms << " "
             << p.voice.amp_sustain << " " << p.voice.amp_release_ms << "\n";
         out << "filt " << int(p.voice.filter_mode) << " " << p.voice.filter_base << " "
             << p.voice.filter_amount << " " << p.voice.filter_loop_ms << " "
-            << p.voice.filter_reso << "\n";
+            << p.voice.filter_reso << " " << int(p.voice.filter_type) << "\n";
         out << "level " << p.level << "\n";
         out << "len " << p.clip.safe_length() << " brace " << p.clip.safe_loop_start() << " "
             << p.clip.safe_loop_end() << "\n";
@@ -1003,7 +1454,7 @@ bool Engine::load_project() {
         } else if (key == "loop") {
             int v = 0;
             in >> v;
-            pads[size_t(cur)].voice.loop_mode = LoopMode(std::clamp(v, 0, 4));
+            pads[size_t(cur)].voice.loop_mode = clamp_loop_mode(v); // drop legacy Wrap/Scrub
         } else if (key == "start") {
             float s = 0, e = 1;
             std::string end_key;
@@ -1022,13 +1473,21 @@ bool Engine::load_project() {
                 if (iss >> oct) v.octave = oct;
             }
         } else if (key == "penv") {
+            // New: mode amt atk dec sus loop. Legacy: mode amt dec loop.
             int mode = 0;
-            float amt = 0, dec = 45, loop = 80;
-            in >> mode >> amt >> dec >> loop;
+            float a = 0.f, b = 0.f, c = 0.f, d = 0.f, e = 0.f;
+            in >> mode >> a >> b >> c;
             pads[size_t(cur)].voice.pitch_env_mode = PitchEnvMode(std::clamp(mode, 0, 2));
-            pads[size_t(cur)].voice.pitch_env_amount = amt;
-            pads[size_t(cur)].voice.pitch_env_decay_ms = dec;
-            pads[size_t(cur)].voice.pitch_env_loop_ms = loop;
+            pads[size_t(cur)].voice.pitch_env_amount = a;
+            if (in >> d >> e) {
+                pads[size_t(cur)].voice.pitch_env_attack_ms = b;
+                pads[size_t(cur)].voice.pitch_env_decay_ms = c;
+                pads[size_t(cur)].voice.pitch_env_sustain = d;
+                pads[size_t(cur)].voice.pitch_env_loop_ms = e;
+            } else {
+                pads[size_t(cur)].voice.pitch_env_decay_ms = b;
+                pads[size_t(cur)].voice.pitch_env_loop_ms = c;
+            }
         } else if (key == "amp") {
             int mode = 0;
             float ms = 60.f;
@@ -1044,8 +1503,13 @@ bool Engine::load_project() {
             }
         } else if (key == "filt") {
             int mode = 0;
-            float base = 1, amt = 0, ms = 90;
+            float base = 1, amt = 0, ms = 90, reso = 0.2f;
+            int ftype = 0;
             in >> mode >> base >> amt >> ms;
+            // Optional trailing reso + type (older projects omit type).
+            if (in >> reso) pads[size_t(cur)].voice.filter_reso = reso;
+            if (in >> ftype)
+                pads[size_t(cur)].voice.filter_type = clamp_filter_type(ftype);
             pads[size_t(cur)].voice.filter_mode = FilterEnvMode(std::clamp(mode, 0, 3));
             pads[size_t(cur)].voice.filter_base = base;
             pads[size_t(cur)].voice.filter_amount = amt;

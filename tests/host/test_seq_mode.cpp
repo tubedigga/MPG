@@ -70,7 +70,7 @@ int main() {
         ux.seq_cursor.store(4);
         ux.focus().clip.ensure_length(16);
         ux.focus().clip.steps[4] = {};
-        ux.apply_seq_soft(2);
+        ux.arm_lock_step_at_cursor();
         assert(!ux.focus().clip.steps[4].on);
         assert(ux.lock_step.load() == 4);
     }
@@ -178,7 +178,7 @@ int main() {
         // Arm a SEQ lock, then enter SAMPLE — lock arm must clear.
         live.enter_seq_mode();
         live.seq_cursor.store(3);
-        live.apply_seq_soft(2); // LOCK
+        live.arm_lock_step_at_cursor();
         assert(live.lock_step.load() == 3);
         live.enter_sample_mode();
         assert(live.lock_step.load() == -1);
@@ -197,21 +197,33 @@ int main() {
         assert(sounding == 1);
         assert(live.pads[0].clip.playing);
 
-        // Stock soft columns: B1 Trim/Mix/Env · B2 Tune/Play · B3 Filter/FiltEnv.
+        // Soft columns: B1 Trim/Mix/Env · B2 Tune only · B3 Filter/FiltEnv.
         live.apply_sample_soft(0); // already on col0 Trim → cycle to Mix
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Mix);
         live.apply_sample_soft(0);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Env);
-        live.apply_sample_soft(1); // switch to Tune without cycling B2 yet
+        live.apply_sample_soft(1); // switch to Tune
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
-        live.apply_sample_soft(1); // cycle Tune → Play
-        assert(SampleSub(live.sample_sub.load()) == SampleSub::Launch);
+        live.apply_sample_soft(1); // re-press stays on Tune (no Pitch Env / Play)
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
         live.apply_sample_soft(2);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Filter);
         live.apply_sample_soft(2);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::FiltEnv);
-        live.apply_sample_shift_soft(0); // Loop Lock toggle
+        live.apply_sample_shift_soft(0); // Loop Lock toggle (real secondary)
         assert(live.loop_lock.load());
+        // Shift+B2/B3 no longer fake Launch/FiltEnv jumps — NOTE ON stays Shift+Chop.
+        const bool note_before = live.focus().sample_note_on;
+        live.apply_sample_shift_soft(1);
+        assert(live.focus().sample_note_on == note_before);
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
+        // Legacy Launch / PitchEnv softs map to Tune.
+        live.set_sample_sub(SampleSub::Launch);
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
+        live.set_sample_sub(SampleSub::PitchEnv);
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
+        assert(sg::PadPage(live.page.load()) == sg::PadPage::Pitch);
+        assert(std::string(sg::pitch_env_name(sg::PitchEnvMode::Decay)) == "drop");
         live.enter_chop_page();
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Chop);
         live.enter_chop_page(); // toggle off
@@ -231,8 +243,11 @@ int main() {
         live.nudge_edit(2, 7.f);    // pad-level pitch ±72 path
         assert(std::fabs(p2.voice.transpose_semitones - 19.f) < 1e-3f
                || p2.voice.transpose_semitones > 12.f);
-        live.nudge_edit(4, 0.2f); // filter_base
-        assert(p2.voice.filter_mode == sg::FilterEnvMode::LoopAd);
+        const float old_cut = p2.voice.filter_base;
+        const auto old_fmode = p2.voice.filter_mode;
+        live.nudge_edit(4, 0.2f); // filter_base only — no mode/amount latch
+        assert(std::fabs(p2.voice.filter_base - std::clamp(old_cut + 0.2f, 0.f, 1.f)) < 1e-4f);
+        assert(p2.voice.filter_mode == old_fmode);
         assert(live.pads[0].clip.playing);
         assert(live.pads[1].clip.playing);
         bool any_active = false;
@@ -263,8 +278,12 @@ int main() {
         assert(std::string(chip).find('*') != std::string::npos);
         sg::format_sample_column_chip(chip, sizeof(chip), 0, 2);
         assert(std::string(chip).find("AMP") != std::string::npos);
-        sg::format_sample_column_chip(chip, sizeof(chip), 1, 1);
-        assert(std::string(chip).find("PLAY") != std::string::npos);
+        sg::format_sample_column_chip(chip, sizeof(chip), 1, 0);
+        assert(std::string(chip).find("TUNE") != std::string::npos);
+        sg::format_sample_column_chip(chip, sizeof(chip), 1, 1); // still Tune only
+        assert(std::string(chip).find("TUNE") != std::string::npos);
+        assert(std::string(chip).find("PLAY") == std::string::npos);
+        assert(std::string(chip).find("PENV") == std::string::npos);
     }
 
     // Pitch: semi + octave combine; pitch env drop is non-zero at note start.
@@ -279,26 +298,27 @@ int main() {
         assert(std::fabs(sg::playback_rate(p, 24.f) - std::exp2((13.f + 24.f) / 12.f)) < 1e-3f);
     }
 
-    // Browser enter-folder + commit path with a fake Samples/ tree.
+    // Browser: Sample Library root, nested enter, assign stays, B1 Back restores.
     {
         namespace fs = std::filesystem;
         const fs::path root = fs::temp_directory_path() / "sg-browser-enter-test";
         fs::remove_all(root);
-        fs::create_directories(root / "Samples" / "Kicks");
+        fs::create_directories(root / "Sample Library" / "Kicks");
         {
-            // Minimal valid-enough path listing (load may fail; enter must work).
-            std::ofstream(root / "Samples" / "Kicks" / "a.wav") << "x";
-            std::ofstream(root / "Samples" / "top.wav") << "x";
+            std::ofstream(root / "Sample Library" / "Kicks" / "a.wav") << "x";
+            std::ofstream(root / "Sample Library" / "top.wav") << "x";
         }
         setenv("SAMPLE_GLITCH_CARD", root.string().c_str(), 1);
         Engine br;
         br.audio_opened(44100);
         br.refresh_card();
         br.select_pad(0);
+        br.set_sample_sub(SampleSub::Filter);
         br.open_browser();
         assert(sg::PadPage(br.page.load()) == sg::PadPage::Browser);
         assert(!br.browser_root.empty());
         assert(br.browser_folder == br.browser_root);
+        assert(br.browser_root.find("Sample Library") != std::string::npos);
         // Find Kicks folder and enter via browser_activate (wheel-click path).
         int kicks_idx = -1;
         {
@@ -329,10 +349,490 @@ int main() {
                 }
             }
         }
-        br.browser_activate(); // queue load → leaves browser into Trim
-        assert(sg::PadPage(br.page.load()) == sg::PadPage::Trim);
+        br.browser_activate(); // queue load — stay in browser; B1 Back exits
+        assert(sg::PadPage(br.page.load()) == sg::PadPage::Browser);
+        assert(br.assign_banner_pad.load() == br.focused.load() + 1);
+        assert(std::string(br.assign_banner_name.data()).find(".wav") != std::string::npos
+               || br.assign_banner_name[0] != '\0');
+        br.service_loads(); // clear pending File so later previews can queue
+        assert(br.assign_banner_pad.load() == br.focused.load() + 1);
+        br.browser_back();
+        assert(sg::PadPage(br.page.load()) == sg::PadPage::Filter);
+
+        // Re-enter: wheel preview on files; ".." back-out.
+        br.open_browser();
+        {
+            std::lock_guard<std::mutex> guard(br.browser_lock);
+            kicks_idx = -1;
+            for (int i = 0; i < int(br.browser_entries.size()); ++i) {
+                if (br.browser_entries[size_t(i)].is_folder
+                    && br.browser_entries[size_t(i)].name == "Kicks")
+                    kicks_idx = i;
+            }
+        }
+        assert(kicks_idx >= 0);
+        br.browser_cursor.store(kicks_idx);
+        br.browser_activate();
+        {
+            std::lock_guard<std::mutex> guard(br.browser_lock);
+            assert(!br.browser_entries.empty());
+            assert(br.browser_entries.front().name == "..");
+        }
+        br.browser_move(1); // onto a.wav → preview queued
+        {
+            std::lock_guard<std::mutex> guard(br.load_lock);
+            assert(br.pending_load.kind == sg::LoadRequestKind::Preview);
+        }
+        br.browser_cursor.store(0); // ".."
+        br.browser_activate();
+        assert(br.browser_folder == br.browser_root);
         unsetenv("SAMPLE_GLITCH_CARD");
         fs::remove_all(root);
+    }
+
+    // Sample loop / launch / env loop must stay independent (no cross-latch).
+    {
+        Engine ind;
+        ind.audio_opened(44100);
+        ind.service_loads();
+        auto& p = ind.pads[0];
+        p.voice.loop_mode = sg::LoopMode::Forward;
+        p.voice.amp_mode = sg::AmpEnvMode::LoopFull;
+        p.voice.amp_sustain = 0.6f;
+        p.sample_note_on = false; // ONE SHOT launch
+        const auto loop_before = p.voice.loop_mode;
+        const auto amp_before = p.voice.amp_mode;
+        const float sus_before = p.voice.amp_sustain;
+        ind.pad_press_sample(0, 1.f);
+        assert(p.voice.loop_mode == loop_before);
+        assert(p.voice.amp_mode == amp_before);
+        assert(std::fabs(p.voice.amp_sustain - sus_before) < 1e-6f);
+        assert(!p.sample_note_on);
+
+        // Loop button cycles sample mode only.
+        ind.cycle_sample_loop(0);
+        assert(p.voice.loop_mode == sg::LoopMode::PingPong);
+        assert(p.voice.amp_mode == sg::AmpEnvMode::LoopFull);
+        assert(!p.sample_note_on);
+
+        // Forward keeps sounding under sustain (not a one-shot stop).
+        p.voice.loop_mode = sg::LoopMode::Forward;
+        p.voice.amp_mode = sg::AmpEnvMode::Adsr;
+        p.voice.amp_attack_ms = 1.f;
+        p.voice.amp_decay_ms = 20.f;
+        p.voice.amp_sustain = 0.8f;
+        p.voice.amp_release_ms = 40.f;
+        p.voice.start = 0.f;
+        p.voice.end = 1.f;
+        p.sync_edit_to_voice();
+        ind.pad_press_sample(0, 1.f);
+        assert(p.voices[sg::k_clip_voices].active());
+        // Past attack+decay (~20ms) into sustain — still active if Forward loops.
+        float mid = render_peak(ind, 44100 / 10); // 100ms
+        assert(std::isfinite(mid));
+        assert(p.voices[sg::k_clip_voices].active());
+        float later = render_peak(ind, 44100 / 5); // another 200ms
+        assert(later > 1e-4f); // still audible under sustain + Forward
+    }
+
+    // Loop labels + loop-point in Forward / Ping-pong (Wrap/Scrub removed).
+    {
+        assert(std::string(sg::loop_mode_name(sg::LoopMode::OneShot)) == "One-shot");
+        assert(std::string(sg::loop_mode_name(sg::LoopMode::Forward)) == "Forward");
+        assert(std::string(sg::loop_mode_name(sg::LoopMode::PingPong)) == "Ping-pong");
+        assert(sg::clamp_loop_mode(3) == sg::LoopMode::PingPong); // legacy Wrap→clamp
+        assert(sg::clamp_loop_mode(4) == sg::LoopMode::PingPong); // legacy Scrub→clamp
+
+        Engine lp;
+        lp.audio_opened(44100);
+        lp.service_loads();
+        auto& p = lp.pads[0];
+        p.voice.start = 0.f;
+        p.voice.end = 1.f;
+        p.voice.loop_point = 0.4f;
+        p.voice.loop_mode = sg::LoopMode::PingPong;
+        p.voice.amp_mode = sg::AmpEnvMode::Adsr;
+        p.voice.amp_sustain = 1.f;
+        p.sync_edit_to_voice();
+        lp.pad_press_sample(0, 1.f);
+        assert(p.voices[sg::k_clip_voices].active());
+        // Run long enough to hit the end and reverse — still active (not one-shot).
+        float peak = render_peak(lp, 44100);
+        assert(std::isfinite(peak) && peak > 1e-5f);
+        assert(p.voices[sg::k_clip_voices].active());
+
+        p.voice.loop_mode = sg::LoopMode::Forward;
+        p.sync_edit_to_voice();
+        peak = render_peak(lp, 22050);
+        assert(p.voices[sg::k_clip_voices].active());
+        assert(peak > 1e-5f);
+
+        // Cycle is 3 modes only.
+        p.voice.loop_mode = sg::LoopMode::OneShot;
+        lp.cycle_sample_loop(0);
+        assert(p.voice.loop_mode == sg::LoopMode::Forward);
+        lp.cycle_sample_loop(0);
+        assert(p.voice.loop_mode == sg::LoopMode::PingPong);
+        lp.cycle_sample_loop(0);
+        assert(p.voice.loop_mode == sg::LoopMode::OneShot);
+    }
+
+    // Stock-style knob automation: Record writes playhead step; Erase clears param.
+    {
+        Engine aut;
+        aut.audio_opened(44100);
+        aut.service_loads();
+        // RECORD latch must not force SAMPLE→SEQ or stop clips.
+        aut.enter_sample_mode();
+        assert(!aut.in_seq_mode());
+        aut.clock.set_running(true);
+        aut.pads[0].clip.playing = true;
+        aut.pads[0].clip.step_index = 3;
+        aut.pads[1].clip.playing = true;
+        aut.pads[1].clip.step_index = 2;
+        aut.toggle_auto_record();
+        assert(aut.auto_record.load());
+        assert(!aut.in_seq_mode());
+        assert(aut.pads[0].clip.playing);
+        aut.record_auto(sg::AutoStart, 0.25f);
+        assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoStart));
+        assert(std::fabs(aut.pads[0].clip.steps[3].start - 0.25f) < 1e-4f);
+        aut.record_auto(sg::AutoLoop, 0.33f);
+        assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoLoop));
+        // Erase+knob clears immediately + sets brief top flash banner.
+        aut.request_erase_auto(sg::AutoStart);
+        assert(aut.erase_auto_param.load() < 0);
+        assert(aut.auto_cleared_banner.load() == int(sg::AutoStart));
+        assert(!aut.pads[0].clip.steps[3].has_auto(sg::AutoStart));
+        assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoLoop));
+
+        // SEQ while REC latched: pad hits write notes; clips stay playing (no launch toggle).
+        aut.enter_seq_mode();
+        assert(aut.auto_record.load());
+        assert(aut.pads[0].clip.playing);
+        assert(aut.pads[1].clip.playing);
+        const bool p0 = aut.pads[0].clip.playing;
+        const bool p1 = aut.pads[1].clip.playing;
+        aut.live_record_pad_note(0, 0.8f);
+        aut.live_record_pad_note(1, 0.6f);
+        assert(aut.pads[0].clip.steps[3].on);
+        assert(aut.pads[1].clip.steps[2].on);
+        assert(aut.pads[0].clip.playing == p0);
+        assert(aut.pads[1].clip.playing == p1);
+        // Latch off restores launch behaviour (playing state unchanged by REC itself).
+        aut.toggle_auto_record();
+        assert(!aut.auto_record.load());
+        assert(aut.pads[0].clip.playing == p0);
+
+        // SEQ Shift+/- cycles lock params; Shift+wheel writes empty steps.
+        aut.enter_seq_mode();
+        aut.select_pad(0);
+        aut.lock_param.store(uint8_t(sg::AutoStart));
+        aut.cycle_lock_param(1);
+        assert(aut.current_lock_param() == sg::AutoEnd);
+        aut.seq_cursor.store(5);
+        assert(!aut.pads[0].clip.steps[5].on);
+        aut.nudge_lock_param_value(1);
+        assert(aut.pads[0].clip.steps[5].has_auto(sg::AutoEnd));
+
+        // Shift session: Lock tool while held; release restores brace (wheel = steps).
+        aut.set_seq_sub(sg::SeqSub::Brace);
+        aut.begin_seq_shift_locks();
+        assert(sg::SeqSub(aut.seq_sub.load()) == sg::SeqSub::Lock);
+        aut.end_seq_shift_locks();
+        assert(sg::SeqSub(aut.seq_sub.load()) == sg::SeqSub::Brace);
+
+        // Soft B1–B3: lock shapes over brace (not Brace/Zoom/Lock / no Shift→Trim).
+        aut.lock_param.store(uint8_t(sg::AutoStart));
+        aut.lock_shape.store(uint8_t(sg::LockShape::RampUp));
+        aut.lock_shape_res.store(1);
+        aut.focus().clip.loop_start = 0;
+        aut.focus().clip.loop_end = 7;
+        aut.focus().clip.clamp_brace();
+        aut.apply_seq_soft(0); // cycle → RampDown + apply
+        assert(aut.current_lock_shape() == sg::LockShape::RampDown);
+        assert(aut.focus().clip.steps[0].has_auto(sg::AutoStart));
+        assert(aut.focus().clip.steps[7].has_auto(sg::AutoStart));
+        const float s0 = aut.focus().clip.steps[0].start;
+        const float s7 = aut.focus().clip.steps[7].start;
+        assert(s0 > s7); // ramp down across brace
+        aut.apply_seq_soft(1); // ×2 res, re-apply
+        assert(aut.lock_shape_res.load() == 2);
+        aut.apply_seq_soft(2); // ÷2
+        assert(aut.lock_shape_res.load() == 1);
+        // Manual Shift+wheel still edits after shape.
+        aut.seq_cursor.store(3);
+        const float before = aut.focus().clip.steps[3].start;
+        aut.nudge_lock_param_value(1);
+        assert(std::fabs(aut.focus().clip.steps[3].start - before) > 1e-4f);
+
+        // Lock labels are specific (amp release ≠ bare "release").
+        assert(std::string(sg::auto_param_lock_label(sg::AutoAmpRel)) == "amp release");
+        assert(std::string(sg::auto_param_lock_label(sg::AutoAmpAtk)) == "amp attack");
+        assert(std::string(sg::auto_param_lock_label(sg::AutoPitch)) == "pitch sem");
+        char vbuf[32];
+        sg::format_auto_param_value(vbuf, sizeof(vbuf), sg::AutoAmpRel, 120.f);
+        assert(std::string(vbuf) == "120 ms");
+
+        // Amp locks must hit amp_* only — never pitch env (Ash).
+        auto& pad0 = aut.focus();
+        pad0.voice.amp_release_ms = 40.f;
+        pad0.voice.pitch_env_attack_ms = 11.f;
+        pad0.voice.pitch_env_decay_ms = 22.f;
+        pad0.voice.pitch_env_sustain = 0.4f;
+        pad0.voice.pitch_env_amount = 7.f;
+        pad0.voice.transpose_semitones = 0.f;
+        aut.lock_param.store(uint8_t(sg::AutoAmpRel));
+        aut.seq_cursor.store(6);
+        aut.nudge_lock_param_value(5); // +50 ms
+        assert(pad0.clip.steps[6].has_auto(sg::AutoAmpRel));
+        assert(std::fabs(pad0.clip.steps[6].amp_release_ms - 90.f) < 1e-3f);
+        {
+            const auto live = sg::apply_step_locks(pad0.voice, pad0.clip.steps[6]);
+            assert(std::fabs(live.amp_release_ms - 90.f) < 1e-3f);
+            assert(std::fabs(live.pitch_env_attack_ms - 11.f) < 1e-3f);
+            assert(std::fabs(live.pitch_env_decay_ms - 22.f) < 1e-3f);
+            assert(std::fabs(live.pitch_env_sustain - 0.4f) < 1e-3f);
+            assert(std::fabs(live.pitch_env_amount - 7.f) < 1e-3f);
+        }
+        // Pitch sem lock → transpose only, not pitch env.
+        aut.lock_param.store(uint8_t(sg::AutoPitch));
+        aut.seq_cursor.store(7);
+        aut.nudge_lock_param_value(3); // +3 st from pad default 0
+        assert(pad0.clip.steps[7].has_auto(sg::AutoPitch));
+        assert(std::fabs(pad0.clip.steps[7].pitch - 3.f) < 1e-3f);
+        {
+            const auto live = sg::apply_step_locks(pad0.voice, pad0.clip.steps[7]);
+            assert(std::fabs(live.transpose_semitones - 3.f) < 1e-3f);
+            assert(std::fabs(live.pitch_env_amount - 7.f) < 1e-3f);
+            assert(std::fabs(live.pitch_env_attack_ms - 11.f) < 1e-3f);
+            assert(std::fabs(live.amp_release_ms - 40.f) < 1e-3f); // no amp bleed
+        }
+    }
+
+    // Pad FX insert editor: catalog assign + reorder; Knob FX must not open Amp.
+    {
+        Engine fx;
+        fx.audio_opened(44100);
+        fx.enter_sample_mode();
+        fx.enter_pad_fx_page();
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+        fx.focus().fx_catalog = int(sg::InsertFx::Crush);
+        fx.assign_pad_fx_from_catalog();
+        assert(fx.focus().inserts[0].type == sg::InsertFx::Crush);
+        fx.focus().fx_slot = 0;
+        fx.focus().inserts[1].type = sg::InsertFx::Delay;
+        fx.reorder_pad_fx_slot(1);
+        assert(fx.focus().fx_slot == 1);
+        assert(fx.focus().inserts[1].type == sg::InsertFx::Crush);
+        assert(fx.focus().inserts[0].type == sg::InsertFx::Delay);
+        fx.enter_pad_fx_page(); // toggle off
+        assert(sg::PadPage(fx.page.load()) != sg::PadPage::PadFx);
+    }
+
+    // Tap Tempo overlay: latch, wheel / fine, dismiss.
+    {
+        Engine tp;
+        tp.audio_opened(44100);
+        tp.clock.set_tempo(120.f);
+        assert(!tp.tempo_overlay.load());
+        tp.toggle_tempo_overlay();
+        assert(tp.tempo_overlay.load());
+        tp.nudge_tempo_from_wheel(1, false);
+        assert(std::fabs(tp.clock.tempo() - 121.f) < 1e-3f);
+        tp.nudge_tempo_from_wheel(1, true);
+        assert(std::fabs(tp.clock.tempo() - 121.1f) < 1e-3f);
+        tp.toggle_tempo_overlay();
+        assert(!tp.tempo_overlay.load());
+    }
+
+    // Sample Select preview: K3 volume API + assign banner wording.
+    {
+        Engine pv;
+        pv.audio_opened(44100);
+        pv.set_preview_volume(0.42f);
+        assert(std::fabs(pv.preview_volume.load() - 0.42f) < 1e-3f);
+        assert(std::fabs(pv.focus().preview_gain.load() - 0.42f) < 1e-3f);
+        pv.flash_assign_banner("kick_raw.wav", 0);
+        assert(pv.assign_banner_pad.load() == 1);
+        assert(std::string(pv.assign_banner_name.data()) == "kick_raw.wav");
+        assert(pv.status_text().find("assign to pad 1") != std::string::npos);
+        assert(pv.status_text().find("kick_raw.wav") != std::string::npos);
+        // Pad trim must not leak into preview VoiceParams (raw whole file).
+        pv.focus().voice.start = 0.4f;
+        pv.focus().voice.end = 0.5f;
+        pv.focus().voice.transpose_semitones = 12.f;
+        auto demo = std::make_shared<sg::LoadedSample>(sg::synth_demo("kick"));
+        pv.focus().trigger_preview(demo, 1.f, 44100);
+        assert(pv.focus().browser_preview_);
+        // Render a few blocks — must produce audio (sustain holds whole file).
+        assert(render_peak(pv, 2048) > 1e-4f);
+        pv.focus().clear_browser_preview();
+        assert(!pv.focus().browser_preview_);
+    }
+
+    // Brace double duplicates inside brace and pushes later steps; trim condenses.
+    {
+        sg::ClipLane lane;
+        lane.ensure_length(8);
+        lane.loop_start = 1;
+        lane.loop_end = 2;
+        lane.steps[1].on = true;
+        lane.steps[1].velocity = 0.7f;
+        lane.steps[2].on = true;
+        lane.steps[5].on = true; // after brace — must shift later
+        lane.double_brace();
+        assert(lane.safe_length() == 10); // 1 before + 4 brace + 5 after
+        assert(lane.safe_loop_start() == 1);
+        assert(lane.safe_loop_end() == 4); // doubled brace
+        assert(lane.steps[1].on && lane.steps[2].on);
+        assert(lane.steps[3].on && lane.steps[4].on); // copy
+        assert(lane.steps[7].on); // former step 5 pushed to index 7
+        assert(!lane.steps[5].on);
+
+        lane.trim_to_brace();
+        assert(lane.safe_length() == 4);
+        assert(lane.safe_loop_start() == 0);
+        assert(lane.safe_loop_end() == 3);
+        assert(lane.steps[0].on && lane.steps[1].on && lane.steps[2].on && lane.steps[3].on);
+
+        // Re-brace subset and double again.
+        lane.loop_start = 0;
+        lane.loop_end = 1;
+        lane.double_brace();
+        assert(lane.safe_loop_end() == 3);
+        assert(lane.safe_length() >= 4);
+    }
+
+    // Automation lanes: one knob = one param — no cutoff bleed from siblings.
+    {
+        sg::VoiceParams base {};
+        base.filter_base = 0.42f;
+        base.filter_reso = 0.2f;
+        base.filter_amount = 0.1f;
+        base.filter_mode = sg::FilterEnvMode::Off;
+        base.transpose_semitones = 7.f;
+        base.fine_cents = 0.f;
+        base.start = 0.1f;
+
+        sg::SeqStep reso {};
+        reso.set_auto(sg::AutoFiltReso, 0.9f);
+        assert(!reso.lock_filt);
+        assert(!reso.has_auto(sg::AutoFiltCut));
+        auto out = sg::apply_step_locks(base, reso);
+        assert(std::fabs(out.filter_reso - 0.9f) < 1e-4f);
+        assert(std::fabs(out.filter_base - 0.42f) < 1e-4f); // cutoff untouched
+        assert(out.filter_mode == sg::FilterEnvMode::Off);
+        assert(std::fabs(out.filter_amount - 0.1f) < 1e-4f);
+
+        sg::SeqStep env {};
+        env.set_auto(sg::AutoFiltAtk, 40.f);
+        out = sg::apply_step_locks(base, env);
+        assert(std::fabs(out.filter_attack_ms - 40.f) < 1e-4f);
+        assert(std::fabs(out.filter_base - 0.42f) < 1e-4f);
+        assert(out.filter_mode == sg::FilterEnvMode::Off);
+
+        sg::SeqStep start {};
+        start.set_auto(sg::AutoStart, 0.3f);
+        out = sg::apply_step_locks(base, start);
+        assert(std::fabs(out.start - 0.3f) < 1e-4f);
+        assert(std::fabs(out.filter_base - 0.42f) < 1e-4f);
+
+        sg::SeqStep fine {};
+        fine.set_auto(sg::AutoFine, 25.f);
+        out = sg::apply_step_locks(base, fine);
+        assert(std::fabs(out.fine_cents - 25.f) < 1e-4f);
+        assert(std::fabs(out.transpose_semitones - 7.f) < 1e-4f); // no pitch latch
+
+        sg::SeqStep cut {};
+        cut.set_auto(sg::AutoFiltCut, 0.2f);
+        out = sg::apply_step_locks(base, cut);
+        assert(std::fabs(out.filter_base - 0.2f) < 1e-4f);
+        assert(std::fabs(out.filter_reso - 0.2f) < 1e-4f); // reso not written
+
+        // Legacy lock_filt alone must not move cutoff (phantom CUT jumps).
+        sg::SeqStep legacy {};
+        legacy.lock_filt = true;
+        legacy.filter_base = 0.05f;
+        out = sg::apply_step_locks(base, legacy);
+        assert(std::fabs(out.filter_base - 0.42f) < 1e-4f);
+    }
+
+    // Mute: audio mute does not stop clip sequencing; Mute All + quant.
+    {
+        Engine mu;
+        mu.audio_opened(44100);
+        mu.service_loads();
+        mu.clock.set_running(true);
+        mu.clock.set_tempo(120.f);
+        mu.pads[0].clip.playing = true;
+        mu.pads[0].clip.steps[0].on = true;
+        mu.pads[0].mute_quant = sg::LaunchQuant::Immediate;
+        mu.pads[1].mute_quant = sg::LaunchQuant::Immediate;
+        assert(!mu.pads[0].audio_muted.load());
+        mu.toggle_pad_audio_mute(0);
+        assert(mu.pads[0].audio_muted.load());
+        assert(mu.pads[0].clip.playing); // sequence still on
+        // Sequencer still advances while muted.
+        mu.pads[0].clip.last_tick_step = -1;
+        float peak_muted = render_peak(mu, 2048);
+        (void)peak_muted;
+        assert(mu.pads[0].clip.playing);
+        mu.mute_all_pads();
+        assert(mu.pads[0].audio_muted.load());
+        assert(mu.pads[1].audio_muted.load());
+        mu.request_pad_audio_mute(0, false);
+        assert(!mu.pads[0].audio_muted.load());
+        // nudge_edit cutoff must not force filter_amount / mode.
+        mu.pads[0].voice.filter_mode = sg::FilterEnvMode::Off;
+        mu.pads[0].voice.filter_amount = 0.1f;
+        mu.pads[0].voice.filter_base = 0.5f;
+        mu.nudge_edit(4, 0.1f);
+        assert(mu.pads[0].voice.filter_mode == sg::FilterEnvMode::Off);
+        assert(std::fabs(mu.pads[0].voice.filter_amount - 0.1f) < 1e-4f);
+        assert(std::fabs(mu.pads[0].voice.filter_base - 0.6f) < 1e-4f);
+    }
+
+    // Filter type suite + soft chip; live wave-marker viz via apply_step_locks (Ash).
+    {
+        assert(std::string(sg::filter_type_name(sg::FilterType::LowPass)) == "LP");
+        assert(std::string(sg::filter_type_name(sg::FilterType::HighPass)) == "HP");
+        assert(std::string(sg::filter_type_name(sg::FilterType::BandPass)) == "BP");
+        assert(std::string(sg::filter_type_name(sg::FilterType::Notch)) == "NOTCH");
+        assert(sg::clamp_filter_type(-1) == sg::FilterType::LowPass);
+        assert(sg::clamp_filter_type(99) == sg::FilterType::Notch);
+        assert(std::string(sg::sample_soft_chip(SampleSub::Filter)) == "FILTER");
+
+        Engine ft;
+        ft.audio_opened(44100);
+        ft.service_loads();
+        ft.clock.set_running(true);
+        auto& pad = ft.pads[0];
+        pad.voice.filter_type = sg::FilterType::HighPass;
+        pad.voice.filter_base = 0.35f;
+        pad.voice.filter_reso = 0.4f;
+        pad.voice.start = 0.05f;
+        pad.voice.end = 0.95f;
+        pad.clip.ensure_length(8);
+        pad.clip.playing = true;
+        pad.clip.step_index = 2;
+        pad.clip.steps[2].set_auto(sg::AutoStart, 0.42f);
+        pad.clip.steps[2].set_auto(sg::AutoEnd, 0.77f);
+        pad.clip.steps[2].set_auto(sg::AutoFiltCut, 0.18f);
+        // Display-only live params for wave markers / knob strip (no audio path change).
+        const auto viz = sg::apply_step_locks(pad.voice, pad.clip.steps[pad.clip.step_index]);
+        assert(std::fabs(viz.start - 0.42f) < 1e-4f);
+        assert(std::fabs(viz.end - 0.77f) < 1e-4f);
+        assert(std::fabs(viz.filter_base - 0.18f) < 1e-4f);
+        assert(std::fabs(pad.voice.start - 0.05f) < 1e-4f); // base unchanged
+        assert(std::fabs(pad.voice.end - 0.95f) < 1e-4f);
+        assert(pad.voice.filter_type == sg::FilterType::HighPass);
+        // Type suite stays audible (finite) without a second playhead.
+        float peak = render_peak(ft, 2048);
+        assert(std::isfinite(peak));
+        pad.voice.filter_type = sg::FilterType::Notch;
+        peak = render_peak(ft, 2048);
+        assert(std::isfinite(peak));
     }
 
     std::cout << "OK test_seq_mode\n";

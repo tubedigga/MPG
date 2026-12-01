@@ -24,9 +24,10 @@ struct CardDiscovery {
 // Also accepts an explicit list of mount tops (tests / offline).
 CardDiscovery discover_card(const std::vector<std::string>& mount_tops = {});
 
-// Relative folders under the card top, stock-first.
-// 1) Samples  2) samples  3) MPG/samples
+// Relative folders under the card top, Ash stock-first.
+// 1) Sample Library  2) Samples  3) samples  4) MPG/samples
 inline const char* const k_stock_sample_dirs[] = {
+    "Sample Library",
     "Samples",
     "samples",
     "MPG/samples",
@@ -34,7 +35,9 @@ inline const char* const k_stock_sample_dirs[] = {
 
 // Factory / internal SAMPLE libraries (device), listed when present.
 inline const char* const k_internal_sample_dirs[] = {
+    "/content/Sample Library",
     "/content/Samples",
+    "/data/UserContent/Sample Library",
     "/data/UserContent/Samples",
 };
 

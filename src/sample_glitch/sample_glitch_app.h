@@ -39,9 +39,20 @@ private:
     void draw_mid_status(juce::Graphics& g, const sg::PadCell& pad, sg::PadPage page);
     void draw_adsr_graph(juce::Graphics& g, int x, int y, int w, int h,
                          float a_ms, float d_ms, float sustain, float r_ms);
+    // Pitch env mid viz: A/D/S only (no R). Optional loop marker in caption.
+    void draw_pitch_env_graph(juce::Graphics& g, int x, int y, int w, int h,
+                              float a_ms, float d_ms, float sustain, float amount,
+                              bool looping);
+    // Filter page 1 mid: frequency-response style curve for type/cut/reso.
+    void draw_filter_curve(juce::Graphics& g, int x, int y, int w, int h,
+                           sg::FilterType type, float cutoff01, float reso);
+    void draw_mixer_vu(juce::Graphics& g, int x, int y, int w, int h);
+    void draw_cleared_banner(juce::Graphics& g);
     void draw_browser(juce::Graphics& g);
     void draw_global(juce::Graphics& g);
     void draw_project(juce::Graphics& g);
+    void draw_pad_fx(juce::Graphics& g); // Pad FX insert editor (FUI white-on-black)
+    void draw_tempo_overlay(juce::Graphics& g); // Tap Tempo mid latch (any mode)
     void draw_waveform(juce::Graphics& g, int x, int y, int w, int h);
 
     sg::Engine engine_;
@@ -55,6 +66,10 @@ private:
     bool seq_held_ = false;
     // Hold SAMPLE + pad = select without triggering (stock).
     bool sample_held_ = false;
+    // Hold Mute + pad = audio mute/unmute (sequence keeps running).
+    bool mute_held_ = false;
+    // SEQ Shift lock session: block accidental Sample Select → browser.
+    bool seq_shift_locks_ = false;
     // Pad note-on debounce — hardware sometimes double-fires a single hit.
     int last_pad_note_ = -1;
     uint64_t last_pad_note_ns_ = 0;

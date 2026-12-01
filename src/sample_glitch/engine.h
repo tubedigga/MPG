@@ -33,7 +33,7 @@ public:
     std::atomic<uint8_t> sample_sub {uint8_t(SampleSub::Trim)};
     std::atomic<uint8_t> seq_sub {uint8_t(SeqSub::Grid)};
     // Stock SAMPLE soft columns: each Bi cycles its own page independently.
-    // Indices: B1 0..2 (Trim/Mix/Env), B2 0..1 (Tune/Play), B3 0..1 (Filter/FiltEnv).
+    // Indices: B1 0..2 (Trim/Mix/Env), B2 0 (Tune only), B3 0..1 (Filter/FiltEnv).
     std::atomic<uint8_t> soft_col0 {0};
     std::atomic<uint8_t> soft_col1 {0};
     std::atomic<uint8_t> soft_col2 {0};
@@ -44,18 +44,47 @@ public:
     std::atomic<uint8_t> page {uint8_t(PadPage::Trim)};
     std::atomic<uint8_t> main_volume {100};
     std::atomic<bool> shift {false};
+    // Tap Tempo latches a mid-screen BPM overlay in any mode (press again = dismiss).
+    std::atomic<bool> tempo_overlay {false};
     // Wheel-press arms this step for per-step param locks (-1 = pad defaults).
     std::atomic<int> lock_step {-1};
+    // RECORD latch (press on/off): knob automation + SEQ live note write.
+    // Never stops clips; never SAMPLE↔SEQ flip. SEQ pads do not launch while on;
+    // SAMPLE pads still trigger the sample.
+    std::atomic<bool> auto_record {false};
+    // Erase+knob prompt pending (-1 = none). Cleared notice = brief white top flash.
+    std::atomic<int> erase_auto_param {-1};
+    std::atomic<int> auto_cleared_banner {-1}; // AutoParam index while flashing
+    std::atomic<uint64_t> auto_cleared_ns {0}; // steady_clock ns when erase fired
+    // SEQ Shift+/- cycles which AutoParam Shift+wheel edits on the hover step.
+    // Brace knobs stay brace — only the data wheel nudges the lock value (Ash).
+    std::atomic<uint8_t> lock_param {uint8_t(AutoStart)};
+    // Soft B1–B3: lock shapes over brace (not Brace/Zoom/Lock tools).
+    std::atomic<uint8_t> lock_shape {uint8_t(LockShape::RampUp)};
+    std::atomic<uint8_t> lock_shape_res {1}; // B2 ×2 / B3 ÷2 (min 1)
+    // Soft tool restored when Shift released (Ash: back to brace / note scroll).
+    std::atomic<uint8_t> seq_sub_before_shift {uint8_t(SeqSub::Brace)};
+    // Per-pad peak for Mix VU (0..1), updated on audio thread.
+    std::array<std::atomic<float>, k_num_pads> pad_peak {};
 
     // Browser (service + MIDI + screen). Guard with browser_lock for vectors.
-    // Sample Select stays inside stock Samples/ (asterisk folder) — no card dump.
+    // Sample Select root = SD "Sample Library" (nested folders OK).
     std::mutex browser_lock;
     CardDiscovery card {};
-    std::string browser_root;   // Samples/ (or fallback); browser_up cannot leave this
+    std::string browser_root;   // Sample Library (or fallback); browser_up cannot leave this
     std::string browser_folder;
     std::vector<BrowserEntry> browser_entries;
     std::atomic<int> browser_cursor {0};
     std::atomic<bool> browser_dirty {true};
+    // Soft B1 Back restores the mode/screen that was active before Sample Select.
+    std::atomic<uint8_t> browser_return_primary {uint8_t(PrimaryMode::Sample)};
+    std::atomic<uint8_t> browser_return_page {uint8_t(PadPage::Trim)};
+    std::atomic<uint8_t> browser_return_sample_sub {uint8_t(SampleSub::Trim)};
+    std::atomic<float> preview_volume {0.85f}; // browser right knob (K3)
+    // Mid-screen assign flash: name + "assign to pad N" after wheel-click load.
+    std::atomic<int> assign_banner_pad {0}; // 1-based pad; 0 = idle
+    std::atomic<uint64_t> assign_banner_ns {0};
+    std::array<char, 48> assign_banner_name {{}};
 
     // Load queue: MIDI asks, service fulfills, audio swaps shared_ptr.
     std::mutex load_lock;
@@ -67,13 +96,18 @@ public:
 
     void refresh_card();
     void open_browser();
+    void browser_back(); // Soft B1 — return to previous SAMPLE/SEQ screen
     void browser_up();
-    void browser_move(int delta); // scroll + queue preview of focused audio file
-    void browser_activate(); // wheel: enter folder or commit file onto focused pad
+    void browser_move(int delta); // scroll + wheel preview of focused file
+    void browser_activate(); // wheel click: enter folder / .. OR load WAV onto pad
+    void set_preview_volume(float v01); // browser K3 — live gain, no Shift+wheel
+    void nudge_preview_volume(float delta01); // kept for tests / absolute deltas
+    void flash_assign_banner(std::string_view name, int pad0);
     void queue_load_file(int pad, const std::string& path);
     void queue_preview_file(int pad, const std::string& path);
     void queue_demo_if_empty();
     bool service_loads(); // service thread: perform pending load; true if work done
+    void maybe_preview_cursor(); // queue preview for current browser file row
 
     // Stock SAMPLE SELECT / SAVE SAMPLE / PROJECT (manual v1.4.0). Service-thread OK.
     void enter_project_page(); // Shift+Pad16 only — Pad FX stays unassigned
@@ -90,21 +124,29 @@ public:
     void pad_press(int pad, float velocity);           // SEQ: clip launch only
     void pad_press_sample(int pad, float velocity);    // SAMPLE: one-shot / note-on (never clip)
     void pad_release(int pad);
+    // Hold Mute + pad: quantized audio mute/unmute (sequence keeps running).
+    void toggle_pad_audio_mute(int pad);
+    void request_pad_audio_mute(int pad, bool muted);
+    void mute_all_pads(); // Mute held + soft B2 — performance cut
+    void apply_due_mutes(); // audio thread
     void apply_due_launches();
     // Focus only (hold SAMPLE + pad, stock select-without-trigger).
     void select_pad(int pad);
     void toggle_sample_note_on(); // Shift+Chop — per focused pad; visible on screen
 
-    // Sequencer note entry helper (tests / optional pad step-record — pending Ash).
+    // Sequencer note entry helper (cursor step — wheel path / tests).
     void seq_pad_note_entry(int pad, float velocity);
+    // Record+pad: write note at that pad's playhead; never stop/launch clips (Ash).
+    void live_record_pad_note(int pad, float velocity);
 
     // Transport / edit helpers
     void half_length();
-    void double_length();
+    void double_length(); // Shift+DOUBLE: duplicate brace contents, push later steps
+    void trim_seq_to_brace(); // Shift+SEQ secondary Trim: delete outside brace
     void half_speed();   // Shift+Pad6 → focused clip
     void double_speed(); // Shift+Pad7 → focused clip
     void cycle_launch_mode(int pad);
-    // Sample playback loop (OneShot→Forward→PingPong→Wrap→Scrub). Audible; not a stub.
+    // Sample playback loop (OneShot→Forward→PingPong). Loop point = return when looping.
     void cycle_sample_loop(int pad);
 
     // Primary SAMPLE / SEQ modes — never stop clips.
@@ -115,7 +157,13 @@ public:
     void flip_sample_soft_bank(); // no-op legacy; SAMPLE re-press just re-enters
     void apply_sample_soft(unsigned soft_index); // B1=0 B2=1 B3=2 cycle column
     void apply_sample_shift_soft(unsigned soft_index); // Shift+B1/B2/B3 secondaries
-    void apply_seq_soft(unsigned soft_index);
+    void apply_seq_soft(unsigned soft_index); // B1 shape · B2 ×2 · B3 ÷2 over brace
+    void apply_seq_shift_soft(unsigned soft_index); // same as soft (Trim dropped)
+    void cycle_lock_shape();                 // B1
+    void double_lock_shape_res();            // B2
+    void half_lock_shape_res();              // B3
+    void apply_lock_shape_to_brace();        // write current shape × res onto lock_param
+    LockShape current_lock_shape() const { return LockShape(lock_shape.load()); }
     SampleSub soft_column_current(unsigned soft_index) const;
     void sync_page_from_soft_columns();
 
@@ -124,9 +172,26 @@ public:
     void enter_chop_page();
     void enter_envs_page();
     void enter_filter_page();
+    void enter_pad_fx_page(); // Pad FX button — insert editor (toggle)
+    void set_pad_fx_view(PadFxView v);
+    void nudge_pad_fx_catalog(int delta);
+    void assign_pad_fx_from_catalog(); // wheel click on Slots view
+    void reorder_pad_fx_slot(int direction); // ±
     void arm_lock_step_at_cursor();
     void toggle_step_at_cursor(); // wheel press ONLY: add/toggle note at hover
     void clear_focused_lane();    // Erase+Seq ONLY: clear all notes on focused pad lane
+    void toggle_auto_record();    // RECORD arm — never stops clips / never flips SAMPLE/SEQ
+    void record_auto(AutoParam param, float value); // write to playhead step if recording
+    void request_erase_auto(AutoParam param);       // Erase+knob → clear + brief top flash
+    void confirm_erase_auto();                      // B2 yes (if prompt path used)
+    void cancel_erase_auto();                       // B3 no
+    void clear_auto_param(int pad, AutoParam param); // wipe that param across lane
+    void apply_playhead_automation(PadCell& p);      // live-push locks without retrigger
+    void cycle_lock_param(int direction);            // Shift+/- on SEQ
+    void nudge_lock_param_value(int wheel_delta);    // Shift+wheel on hover step (empty OK)
+    void begin_seq_shift_locks();                    // Shift down in SEQ → Lock tool + arm step
+    void end_seq_shift_locks();                      // Shift up → brace; leave accidental browser
+    AutoParam current_lock_param() const;
     // Copy/paste + multi-select deferred (Ash).
     // 0 start, 1 end, 2 pitch, 3 amp_loop_ms, 4 filter_base, 5 filter_loop_ms
     void nudge_edit(int which, float delta);
@@ -143,12 +208,18 @@ public:
     int seq_view_clamped() const;
     void set_status(std::string_view text);
     std::string status_text() const;
+    void toggle_tempo_overlay(); // Tap Tempo button
+    void nudge_tempo_from_wheel(int delta, bool fine); // overlay: wheel / Shift+wheel
     bool in_sample_mode() const { return PrimaryMode(primary.load()) == PrimaryMode::Sample; }
     bool in_seq_mode() const { return PrimaryMode(primary.load()) == PrimaryMode::Seq; }
     bool is_overlay_page() const {
         auto p = PadPage(page.load());
-        return p == PadPage::Browser || p == PadPage::Global || p == PadPage::Project;
+        return p == PadPage::Browser || p == PadPage::Global || p == PadPage::Project
+            || p == PadPage::PadFx;
     }
+    // Restore SAMPLE soft page after closing Pad FX overlay.
+    std::atomic<uint8_t> pad_fx_return_sample_sub {uint8_t(SampleSub::Trim)};
+    std::atomic<uint8_t> pad_fx_return_primary {uint8_t(PrimaryMode::Sample)};
     // Switch to Seq WITHOUT stopping clips/transport.
     void enter_sequencer_page();
 
@@ -159,6 +230,7 @@ public:
     std::atomic<int> seq_view {0};
 
 private:
+    void inject_browser_parent_row(); // ".." when below Samples/ (holds browser_lock)
     // Lock-free double-buffer status: MIDI is SCHED_FIFO; never block it on a mutex
     // held by the screen thread (priority-inversion / watchdog reboot candidate).
     std::atomic<unsigned> status_epoch_ {0};

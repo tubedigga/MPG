@@ -2,9 +2,11 @@
 // One pad = sample edit + one-lane clip sequencer + launch modes.
 #pragma once
 #include "sample_glitch/clock.h"
+#include "sample_glitch/insert_fx.h"
 #include "sample_glitch/voice.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdint>
 #include <memory>
@@ -29,7 +31,7 @@ enum class PrimaryMode : uint8_t { Sample, Seq };
 
 // Stock-aligned SAMPLE soft columns (B1/B2/B3 each cycle their own pages):
 //   B1: Trim → Mix → AmpEnv
-//   B2: Tune/Pitch → Play/Launch
+//   B2: Tune only (Play + Pitch Env pages dropped — Ash; Shift on Tune = pitch env)
 //   B3: Filter → FiltEnv
 // CHOP hardware button toggles Chop (replaces Trim knobs, stock-style).
 enum class SampleSub : uint8_t {
@@ -37,14 +39,38 @@ enum class SampleSub : uint8_t {
     Mix,
     Env,
     Pitch,
-    Launch,
+    PitchEnv, // legacy — redirects to Tune
+    Launch,   // legacy — redirects to Tune
     Filter,
     FiltEnv,
     Chop,
 };
 
-// Seq soft tools (B1/B2/B3): brace · zoom · lock (notes = wheel only).
+// Seq tool state while Shift held (Lock = param edit). Soft B1–B3 = lock shapes.
 enum class SeqSub : uint8_t { Grid, Brace, Zoom, Lock };
+
+// Soft B1 cycles lock shapes over the brace (Ash). B2/B3 ×2 / ÷2 resolution.
+enum class LockShape : uint8_t { RampUp, RampDown, ZigZag2, Random, Count };
+
+inline const char* lock_shape_name(LockShape s) {
+    switch (s) {
+    case LockShape::RampUp: return "RAMP UP";
+    case LockShape::RampDown: return "RAMP DN";
+    case LockShape::ZigZag2: return "ZZ x2";
+    case LockShape::Random: return "RANDOM";
+    default: return "?";
+    }
+}
+
+inline const char* lock_shape_chip(LockShape s) {
+    switch (s) {
+    case LockShape::RampUp: return "RAMP\nUP";
+    case LockShape::RampDown: return "RAMP\nDN";
+    case LockShape::ZigZag2: return "ZZ\nx2";
+    case LockShape::Random: return "RAND\n";
+    default: return "?\n";
+    }
+}
 
 // Concrete screen page (overlays + sample subs + seq grid).
 enum class PadPage : uint8_t {
@@ -52,6 +78,7 @@ enum class PadPage : uint8_t {
     Trim,
     Mix,
     Pitch,
+    PitchEnv,
     Launch,
     Chop,
     Envs,
@@ -60,10 +87,14 @@ enum class PadPage : uint8_t {
     Browser,
     Global,
     Project,
+    PadFx, // Pad FX button — per-pad insert editor (Ash)
     // Legacy aliases.
     Perform = Trim,
     SampleEdit = Envs,
 };
+
+// Soft B1–B3 on Pad FX page.
+enum class PadFxView : uint8_t { Slots, Params, Mixer };
 
 inline const char* launch_name(LaunchMode m) {
     switch (m) {
@@ -84,7 +115,8 @@ inline const char* sample_sub_label(SampleSub s) {
     case SampleSub::Mix: return "MIX";
     case SampleSub::Env: return "AMP ENV";
     case SampleSub::Pitch: return "TUNE";
-    case SampleSub::Launch: return "PLAY";
+    case SampleSub::PitchEnv: return "TUNE"; // legacy → Tune
+    case SampleSub::Launch: return "TUNE";   // legacy → Tune
     case SampleSub::Filter: return "FILTER";
     case SampleSub::FiltEnv: return "FILT ENV";
     case SampleSub::Chop: return "CHOP";
@@ -99,8 +131,9 @@ inline const char* sample_soft_chip(SampleSub s) {
     case SampleSub::Mix: return "MIX";
     case SampleSub::Env: return "AMP";
     case SampleSub::Pitch: return "TUNE";
-    case SampleSub::Launch: return "PLAY";
-    case SampleSub::Filter: return "FILT";
+    case SampleSub::PitchEnv: return "TUNE"; // legacy → Tune
+    case SampleSub::Launch: return "TUNE";
+    case SampleSub::Filter: return "FILTER";
     case SampleSub::FiltEnv: return "FENV";
     case SampleSub::Chop: return "CHOP";
     }
@@ -123,7 +156,8 @@ inline PadPage page_for_sample_sub(SampleSub s) {
     case SampleSub::Mix: return PadPage::Mix;
     case SampleSub::Env: return PadPage::Envs;
     case SampleSub::Pitch: return PadPage::Pitch;
-    case SampleSub::Launch: return PadPage::Launch;
+    case SampleSub::PitchEnv: return PadPage::Pitch; // Pitch Env page dropped
+    case SampleSub::Launch: return PadPage::Pitch;   // Play dropped
     case SampleSub::Filter: return PadPage::Filter;
     case SampleSub::FiltEnv: return PadPage::FiltEnv;
     case SampleSub::Chop: return PadPage::Chop;
@@ -137,7 +171,8 @@ inline const char* page_label(PadPage page) {
     case PadPage::Trim: return "TRIM";
     case PadPage::Mix: return "MIX";
     case PadPage::Pitch: return "TUNE";
-    case PadPage::Launch: return "PLAY";
+    case PadPage::PitchEnv: return "TUNE"; // legacy → Tune
+    case PadPage::Launch: return "TUNE";
     case PadPage::Chop: return "CHOP";
     case PadPage::Envs: return "AMP ENV";
     case PadPage::Filter: return "FILTER";
@@ -145,6 +180,7 @@ inline const char* page_label(PadPage page) {
     case PadPage::Browser: return "BROWSER";
     case PadPage::Global: return "GLOBAL";
     case PadPage::Project: return "PROJECT";
+    case PadPage::PadFx: return "PAD FX";
     }
     return "?";
 }
@@ -152,21 +188,23 @@ inline const char* page_label(PadPage page) {
 // Stock: each soft button cycles its own column independently.
 inline SampleSub sample_soft_column_page(unsigned soft_index, unsigned step) {
     static constexpr SampleSub col0[] = {SampleSub::Trim, SampleSub::Mix, SampleSub::Env};
-    static constexpr SampleSub col1[] = {SampleSub::Pitch, SampleSub::Launch};
+    static constexpr SampleSub col1[] = {SampleSub::Pitch};
     static constexpr SampleSub col2[] = {SampleSub::Filter, SampleSub::FiltEnv};
     soft_index = std::min(soft_index, 2u);
     if (soft_index == 0) return col0[step % 3u];
-    if (soft_index == 1) return col1[step % 2u];
+    if (soft_index == 1) return col1[0];
     return col2[step % 2u];
 }
 
 inline unsigned sample_soft_column_len(unsigned soft_index) {
     soft_index = std::min(soft_index, 2u);
-    return soft_index == 0 ? 3u : 2u;
+    if (soft_index == 0) return 3u;
+    if (soft_index == 1) return 1u; // Tune only
+    return 2u; // Filter/FiltEnv
 }
 
 // Stock-style column chip: page name + three-dot cue for which subpage is active.
-// Example: "TRIM\n*.."  "MIX\n.*."  "AMP\n..*"  (B2/B3 two slots: "*. " / ".* ").
+// Example: "TRIM\n*.."  "MIX\n.*."  "AMP\n..*"  (B2 three slots; B3 two: "*. " / ".* ").
 inline void format_sample_column_chip(char* out, size_t n, unsigned soft_index, unsigned step) {
     soft_index = std::min(soft_index, 2u);
     const unsigned len = sample_soft_column_len(soft_index);
@@ -180,10 +218,169 @@ inline void format_sample_column_chip(char* out, size_t n, unsigned soft_index, 
     std::snprintf(out, n, "%s\n%s", sample_soft_chip(page), dots);
 }
 
-// Per-step locks override pad defaults when set (Ash: unlocked steps use pad defaults).
+// Per-step automation / locks (stock Record while seq plays). Unlocked = pad default.
+enum AutoParam : uint8_t {
+    AutoStart = 0,
+    AutoEnd,
+    AutoLoop,
+    AutoAmpAtk,
+    AutoAmpDec,
+    AutoAmpSus,
+    AutoAmpRel,
+    AutoPitch,
+    AutoFine,
+    AutoOct,
+    AutoFiltCut,
+    AutoFiltReso,
+    AutoFiltAmt,
+    AutoFiltAtk,
+    AutoFiltDec,
+    AutoFiltSus,
+    // Knob FX insert params for the step's fx_lock_slot (Ash: automatable).
+    AutoFxA,
+    AutoFxB,
+    AutoFxC,
+    AutoCount
+};
+
+inline const char* auto_param_name(AutoParam p) {
+    switch (p) {
+    case AutoStart: return "START";
+    case AutoEnd: return "END";
+    case AutoLoop: return "LOOP PT";
+    case AutoAmpAtk: return "ATK";
+    case AutoAmpDec: return "DEC";
+    case AutoAmpSus: return "SUS";
+    case AutoAmpRel: return "REL";
+    case AutoPitch: return "SEM";
+    case AutoFine: return "FIN";
+    case AutoOct: return "OCT";
+    case AutoFiltCut: return "CUT";
+    case AutoFiltReso: return "RES";
+    case AutoFiltAmt: return "DEP";
+    case AutoFiltAtk: return "F ATK";
+    case AutoFiltDec: return "F DEC";
+    case AutoFiltSus: return "F SUS";
+    case AutoFxA: return "FX A";
+    case AutoFxB: return "FX B";
+    case AutoFxC: return "FX C";
+    default: return "?";
+    }
+}
+
+// SEQ lock bar: specific family names so amp ≠ pitch env (Ash).
+inline const char* auto_param_lock_label(AutoParam p) {
+    switch (p) {
+    case AutoStart: return "trim start";
+    case AutoEnd: return "trim end";
+    case AutoLoop: return "loop point";
+    case AutoAmpAtk: return "amp attack";
+    case AutoAmpDec: return "amp decay";
+    case AutoAmpSus: return "amp sustain";
+    case AutoAmpRel: return "amp release";
+    case AutoPitch: return "pitch sem";
+    case AutoFine: return "pitch fine";
+    case AutoOct: return "pitch oct";
+    case AutoFiltCut: return "filt cut";
+    case AutoFiltReso: return "filt reso";
+    case AutoFiltAmt: return "filt depth";
+    case AutoFiltAtk: return "filt attack";
+    case AutoFiltDec: return "filt decay";
+    case AutoFiltSus: return "filt sustain";
+    case AutoFxA: return "fx a";
+    case AutoFxB: return "fx b";
+    case AutoFxC: return "fx c";
+    default: return "?";
+    }
+}
+
+inline void format_auto_param_value(char* out, size_t n, AutoParam p, float v) {
+    if (!out || n == 0) return;
+    switch (p) {
+    case AutoStart: case AutoEnd: case AutoLoop:
+    case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
+    case AutoFxA: case AutoFxB: case AutoFxC:
+        std::snprintf(out, n, "%.2f", double(v));
+        break;
+    case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
+    case AutoFiltAtk: case AutoFiltDec:
+        std::snprintf(out, n, "%d ms", int(v + (v >= 0.f ? 0.5f : -0.5f)));
+        break;
+    case AutoAmpSus: case AutoFiltSus:
+        std::snprintf(out, n, "%.0f%%", double(v * 100.f));
+        break;
+    case AutoPitch:
+        std::snprintf(out, n, "%+.0f st", double(v));
+        break;
+    case AutoFine:
+        std::snprintf(out, n, "%+.0f ct", double(v));
+        break;
+    case AutoOct:
+        std::snprintf(out, n, "%+.0f", double(v));
+        break;
+    default:
+        std::snprintf(out, n, "%.2f", double(v));
+        break;
+    }
+}
+
+// Map lock values ↔ 0..1 for knobs / bar height (SEQ Shift edit).
+inline float auto_param_to_unit(AutoParam p, float v) {
+    switch (p) {
+    case AutoStart: case AutoEnd: case AutoLoop:
+    case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+    case AutoFxA: case AutoFxB: case AutoFxC:
+        return std::clamp(v, 0.f, 1.f);
+    case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
+    case AutoFiltAtk: case AutoFiltDec:
+        return std::clamp(v / 900.f, 0.f, 1.f);
+    case AutoPitch: return std::clamp((v + 72.f) / 144.f, 0.f, 1.f);
+    case AutoFine: return std::clamp((v + 100.f) / 200.f, 0.f, 1.f);
+    case AutoOct: return std::clamp((v + 6.f) / 12.f, 0.f, 1.f);
+    default: return 0.f;
+    }
+}
+
+inline float auto_param_from_unit(AutoParam p, float t) {
+    t = std::clamp(t, 0.f, 1.f);
+    switch (p) {
+    case AutoStart: case AutoEnd: case AutoLoop:
+    case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+    case AutoFxA: case AutoFxB: case AutoFxC:
+        return t;
+    case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
+    case AutoFiltAtk: case AutoFiltDec:
+        return 0.2f + t * 899.8f;
+    case AutoPitch: return (t - 0.5f) * 144.f;
+    case AutoFine: return (t - 0.5f) * 200.f;
+    case AutoOct: return std::round((t - 0.5f) * 12.f);
+    default: return 0.f;
+    }
+}
+
+// Color-code lock params to SAMPLE pages: Trim=orange, Amp=yellow, Pitch=blue, Filter=cyan/green.
+inline uint32_t auto_param_argb(AutoParam p) {
+    switch (p) {
+    case AutoStart: case AutoEnd: case AutoLoop:
+        return 0xffff8c28; // Trim orange
+    case AutoAmpAtk: case AutoAmpDec: case AutoAmpSus: case AutoAmpRel:
+        return 0xfff5d000; // Amp yellow
+    case AutoPitch: case AutoFine: case AutoOct:
+        return 0xff3b82f6; // Pitch blue
+    case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
+    case AutoFiltAtk: case AutoFiltDec: case AutoFiltSus:
+        return 0xff22c55e; // Filter green
+    case AutoFxA: case AutoFxB: case AutoFxC:
+        return 0xffff8c28; // Knob FX orange
+    default:
+        return 0xffe8eef8;
+    }
+}
+
 struct SeqStep {
     bool on = false;
     float velocity = 1.f;
+    // Legacy bool locks (still used by older LOCK soft-tool path).
     bool lock_start = false;
     bool lock_end = false;
     bool lock_pitch = false;
@@ -194,7 +391,137 @@ struct SeqStep {
     float pitch = 0.f;
     float amp_loop_ms = 60.f;
     float filter_base = 1.f;
+    // Stock-style automation mask + values (Record while playing).
+    uint32_t auto_mask = 0;
+    float loop_point = 0.f;
+    float amp_attack_ms = 1.f;
+    float amp_decay_ms = 80.f;
+    float amp_sustain = 0.85f;
+    float amp_release_ms = 40.f;
+    float fine_cents = 0.f;
+    float octave = 0.f;
+    float filter_reso = 0.2f;
+    float filter_amount = 0.f;
+    float filter_attack_ms = 5.f;
+    float filter_decay_ms = 100.f;
+    float filter_sustain = 0.5f;
+    // Pad FX insert automation (targets fx_lock_slot).
+    uint8_t fx_lock_slot = 0;
+    float fx_a = 0.35f;
+    float fx_b = 0.35f;
+    float fx_c = 0.25f;
+
+    bool has_auto(AutoParam p) const { return (auto_mask & (1u << unsigned(p))) != 0; }
+    bool has_any_filter_auto() const {
+        return has_auto(AutoFiltCut) || has_auto(AutoFiltReso) || has_auto(AutoFiltAmt)
+            || has_auto(AutoFiltAtk) || has_auto(AutoFiltDec) || has_auto(AutoFiltSus);
+    }
+    bool has_any_amp_auto() const {
+        return has_auto(AutoAmpAtk) || has_auto(AutoAmpDec)
+            || has_auto(AutoAmpSus) || has_auto(AutoAmpRel);
+    }
+    bool has_any_pitch_auto() const {
+        return has_auto(AutoPitch) || has_auto(AutoFine) || has_auto(AutoOct);
+    }
+    void set_auto(AutoParam p, float v) {
+        // Modern lanes: auto_mask bit only. Never raise legacy lock_* — that caused
+        // crosstalk (e.g. recording reso latched cutoff via lock_filt).
+        auto_mask |= (1u << unsigned(p));
+        switch (p) {
+        case AutoStart: start = v; break;
+        case AutoEnd: end = v; break;
+        case AutoLoop: loop_point = v; break;
+        case AutoAmpAtk: amp_attack_ms = v; break;
+        case AutoAmpDec: amp_decay_ms = v; break;
+        case AutoAmpSus: amp_sustain = v; break;
+        case AutoAmpRel: amp_release_ms = v; break;
+        case AutoPitch: pitch = v; break;
+        case AutoFine: fine_cents = v; break;
+        case AutoOct: octave = v; break;
+        case AutoFiltCut: filter_base = v; break;
+        case AutoFiltReso: filter_reso = v; break;
+        case AutoFiltAmt: filter_amount = v; break;
+        case AutoFiltAtk: filter_attack_ms = v; break;
+        case AutoFiltDec: filter_decay_ms = v; break;
+        case AutoFiltSus: filter_sustain = v; break;
+        case AutoFxA: fx_a = v; break;
+        case AutoFxB: fx_b = v; break;
+        case AutoFxC: fx_c = v; break;
+        default: break;
+        }
+    }
+    void clear_auto(AutoParam p) {
+        auto_mask &= ~(1u << unsigned(p));
+        // Legacy lock_* only cleared when that family has no modern bits left.
+        switch (p) {
+        case AutoStart:
+            if (!has_auto(AutoStart)) lock_start = false;
+            break;
+        case AutoEnd:
+            if (!has_auto(AutoEnd)) lock_end = false;
+            break;
+        case AutoPitch: case AutoFine: case AutoOct:
+            if (!has_any_pitch_auto()) lock_pitch = false;
+            break;
+        case AutoAmpAtk: case AutoAmpDec: case AutoAmpSus: case AutoAmpRel:
+            if (!has_any_amp_auto()) lock_amp = false;
+            break;
+        case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
+        case AutoFiltAtk: case AutoFiltDec: case AutoFiltSus:
+            if (!has_any_filter_auto()) lock_filt = false;
+            break;
+        default: break;
+        }
+    }
 };
+
+inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoiceParams& seed) {
+    if (st.has_auto(p)) {
+        switch (p) {
+        case AutoStart: return st.start;
+        case AutoEnd: return st.end;
+        case AutoLoop: return st.loop_point;
+        case AutoAmpAtk: return st.amp_attack_ms;
+        case AutoAmpDec: return st.amp_decay_ms;
+        case AutoAmpSus: return st.amp_sustain;
+        case AutoAmpRel: return st.amp_release_ms;
+        case AutoPitch: return st.pitch;
+        case AutoFine: return st.fine_cents;
+        case AutoOct: return st.octave;
+        case AutoFiltCut: return st.filter_base;
+        case AutoFiltReso: return st.filter_reso;
+        case AutoFiltAmt: return st.filter_amount;
+        case AutoFiltAtk: return st.filter_attack_ms;
+        case AutoFiltDec: return st.filter_decay_ms;
+        case AutoFiltSus: return st.filter_sustain;
+        case AutoFxA: return st.fx_a;
+        case AutoFxB: return st.fx_b;
+        case AutoFxC: return st.fx_c;
+        default: break;
+        }
+    }
+    // Seed from pad voice so bars move from a sensible baseline before first write.
+    switch (p) {
+    case AutoStart: return seed.start;
+    case AutoEnd: return seed.end;
+    case AutoLoop: return seed.loop_point;
+    case AutoAmpAtk: return seed.amp_attack_ms;
+    case AutoAmpDec: return seed.amp_decay_ms;
+    case AutoAmpSus: return seed.amp_sustain;
+    case AutoAmpRel: return seed.amp_release_ms;
+    case AutoPitch: return seed.transpose_semitones;
+    case AutoFine: return seed.fine_cents;
+    case AutoOct: return seed.octave;
+    case AutoFiltCut: return seed.filter_base;
+    case AutoFiltReso: return seed.filter_reso;
+    case AutoFiltAmt: return seed.filter_amount;
+    case AutoFiltAtk: return seed.filter_attack_ms;
+    case AutoFiltDec: return seed.filter_decay_ms;
+    case AutoFiltSus: return seed.filter_sustain;
+    case AutoFxA: case AutoFxB: case AutoFxC: return 0.35f;
+    default: return 0.f;
+    }
+}
 
 struct ClipLane {
     unsigned length = 32;
@@ -203,7 +530,6 @@ struct ClipLane {
     unsigned loop_end = 15;
     std::array<SeqStep, k_max_steps> steps {};
     bool playing = false;
-    bool muted = false;
     unsigned step_index = 0;
     int last_tick_step = -1;
 
@@ -241,11 +567,51 @@ struct ClipLane {
 
     void half() { ensure_length(std::max(1u, safe_length() / 2)); }
     void double_length() {
+        // Legacy whole-lane copy (tests / fallback). Prefer double_brace().
         unsigned old = safe_length();
         ensure_length(std::min(k_max_steps, old * 2));
         if (length == old * 2) {
             for (unsigned i = 0; i < old; ++i) steps[old + i] = steps[i];
         }
+    }
+    // Stock Shift+DOUBLE: duplicate steps inside the brace; push later steps out.
+    // Brace expands to cover both copies so it can be re-braced and doubled again.
+    void double_brace() {
+        clamp_brace();
+        const unsigned ls = safe_loop_start();
+        const unsigned le = safe_loop_end();
+        const unsigned blen = le - ls + 1u;
+        const unsigned old_len = safe_length();
+        if (blen == 0 || ls + blen * 2u > k_max_steps) return;
+        const unsigned after_count = old_len > le + 1u ? old_len - (le + 1u) : 0u;
+        const unsigned new_len = std::min(k_max_steps, ls + blen * 2u + after_count);
+        std::array<SeqStep, k_max_steps> next {};
+        for (unsigned i = 0; i < ls; ++i) next[i] = steps[i];
+        for (unsigned i = 0; i < blen; ++i) {
+            next[ls + i] = steps[ls + i];
+            next[ls + blen + i] = steps[ls + i];
+        }
+        for (unsigned i = 0; i < after_count && ls + blen * 2u + i < k_max_steps; ++i)
+            next[ls + blen * 2u + i] = steps[le + 1u + i];
+        steps = next;
+        ensure_length(new_len);
+        loop_start = ls;
+        loop_end = std::min(ls + blen * 2u - 1u, length - 1);
+        clamp_brace();
+    }
+    // Shift+TRIM secondary: delete outside brace; condense groove to brace range.
+    void trim_to_brace() {
+        clamp_brace();
+        const unsigned ls = safe_loop_start();
+        const unsigned le = safe_loop_end();
+        const unsigned blen = le - ls + 1u;
+        std::array<SeqStep, k_max_steps> next {};
+        for (unsigned i = 0; i < blen; ++i) next[i] = steps[ls + i];
+        steps = next;
+        ensure_length(blen);
+        loop_start = 0;
+        loop_end = blen - 1;
+        clamp_brace();
     }
     void half_speed() {
         const unsigned old = safe_length();
@@ -293,6 +659,7 @@ inline PadPage cycle_focus_page(PadPage page) {
     case PadPage::Sequencer: return PadPage::Trim;
     case PadPage::Trim: return PadPage::Pitch;
     case PadPage::Pitch: return PadPage::Chop;
+    case PadPage::PitchEnv: return PadPage::Chop;
     case PadPage::Chop: return PadPage::Envs;
     case PadPage::Envs: return PadPage::Sequencer;
     case PadPage::Filter: return PadPage::Chop;
@@ -304,18 +671,41 @@ inline PadPage cycle_focus_page(PadPage page) {
 }
 
 inline VoiceParams apply_step_locks(VoiceParams base, const SeqStep& st) {
-    if (st.lock_start) base.start = st.start;
-    if (st.lock_end) base.end = st.end;
-    if (st.lock_pitch) base.transpose_semitones = st.pitch;
-    if (st.lock_amp) {
+    // One recorded knob = one param only. Never latch siblings (Ash: cutoff
+    // must not move when another filter/amp/pitch/trim lane is written).
+    if (st.has_auto(AutoStart)) base.start = st.start;
+    else if (st.lock_start) base.start = st.start;
+
+    if (st.has_auto(AutoEnd)) base.end = st.end;
+    else if (st.lock_end) base.end = st.end;
+
+    if (st.has_auto(AutoLoop)) base.loop_point = st.loop_point;
+
+    if (st.has_auto(AutoPitch)) base.transpose_semitones = st.pitch;
+    else if (st.lock_pitch && !st.has_any_pitch_auto())
+        base.transpose_semitones = st.pitch;
+
+    if (st.has_auto(AutoFine)) base.fine_cents = st.fine_cents;
+    if (st.has_auto(AutoOct)) base.octave = st.octave;
+
+    if (st.has_auto(AutoAmpAtk)) base.amp_attack_ms = st.amp_attack_ms;
+    if (st.has_auto(AutoAmpDec)) base.amp_decay_ms = st.amp_decay_ms;
+    if (st.has_auto(AutoAmpSus)) base.amp_sustain = st.amp_sustain;
+    if (st.has_auto(AutoAmpRel)) base.amp_release_ms = st.amp_release_ms;
+    if (st.lock_amp && !st.has_any_amp_auto()) {
+        // Legacy LOCK soft-tool only (no modern amp autos on this step).
         base.amp_mode = AmpEnvMode::LoopAd;
         base.amp_loop_ms = st.amp_loop_ms;
     }
-    if (st.lock_filt) {
-        base.filter_mode = FilterEnvMode::LoopAd;
-        base.filter_base = st.filter_base;
-        if (base.filter_amount < 0.25f) base.filter_amount = 0.7f;
-    }
+
+    // Modern AutoFilt* bits only. Legacy lock_filt must NOT move cutoff when a
+    // sibling filter lane (reso/atk/…) is written — that looked like phantom CUT jumps.
+    if (st.has_auto(AutoFiltCut)) base.filter_base = st.filter_base;
+    if (st.has_auto(AutoFiltReso)) base.filter_reso = st.filter_reso;
+    if (st.has_auto(AutoFiltAmt)) base.filter_amount = st.filter_amount;
+    if (st.has_auto(AutoFiltAtk)) base.filter_attack_ms = st.filter_attack_ms;
+    if (st.has_auto(AutoFiltDec)) base.filter_decay_ms = st.filter_decay_ms;
+    if (st.has_auto(AutoFiltSus)) base.filter_sustain = st.filter_sustain;
     return base;
 }
 
@@ -330,10 +720,27 @@ struct PadCell {
     bool sample_note_on = false;
     bool use_global_quant = true;
     LaunchQuant launch_quant = LaunchQuant::Step16th;
+    // Audio mute (Ash): does NOT stop the clip sequencer. Dry silent; FX tails may remain.
+    std::atomic<bool> audio_muted {false};
+    LaunchQuant mute_quant = LaunchQuant::Bar; // mute/unmute lands on this grid
+    std::atomic<bool> mute_pending {false};
+    std::atomic<bool> mute_want {false};
+    std::atomic<int64_t> mute_when {0};
     bool held = false;
     bool clip_want_on = false;
     float level = 0.9f;
     std::array<Voice, k_max_voices> voices {};
+
+    // Pad FX — 4 insert slots (Ash). Soft B1 slots / B2 params / B3 mixer.
+    std::array<InsertSlot, k_insert_slots> inserts {};
+    InsertChain fx_chain {};
+    uint8_t fx_slot = 0;          // selected insert 0..3
+    int fx_catalog = 1;           // wheel cursor in InsertFx suite (skip Off at 0 for assign)
+    PadFxView fx_view = PadFxView::Slots;
+
+    // Sample Select raw preview (not pad trim/pitch/filter/FX).
+    bool browser_preview_ = false;
+    std::atomic<float> preview_gain {0.85f};
 
     std::shared_ptr<const LoadedSample> sample_ptr() const {
         return std::atomic_load_explicit(&sample, std::memory_order_acquire);
@@ -385,6 +792,7 @@ struct PadCell {
     void trigger_clip(float velocity, unsigned host_sr, const SeqStep* step_locks = nullptr) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
+        browser_preview_ = false;
         sync_edit_to_voice();
         VoiceParams params = voice;
         if (step_locks) params = apply_step_locks(params, *step_locks);
@@ -397,22 +805,39 @@ struct PadCell {
     void trigger_audition(float velocity, unsigned host_sr, bool /*choke_audit*/ = true) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
+        browser_preview_ = false;
         sync_edit_to_voice();
         for (auto& v : voices) v.force_stop();
         voices[k_clip_voices].note_on(std::move(keep), voice, velocity, host_sr);
     }
 
-    // Browser preview: one-shot audition of a file without assigning the pad sample.
-    void trigger_preview(std::shared_ptr<const LoadedSample> preview, float velocity,
+    // Browser preview — whole raw file; ignore pad trim/pitch/filter/FX (Ash).
+    // Gain is live via preview_gain (right knob); never writes pad edit state.
+    void trigger_preview(std::shared_ptr<const LoadedSample> preview, float /*velocity*/,
                          unsigned host_sr) {
         if (!preview || !preview->ok()) return;
-        VoiceParams params = voice;
-        params.amp_mode = AmpEnvMode::Adsr;
-        params.amp_sustain = 0.f;
-        params.amp_decay_ms = std::max(params.amp_decay_ms, 120.f);
+        VoiceParams params {}; // defaults: start→end, unity pitch, filter open
         params.loop_mode = LoopMode::OneShot;
+        params.amp_mode = AmpEnvMode::Adsr;
+        params.amp_attack_ms = 1.f;
+        params.amp_decay_ms = 1.f;
+        params.amp_sustain = 1.f; // hold through whole file (OneShot ends at end)
+        params.amp_release_ms = 20.f;
+        params.filter_mode = FilterEnvMode::Off;
+        params.filter_base = 1.f;
+        params.filter_amount = 0.f;
+        params.pitch_env_mode = PitchEnvMode::Off;
+        params.pitch_env_amount = 0.f;
+        params.level = 1.f;
+        browser_preview_ = true;
         for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
-        voices[k_clip_voices].note_on(std::move(preview), params, velocity, host_sr);
+        voices[k_clip_voices].note_on(std::move(preview), params, 1.f, host_sr);
+    }
+
+    void set_preview_gain(float g) { preview_gain.store(std::clamp(g, 0.05f, 1.f)); }
+    void clear_browser_preview() {
+        browser_preview_ = false;
+        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
     }
 
     // Legacy helper used by tests / seq audition when clip idle.
@@ -425,13 +850,48 @@ struct PadCell {
         trigger_audition(velocity, host_sr, true);
     }
 
-    float render_voices() {
-        float sum = 0.f;
-        for (auto& v : voices) {
-            if (v.active()) sum += v.process();
+    float render_voices(unsigned host_sr = 44100) {
+        float pad_sum = 0.f;
+        float preview_sum = 0.f;
+        for (unsigned i = 0; i < k_clip_voices; ++i) {
+            if (voices[i].active()) pad_sum += voices[i].process();
         }
-        return sum;
+        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) {
+            if (!voices[i].active()) continue;
+            const float s = voices[i].process();
+            if (browser_preview_) preview_sum += s;
+            else pad_sum += s;
+        }
+        pad_sum *= std::clamp(level, 0.f, 1.f);
+        // Audio mute: dry silent into FX so delay/reverb tails can keep ringing.
+        if (audio_muted.load(std::memory_order_relaxed) && !browser_preview_)
+            pad_sum = 0.f;
+        pad_sum = fx_chain.process(pad_sum, inserts, host_sr);
+        // Raw preview: no pad level / inserts; live gain from right knob.
+        return pad_sum + preview_sum * preview_gain.load();
+    }
+
+    void reorder_insert(int direction) {
+        const int n = int(k_insert_slots);
+        int from = int(fx_slot) % n;
+        int to = from + direction;
+        if (to < 0 || to >= n) return;
+        std::swap(inserts[size_t(from)], inserts[size_t(to)]);
+        fx_slot = uint8_t(to);
+    }
+
+    void assign_catalog_to_slot() {
+        const int t = std::clamp(fx_catalog, 0, int(InsertFx::Count) - 1);
+        inserts[fx_slot % k_insert_slots].type = InsertFx(t);
     }
 };
+
+inline void apply_step_insert_locks(PadCell& p, const SeqStep& st) {
+    if (!st.has_auto(AutoFxA) && !st.has_auto(AutoFxB) && !st.has_auto(AutoFxC)) return;
+    const unsigned s = st.fx_lock_slot % k_insert_slots;
+    if (st.has_auto(AutoFxA)) p.inserts[s].a = st.fx_a;
+    if (st.has_auto(AutoFxB)) p.inserts[s].b = st.fx_b;
+    if (st.has_auto(AutoFxC)) p.inserts[s].c = st.fx_c;
+}
 
 } // namespace sg

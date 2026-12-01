@@ -10,19 +10,25 @@
 
 namespace sg {
 
-enum class LoopMode : uint8_t { OneShot, Forward, PingPong, Wrap, Scrub };
+// Ash: One-shot / Forward / Ping-pong only. Wrap & Scrub removed.
+enum class LoopMode : uint8_t { OneShot, Forward, PingPong };
 enum class AmpEnvMode : uint8_t { Adsr, LoopAd, LoopFull };
 enum class FilterEnvMode : uint8_t { Off, Adsr, LoopAd, LoopFull };
-// Pitch env: Off | one-shot exponential drop (kick-from-noise) | loopable segment (glitch).
+// Filter page type knob — full suite (Ash).
+enum class FilterType : uint8_t { LowPass, HighPass, BandPass, Notch, Count };
+// Pitch env: Off | one-shot A/D/S (kick-from-noise) | loopable A/D/S segment (glitch).
 enum class PitchEnvMode : uint8_t { Off, Decay, Loop };
 
+inline LoopMode clamp_loop_mode(int v) {
+    return LoopMode(std::clamp(v, 0, int(LoopMode::PingPong)));
+}
+
+// Clear cycle labels — never “loop one shot”.
 inline const char* loop_mode_name(LoopMode m) {
     switch (m) {
-    case LoopMode::OneShot: return "one-shot";
-    case LoopMode::Forward: return "forward";
-    case LoopMode::PingPong: return "ping-pong";
-    case LoopMode::Wrap: return "wrap";
-    case LoopMode::Scrub: return "scrub";
+    case LoopMode::OneShot: return "One-shot";
+    case LoopMode::Forward: return "Forward";
+    case LoopMode::PingPong: return "Ping-pong";
     }
     return "?";
 }
@@ -30,8 +36,8 @@ inline const char* loop_mode_name(LoopMode m) {
 inline const char* amp_mode_name(AmpEnvMode m) {
     switch (m) {
     case AmpEnvMode::Adsr: return "ADSR";
-    case AmpEnvMode::LoopAd: return "loopAD";
-    case AmpEnvMode::LoopFull: return "loopFull";
+    case AmpEnvMode::LoopAd: return "ENV LOOP AD";
+    case AmpEnvMode::LoopFull: return "ENV LOOP";
     }
     return "?";
 }
@@ -46,10 +52,24 @@ inline const char* filter_mode_name(FilterEnvMode m) {
     return "?";
 }
 
+inline const char* filter_type_name(FilterType t) {
+    switch (t) {
+    case FilterType::LowPass: return "LP";
+    case FilterType::HighPass: return "HP";
+    case FilterType::BandPass: return "BP";
+    case FilterType::Notch: return "NOTCH";
+    default: return "?";
+    }
+}
+
+inline FilterType clamp_filter_type(int v) {
+    return FilterType(std::clamp(v, 0, int(FilterType::Count) - 1));
+}
+
 inline const char* pitch_env_name(PitchEnvMode m) {
     switch (m) {
     case PitchEnvMode::Off: return "off";
-    case PitchEnvMode::Decay: return "drop";
+    case PitchEnvMode::Decay: return "drop"; // Ash: drop / loop / off
     case PitchEnvMode::Loop: return "loop";
     }
     return "?";
@@ -63,6 +83,7 @@ struct VoiceParams {
     LoopMode loop_mode = LoopMode::OneShot;
     float loop_length_ms = 0.f;
     float filter_reso = 0.2f; // 0..1 resonance (Filter page K2)
+    FilterType filter_type = FilterType::LowPass; // Filter page K3 type suite
 
     // Tune page: semi (−12..+12) / fine (±100¢) / octave (−6..+6). No duplicate knobs.
     float transpose_semitones = 0.f;
@@ -70,16 +91,18 @@ struct VoiceParams {
     float octave = 0.f;
 
     PitchEnvMode pitch_env_mode = PitchEnvMode::Off;
-    float pitch_env_amount = 0.f;   // semitones at env peak (kick drop uses positive)
-    float pitch_env_decay_ms = 45.f; // fast exponential drop
-    float pitch_env_loop_ms = 80.f;  // loopable glitch segment
+    float pitch_env_amount = 0.f;      // semitones at env peak (kick drop uses positive)
+    float pitch_env_attack_ms = 1.f;   // PitchEnv K1
+    float pitch_env_decay_ms = 45.f;   // PitchEnv K2 — fast drop when S≈0
+    float pitch_env_sustain = 0.f;     // PitchEnv K3 — 0..1 of amount (0 = classic drop)
+    float pitch_env_loop_ms = 80.f;    // Shift loop length when mode = Loop
 
     AmpEnvMode amp_mode = AmpEnvMode::Adsr;
     float amp_attack_ms = 1.f;
     float amp_decay_ms = 80.f;
     float amp_sustain = 0.85f;
     float amp_release_ms = 40.f;
-    float amp_loop_ms = 60.f;
+    float amp_loop_ms = 60.f; // legacy / step-lock hint; LoopFull uses real A/D/S/R
 
     FilterEnvMode filter_mode = FilterEnvMode::Off;
     float filter_base = 1.f;
@@ -103,6 +126,8 @@ inline float playback_rate(const VoiceParams& p, float pitch_env_semis = 0.f) {
 
 class Voice {
 public:
+    enum class AmpPhase : uint8_t { Attack, Decay, Sustain, Release };
+
     // Hold a shared_ptr so a service-thread sample swap cannot UAF the audio thread.
     // process() only reads an atomic raw pointer — never touches shared_ptr refcounts
     // on the audio thread (refcount races were a SIGSEGV reboot candidate).
@@ -117,7 +142,8 @@ public:
         active_.store(raw != nullptr, std::memory_order_release);
         gate_ = raw != nullptr;
         age_ = 0;
-        env_phase_ = 0.f;
+        amp_phase_ = AmpPhase::Attack;
+        amp_phase_pos_ = 0.f;
         amp_level_ = 0.f;
         filt_env_ = 0.f;
         filt_lp_ = 0.f;
@@ -134,15 +160,17 @@ public:
         const float start = std::clamp(params_.start, 0.f, 1.f);
         const float end = std::clamp(params_.end, 0.f, 1.f);
         pos_ = start * (n - 1.f);
-        if (params_.loop_mode == LoopMode::Scrub && params_.loop_length_ms > 0.f) {
-            float len = params_.loop_length_ms * 0.001f * float(raw->sample_rate ? raw->sample_rate : 44100);
-            scrub_end_ = pos_ + std::max(1.f, len);
-        } else {
-            scrub_end_ = end * (n - 1.f);
-        }
+        scrub_end_ = end * (n - 1.f);
     }
 
-    void note_off() { gate_ = false; }
+    void note_off() {
+        gate_ = false;
+        if (amp_phase_ != AmpPhase::Release) {
+            release_from_ = std::max(amp_level_, 1e-6f);
+            amp_phase_ = AmpPhase::Release;
+            amp_phase_pos_ = 0.f;
+        }
+    }
 
     // Soft-kill for voice steal / clip stop — frees the slot immediately.
     void force_stop() {
@@ -183,13 +211,13 @@ public:
         const float end = std::clamp(params_.end, 0.f, 1.f);
         const float loop_u = std::clamp(params_.loop_point, 0.f, 1.f);
         const float a = start * (n - 1.f);
-        float b = end * (n - 1.f);
-        if (params_.loop_mode == LoopMode::Scrub) b = scrub_end_;
-
+        const float b = end * (n - 1.f);
         float lo = std::min(a, b), hi = std::max(a, b);
         if (hi <= lo + 1.f) hi = std::min(n - 1.f, lo + 1.f);
-        // Stock loop return point (between start/end); live-editable via Trim K3.
+        // Blue loop marker (Trim K3): whenever looping, region is loop-point→end
+        // (or start→end when loop_point sits at/near start). Same for Forward + Ping-pong.
         float loop_ret = std::clamp(loop_u * (n - 1.f), lo, hi);
+        if (loop_ret >= hi - 0.5f) loop_ret = lo;
 
         const unsigned sr = sample->sample_rate ? sample->sample_rate : 44100;
         float rate = playback_rate(params_, pitch_envelope_semis())
@@ -197,29 +225,24 @@ public:
         if (!std::isfinite(rate)) rate = 1.f;
         pos_ += dir_ * rate;
 
+        // Sample loop mode ONLY — never consults launch mode or amp env mode.
         switch (params_.loop_mode) {
         case LoopMode::OneShot:
             if (dir_ > 0 && pos_ >= hi) { active_.store(false, std::memory_order_release); return 0.f; }
             if (dir_ < 0 && pos_ <= lo) { active_.store(false, std::memory_order_release); return 0.f; }
             break;
         case LoopMode::Forward:
-        case LoopMode::Scrub:
+            // Loop-point→end (or start→end if loop_point == start).
             if (pos_ > hi) pos_ = loop_ret;
-            if (pos_ < lo) pos_ = hi;
+            if (pos_ < loop_ret) pos_ = loop_ret;
             break;
-        case LoopMode::PingPong:
-            if (pos_ >= hi) { pos_ = hi; dir_ = -std::fabs(dir_); }
-            if (pos_ <= lo) { pos_ = lo; dir_ = std::fabs(dir_); }
+        case LoopMode::PingPong: {
+            // Bounce loop-point↔end (same region as Forward).
+            const float ping_lo = loop_ret;
+            if (pos_ >= hi) { pos_ = hi; dir_ = -std::fabs(dir_ == 0.f ? 1.f : dir_); }
+            if (pos_ <= ping_lo) { pos_ = ping_lo; dir_ = std::fabs(dir_ == 0.f ? 1.f : dir_); }
             break;
-        case LoopMode::Wrap:
-            if (end >= start) {
-                if (pos_ > hi) pos_ = loop_ret;
-                if (pos_ < lo) pos_ = hi;
-            } else {
-                if (pos_ >= n) pos_ -= n;
-                if (pos_ < 0) pos_ += n;
-            }
-            break;
+        }
         }
 
         if (!std::isfinite(pos_)) {
@@ -239,10 +262,13 @@ public:
 
         float amp = amp_envelope();
         const float cutoff01 = filter_cutoff01();
-        s = apply_resonant_lp(s, cutoff01);
+        s = apply_resonant_filter(s, cutoff01);
 
         age_++;
-        if (!gate_ && amp < 1e-4f) active_.store(false, std::memory_order_release);
+        // Envelope silence ends the voice. Sample OneShot also ends above.
+        // Gate alone must not keep a silent zombie voice forever.
+        if (amp < 1e-4f && amp_phase_ != AmpPhase::Attack && amp_phase_ != AmpPhase::Decay)
+            active_.store(false, std::memory_order_release);
         return s * amp * params_.level * velocity_;
     }
 
@@ -250,34 +276,83 @@ public:
     float live_cutoff01() const { return last_cutoff01_; }
 
 private:
+    // Envelope loop ONLY — independent of sample LoopMode and launch ONE SHOT/NOTE ON.
+    // LoopAd: A→D→A… while gated (sustain = decay floor; audible even at 0→tiny).
+    // LoopFull: A→D→R→A… while gated (sustain = decay target into release).
+    // Adsr: A→D→S while gated; Release on note_off. No sustain-level hacks.
     float amp_envelope() {
         const float sr = float(host_sr_ ? host_sr_ : 44100);
         auto ms = [&](float m) { return std::max(1.f, m * 0.001f * sr); };
-        if (params_.amp_mode == AmpEnvMode::LoopAd || params_.amp_mode == AmpEnvMode::LoopFull) {
-            float cycle = ms(params_.amp_loop_ms);
-            float phase = std::fmod(float(age_), cycle) / cycle;
-            if (params_.amp_mode == AmpEnvMode::LoopAd) {
-                amp_level_ = phase < 0.3f ? phase / 0.3f : 1.f - (phase - 0.3f) / 0.7f;
-            } else {
-                if (phase < 0.2f) amp_level_ = phase / 0.2f;
-                else if (phase < 0.5f) amp_level_ = 1.f - (phase - 0.2f) / 0.3f * (1.f - params_.amp_sustain);
-                else if (phase < 0.75f) amp_level_ = params_.amp_sustain;
-                else amp_level_ = params_.amp_sustain * (1.f - (phase - 0.75f) / 0.25f);
-            }
-            if (!gate_) amp_level_ *= 0.95f;
-            return amp_level_;
+        const float atk = ms(params_.amp_attack_ms);
+        const float dec = ms(params_.amp_decay_ms);
+        const float rel = ms(params_.amp_release_ms);
+        const float sustain = std::clamp(params_.amp_sustain, 0.f, 1.f);
+        const bool env_loop = params_.amp_mode == AmpEnvMode::LoopAd
+            || params_.amp_mode == AmpEnvMode::LoopFull;
+
+        if (!gate_ && amp_phase_ != AmpPhase::Release) {
+            amp_phase_ = AmpPhase::Release;
+            amp_phase_pos_ = 0.f;
+            release_from_ = std::max(amp_level_, 1e-6f);
         }
-        float atk = ms(params_.amp_attack_ms);
-        float dec = ms(params_.amp_decay_ms);
-        float rel = ms(params_.amp_release_ms);
-        if (gate_) {
-            if (age_ < atk) amp_level_ = float(age_) / atk;
-            else if (age_ < atk + dec) {
-                float t = (float(age_) - atk) / dec;
-                amp_level_ = 1.f - t * (1.f - params_.amp_sustain);
-            } else amp_level_ = params_.amp_sustain;
-        } else {
-            amp_level_ *= std::exp(-1.f / rel);
+
+        amp_phase_pos_ += 1.f;
+
+        switch (amp_phase_) {
+        case AmpPhase::Attack: {
+            amp_level_ = std::min(1.f, amp_phase_pos_ / atk);
+            if (amp_phase_pos_ >= atk) {
+                amp_phase_ = AmpPhase::Decay;
+                amp_phase_pos_ = 0.f;
+            }
+            break;
+        }
+        case AmpPhase::Decay: {
+            const float t = std::min(1.f, amp_phase_pos_ / dec);
+            amp_level_ = 1.f - t * (1.f - sustain);
+            if (amp_phase_pos_ >= dec) {
+                if (params_.amp_mode == AmpEnvMode::LoopAd) {
+                    amp_phase_ = AmpPhase::Attack;
+                    amp_phase_pos_ = 0.f;
+                } else if (params_.amp_mode == AmpEnvMode::LoopFull) {
+                    amp_phase_ = AmpPhase::Release;
+                    amp_phase_pos_ = 0.f;
+                    release_from_ = std::max(amp_level_, 1e-6f);
+                } else {
+                    amp_phase_ = AmpPhase::Sustain;
+                    amp_phase_pos_ = 0.f;
+                    amp_level_ = sustain;
+                }
+            }
+            break;
+        }
+        case AmpPhase::Sustain:
+            // Live amp_mode switch into a looping shape must leave Sustain.
+            if (params_.amp_mode == AmpEnvMode::LoopAd) {
+                amp_phase_ = AmpPhase::Attack;
+                amp_phase_pos_ = 0.f;
+            } else if (params_.amp_mode == AmpEnvMode::LoopFull) {
+                amp_phase_ = AmpPhase::Release;
+                amp_phase_pos_ = 0.f;
+                release_from_ = std::max(amp_level_, 1e-6f);
+            } else {
+                amp_level_ = sustain;
+            }
+            break;
+        case AmpPhase::Release: {
+            const float t = std::min(1.f, amp_phase_pos_ / rel);
+            amp_level_ = release_from_ * (1.f - t);
+            if (amp_phase_pos_ >= rel || amp_level_ < 1e-4f) {
+                if (env_loop && gate_) {
+                    amp_phase_ = AmpPhase::Attack;
+                    amp_phase_pos_ = 0.f;
+                    amp_level_ = 0.f;
+                } else {
+                    amp_level_ = 0.f;
+                }
+            }
+            break;
+        }
         }
         return amp_level_;
     }
@@ -288,16 +363,32 @@ private:
             return 0.f;
         const float sr = float(host_sr_ ? host_sr_ : 44100);
         const float amt = params_.pitch_env_amount;
+        const float atk = std::max(1.f, params_.pitch_env_attack_ms * 0.001f * sr);
+        const float dec = std::max(1.f, params_.pitch_env_decay_ms * 0.001f * sr);
+        const float sus = std::clamp(params_.pitch_env_sustain, 0.f, 1.f);
+        auto level_at = [&](float t_samp, float a_sc, float d_sc) {
+            if (t_samp < a_sc) return t_samp / a_sc;
+            if (t_samp < a_sc + d_sc) {
+                const float u = (t_samp - a_sc) / d_sc;
+                return 1.f - u * (1.f - sus);
+            }
+            return sus;
+        };
         if (params_.pitch_env_mode == PitchEnvMode::Decay) {
-            // Fast exponential drop — kick-from-noise / tom pitch.
-            const float tau = std::max(1.f, params_.pitch_env_decay_ms * 0.001f * sr);
-            return amt * std::exp(-float(age_) / tau);
+            // One-shot A→D→S while sounding (S=0 + short A ≈ classic kick drop).
+            return amt * level_at(float(age_), atk, dec);
         }
-        // Loopable segment: decaying saw that retriggers (glitch stutter pitch).
+        // Loopable A/D/S segment for glitch stutter pitch.
         const float cycle = std::max(1.f, params_.pitch_env_loop_ms * 0.001f * sr);
-        const float phase = std::fmod(float(age_), cycle) / cycle;
-        const float decay_shape = std::exp(-phase * 4.5f);
-        return amt * decay_shape;
+        float a_sc = atk, d_sc = dec;
+        const float ad = atk + dec;
+        if (ad > cycle * 0.85f) {
+            const float scale = (cycle * 0.85f) / ad;
+            a_sc = atk * scale;
+            d_sc = dec * scale;
+        }
+        const float phase = std::fmod(float(age_), cycle);
+        return amt * level_at(phase, a_sc, d_sc);
     }
 
     // Filter envelope → absolute cutoff 0..1 (expo-mapped to Hz in apply_resonant_lp).
@@ -345,12 +436,13 @@ private:
         return last_cutoff01_;
     }
 
-    // Chamberlin-ish 2-pole resonant LP — cutoff and Q are actually audible.
-    float apply_resonant_lp(float input, float cutoff01) {
+    // Chamberlin SVF — LP/HP/BP/Notch from the same state (Ash type suite).
+    float apply_resonant_filter(float input, float cutoff01) {
         const float sr = float(host_sr_ ? host_sr_ : 44100);
         const float reso = std::clamp(params_.filter_reso, 0.f, 1.f);
-        // Bypass only when fully open and no resonance — otherwise always filter.
-        if (cutoff01 >= 0.995f && reso < 0.02f) {
+        const FilterType type = clamp_filter_type(int(params_.filter_type));
+        // LP fully open + no Q ≈ bypass; other types still filter.
+        if (type == FilterType::LowPass && cutoff01 >= 0.995f && reso < 0.02f) {
             filt_lp_ = input;
             filt_bp_ = 0.f;
             return input;
@@ -362,10 +454,18 @@ private:
         f = std::clamp(f, 0.0005f, 1.f);
         // Higher reso → less damping (self-osc near 1).
         const float q = 1.f - 0.92f * reso;
-        filt_bp_ += f * (input - (filt_lp_ + q * filt_bp_));
+        const float hp = input - filt_lp_ - q * filt_bp_;
+        filt_bp_ += f * hp;
         filt_lp_ += f * filt_bp_;
-        // Soft clip the resonant peak so high Q stays musical, not NaN.
         float out = filt_lp_;
+        switch (type) {
+        case FilterType::HighPass: out = hp; break;
+        case FilterType::BandPass: out = filt_bp_; break;
+        case FilterType::Notch: out = hp + filt_lp_; break;
+        case FilterType::LowPass:
+        default: out = filt_lp_; break;
+        }
+        // Soft clip the resonant peak so high Q stays musical, not NaN.
         if (out > 1.5f) out = 1.5f;
         else if (out < -1.5f) out = -1.5f;
         if (!std::isfinite(out) || !std::isfinite(filt_lp_) || !std::isfinite(filt_bp_)) {
@@ -387,8 +487,10 @@ private:
     float scrub_end_ = 0.f;
     float dir_ = 1.f;
     uint32_t age_ = 0;
-    float env_phase_ = 0.f;
+    AmpPhase amp_phase_ = AmpPhase::Attack;
+    float amp_phase_pos_ = 0.f;
     float amp_level_ = 0.f;
+    float release_from_ = 0.f;
     float filt_env_ = 0.f;
     float filt_lp_ = 0.f;
     float filt_bp_ = 0.f;

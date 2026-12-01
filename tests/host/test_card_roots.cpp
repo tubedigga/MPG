@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Host unit test: stock Samples/ preferred; samples/ + MPG/samples visible.
+// Host unit test: Sample Library preferred; Samples/ fallback; nested folders.
 #include "sample_glitch/card_roots.h"
 #include <cassert>
 #include <filesystem>
@@ -18,11 +18,13 @@ static void touch_file(const fs::path& p) {
 int main() {
     const fs::path root = fs::temp_directory_path() / "sg-card-roots-test";
     fs::remove_all(root);
-    touch_dir(root / "Samples" / "Kicks");
+    touch_dir(root / "Sample Library" / "Drums" / "Kicks");
+    touch_dir(root / "Samples");
     touch_dir(root / "samples");
     touch_dir(root / "MPG" / "samples");
     touch_dir(root / "Other");
-    touch_file(root / "Samples" / "kick.wav");
+    touch_file(root / "Sample Library" / "Drums" / "Kicks" / "kick.wav");
+    touch_file(root / "Sample Library" / "hat.aiff");
     touch_file(root / "Samples" / "skip.txt");
     touch_file(root / "MPG" / "samples" / "demo.aiff");
     touch_file(root / "loose.wav");
@@ -30,35 +32,49 @@ int main() {
     auto card = sg::discover_card({root.string()});
     assert(card.card_top == root.string());
     assert(!card.default_folder.empty());
-    assert(card.default_folder == (root / "Samples").string());
+    assert(card.default_folder == (root / "Sample Library").string());
 
-    bool saw_samples = false, saw_lower = false, saw_mpg = false, saw_top = false;
+    bool saw_lib = false, saw_samples = false, saw_lower = false, saw_mpg = false, saw_top = false;
     for (const auto& r : card.roots) {
-        if (r.path == (root / "Samples").string()) { saw_samples = true; assert(r.preferred); }
+        if (r.path == (root / "Sample Library").string()) {
+            saw_lib = true;
+            assert(r.preferred);
+        }
+        if (r.path == (root / "Samples").string()) {
+            saw_samples = true;
+            assert(!r.preferred);
+        }
         if (r.path == (root / "samples").string()) { saw_lower = true; assert(!r.preferred); }
         if (r.path == (root / "MPG" / "samples").string()) saw_mpg = true;
         if (r.path == root.string()) saw_top = true;
     }
-    assert(saw_samples && saw_lower && saw_mpg && saw_top);
+    assert(saw_lib && saw_samples && saw_lower && saw_mpg && saw_top);
 
-    auto at_top = sg::list_browser_folder(root.string(), card, true);
-    bool shortcut_samples = false, loose = false, other = false;
-    for (const auto& e : at_top) {
-        if (e.path == (root / "Samples").string()) shortcut_samples = true;
-        if (e.name == "loose.wav") loose = true;
-        if (e.name == "Other") other = true;
+    // Fallback when Sample Library missing → Samples/
+    {
+        const fs::path bare = fs::temp_directory_path() / "sg-card-roots-fallback";
+        fs::remove_all(bare);
+        touch_dir(bare / "Samples" / "Kicks");
+        touch_file(bare / "Samples" / "kick.wav");
+        auto fb = sg::discover_card({bare.string()});
+        assert(fb.default_folder == (bare / "Samples").string());
+        fs::remove_all(bare);
     }
-    assert(shortcut_samples && loose && other);
 
-    auto in_samples = sg::list_browser_folder((root / "Samples").string(), card, false);
-    assert(in_samples.size() >= 2);
-    bool kick = false, kicks_dir = false, txt = false;
-    for (const auto& e : in_samples) {
+    auto in_lib = sg::list_browser_folder((root / "Sample Library").string(), card, false);
+    bool hat = false, drums = false;
+    for (const auto& e : in_lib) {
+        if (e.name == "hat.aiff") hat = true;
+        if (e.name == "Drums") drums = true;
+    }
+    assert(hat && drums);
+
+    auto nested = sg::list_browser_folder(
+        (root / "Sample Library" / "Drums" / "Kicks").string(), card, false);
+    bool kick = false;
+    for (const auto& e : nested)
         if (e.name == "kick.wav") kick = true;
-        if (e.name == "Kicks") kicks_dir = true;
-        if (e.name == "skip.txt") txt = true;
-    }
-    assert(kick && kicks_dir && !txt);
+    assert(kick);
 
     assert(sg::is_audio_filename("x.WAV"));
     assert(sg::is_audio_filename("y.aiff"));
