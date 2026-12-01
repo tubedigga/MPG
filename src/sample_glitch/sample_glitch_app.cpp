@@ -345,7 +345,6 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         push_live();
     };
     auto discrete5 = [](float t) { return std::clamp(int(t * 4.999f), 0, 4); };
-    auto discrete3 = [](float t) { return std::clamp(int(t * 2.999f), 0, 2); };
 
     if (control == SurfaceControl::K1) {
         float t = input.value / 127.f;
