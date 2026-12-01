@@ -26,9 +26,12 @@ cd /path/to/MPG
 git pull   # branch with Sample Glitch sources
 git submodule update --init
 chmod +x scripts/*.sh
-./scripts/mac-rebuild-sample-base.sh          # Docker → sample_glitch → /Volumes/MPC Sample/
+# Ensure Docker is on PATH (Docker Desktop), then:
+./scripts/mac-rebuild-sample-base.sh
 ./scripts/check-sd-card.sh
 ```
+
+Card mount name may be **`MPC SAMPLE`** or `MPC Sample` — scripts accept both.
 
 Then: eject → SAMPLE → power on → Dev Mode → **Yes**.  
 Expect **Sample Glitch** (not Hello). **Sample Select** browses `Samples/`. Wheel push → stock.
@@ -58,8 +61,9 @@ See [`sample-import-paths.md`](sample-import-paths.md). Browser prefers:
 
 ```sh
 ./scripts/check-sd-card.sh
-cat "/Volumes/MPC Sample/autorun/sample-base/app"   # want: sample_glitch
-ls "/Volumes/MPC Sample/Samples" "/Volumes/MPC Sample/MPG/samples"
+V=$(./scripts/resolve-mpc-volume.sh)
+cat "$V/autorun/sample-base/app"   # want: sample_glitch
+ls "$V/Samples" "$V/MPG/samples"
 ```
 
 ### SSH log if still stock
@@ -87,7 +91,7 @@ cat /run/sample-base-sd.log
 ## Layout after deploy
 
 ```text
-/Volumes/MPC Sample/
+/Volumes/MPC SAMPLE/   # or /Volumes/MPC Sample/
   autorun.sh
   autorun/sample-base/
     sample-base            # aarch64 ELF (Sample Glitch or starter)

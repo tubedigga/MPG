@@ -21,7 +21,7 @@ public:
 
 private:
     void handle_button(SurfaceButton button, bool pressed);
-    void handle_control(SurfaceControl control, const SurfaceInput& input);
+    void handle_control(SurfaceControl control, const SurfaceInput& input, bool syncing);
     void draw_pad_page(juce::Graphics& g);
     void draw_browser(juce::Graphics& g);
     void draw_global(juce::Graphics& g);

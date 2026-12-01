@@ -4,7 +4,7 @@ Ash can use samples **already on the card**. The browser is not limited to an MP
 
 ## On the Mac (card mounted)
 
-Volume: **`/Volumes/MPC Sample/`**
+Volume: **`/Volumes/MPC SAMPLE/`** (Finder may also show `MPC Sample` — both OK)
 
 | Folder | Role |
 | --- | --- |

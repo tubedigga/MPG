@@ -63,6 +63,8 @@ else
   echo "Expect Sample Glitch: pads 1–2, Sample Select browses Samples/."
 fi
 echo "Wheel push → stock."
+echo "Volume name may be MPC SAMPLE or MPC Sample — deploy resolves both."
 echo "If still stock: ssh root@192.168.155.1  then  cat /run/sample-base-sd.log"
 echo
 echo "Usage: $0 [sample_glitch|starter]"
+echo "Need Docker on PATH (open Docker Desktop first)."

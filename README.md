@@ -13,7 +13,7 @@ Micro-sound voice (huge pitch, looping envs, extreme loops).
 
 **Sample browser** (Sample Select) sees existing card audio:
 
-| Path on `/Volumes/MPC Sample/` | Role |
+| Path on `/Volumes/MPC SAMPLE/` (or `MPC Sample`) | Role |
 | --- | --- |
 | `Samples/` | Stock SAMPLE layout (**preferred**) |
 | `samples/` | Lowercase variant |
@@ -33,7 +33,7 @@ chmod +x scripts/*.sh
 ./scripts/deploy-to-sd.sh
 ```
 
-- Volume: **`/Volumes/MPC Sample/`** (overwrite `autorun/` OK; `Samples/` kept)
+- Volume: **`/Volumes/MPC SAMPLE/`** or `MPC Sample` (overwrite `autorun/` OK; `Samples/` kept)
 - Eject → SAMPLE → Dev Mode → **Yes**
 - Wheel push → stock
 

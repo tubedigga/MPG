@@ -37,8 +37,9 @@ std::vector<std::string> default_mounts() {
         if (*forced) tops.emplace_back(forced);
         return tops;
     }
-    // macOS Finder volume (dev host)
-    if (dir_exists("/Volumes/MPC Sample")) tops.emplace_back("/Volumes/MPC Sample");
+    // macOS Finder volume (label casing varies: MPC SAMPLE / MPC Sample)
+    for (const char* vol : {"/Volumes/MPC SAMPLE", "/Volumes/MPC Sample", "/Volumes/MPC sample"})
+        if (dir_exists(vol)) tops.emplace_back(vol);
     // Device: every /media/* folder that looks like a mount
     std::error_code ec;
     if (dir_exists("/media")) {

@@ -27,7 +27,8 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
         return;
     }
     if (event.input.kind == SurfaceInput::Kind::Control) {
-        handle_control(SurfaceControl(event.input.index), event.input);
+        // syncing is on SurfaceEvent (startup absolute CCs), not SurfaceInput.
+        handle_control(SurfaceControl(event.input.index), event.input, event.syncing);
         return;
     }
     if (event.pad < 0) return;
@@ -140,18 +141,15 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     }
 }
 
-void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput& input) {
-    if (input.syncing && !knobs_synced_) {
-        // Accept initial absolute positions silently.
-    }
+void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput& input, bool syncing) {
     knobs_synced_ = true;
-
     auto page = sg::PadPage(engine_.page.load());
     if (control == SurfaceControl::MainVolume) {
         engine_.main_volume.store(input.value);
         return;
     }
     if (control == SurfaceControl::Wheel) {
+        if (syncing || input.delta == 0) return;
         if (page == sg::PadPage::Browser) engine_.browser_move(input.delta);
         else if (page == sg::PadPage::Sequencer) {
             auto& c = engine_.focus().clip;

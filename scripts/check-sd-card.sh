@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Diagnose Sample Glitch / sample-base autorun layout on the mounted card.
 set -euo pipefail
-VOLUME_NAME="${MPC_SAMPLE_VOLUME:-MPC Sample}"
-V="/Volumes/${VOLUME_NAME}"
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+V="$("$ROOT/scripts/resolve-mpc-volume.sh")"
 
 echo "=== volume ==="
-ls -la "$V" || { echo "NOT MOUNTED: $V"; exit 1; }
+echo "$V"
+ls -la "$V"
 
 echo
 echo "=== top-level (1.4 needs autorun.sh here) ==="

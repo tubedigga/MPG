@@ -1,23 +1,18 @@
 #!/usr/bin/env bash
-# Deploy Sample Glitch SD autorun to the mounted MPC Sample card on a Mac.
+# Deploy Sample Glitch SD autorun to the mounted MPC SAMPLE card on a Mac.
 # Overwrites top-level autorun/ and autorun.sh (Ash confirmed OK).
 # Does NOT wipe stock Samples/ — only seeds optional MPG/samples demos.
 set -euo pipefail
 
-VOLUME_NAME="${MPC_SAMPLE_VOLUME:-MPC Sample}"
-VOLUME="/Volumes/${VOLUME_NAME}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+# shellcheck source=resolve-mpc-volume.sh
+VOLUME="$("$ROOT/scripts/resolve-mpc-volume.sh")"
+VOLUME_NAME="$(basename -- "$VOLUME")"
 SD_ROOT="${SAMPLE_GLITCH_SD_ROOT:-$ROOT/packaging/sd-root}"
 EXTRAS="${SAMPLE_GLITCH_CARD_EXTRAS:-$ROOT/packaging/card-extras}"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "This deploy script is for the iMac (macOS). Found: $(uname -s)" >&2
-  exit 1
-fi
-
-if [[ ! -d "$VOLUME" ]]; then
-  echo "Card not mounted at: $VOLUME" >&2
-  echo "Insert the microSD, wait for Finder, or set MPC_SAMPLE_VOLUME." >&2
   exit 1
 fi
 
