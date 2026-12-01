@@ -13,6 +13,9 @@ SampleGlitchApp::SampleGlitchApp() = default;
 
 void SampleGlitchApp::audio_opened(const AudioFormat& format) {
     engine_.audio_opened(format.rate ? format.rate : audio_rate);
+    // Belt-and-suspenders with claims_wheel_push(): never let runtime treat
+    // wheel press as stock-return (Ash reboot on boot + press).
+    session().push_exit.store(false);
 }
 
 void SampleGlitchApp::render(const AudioBlock&, AudioBlock& output) {
@@ -20,11 +23,6 @@ void SampleGlitchApp::render(const AudioBlock&, AudioBlock& output) {
     engine_.render(mix, audio_frames);
     for (unsigned i = 0; i < audio_frames * 2; ++i)
         output[i] = int32_t(std::clamp(mix[i], -0.95f, 0.95f) * 2147483647.0f);
-}
-
-bool SampleGlitchApp::claims_wheel_push() const {
-    auto page = sg::PadPage(engine_.page.load());
-    return page == sg::PadPage::Sequencer || page == sg::PadPage::SampleEdit;
 }
 
 void SampleGlitchApp::handle_wheel_scroll(int delta) {
@@ -48,15 +46,10 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
 }
 
 void SampleGlitchApp::handle_wheel_press() {
-    auto page = sg::PadPage(engine_.page.load());
-    if (page == sg::PadPage::Sequencer || page == sg::PadPage::SampleEdit) {
-        // Ash: scroll to step, press wheel to enter/toggle note.
-        engine_.page.store(uint8_t(sg::PadPage::Sequencer));
-        engine_.toggle_step_at_cursor();
-        const int step = engine_.seq_cursor_clamped();
-        const bool on = engine_.focus().clip.step_at(unsigned(step)).on;
-        engine_.set_status(std::string(on ? "step on " : "step off ") + std::to_string(step + 1));
-    }
+    // TEMP: total no-op aside from a lock-free status toast.
+    // sample-base exits to stock when push is unclaimed; our Seq toggle path
+    // was also unsafe. Re-enable note-enter later once hardware is stable.
+    engine_.set_status("wheel push disabled");
 }
 
 void SampleGlitchApp::surface(const SurfaceEvent& event) {
@@ -396,7 +389,7 @@ void SampleGlitchApp::draw_pad_page(juce::Graphics& g) {
 
     g.setColour(juce::Colour(0xff6f857c));
     g.drawText(engine_.status_text(), 8, 190, 304, 14, juce::Justification::centredLeft, false);
-    g.drawText("Shift+pad seq · wheel step · press enter", 8, 210, 304, 20,
+    g.drawText("Shift+pad seq · wheel step · press disabled", 8, 210, 304, 20,
                juce::Justification::centredLeft, false);
 }
 

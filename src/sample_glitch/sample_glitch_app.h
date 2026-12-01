@@ -18,8 +18,9 @@ public:
     std::string status() const override;
     std::string command_names() const override;
     std::string command(const std::string& action, const std::string& argument, Hardware&) override;
-    // Claim wheel push on Seq/Edit so press toggles a step instead of exiting to stock.
-    bool claims_wheel_push() const override;
+    // Always claim wheel push — sample-base otherwise exits to stock on press
+    // (Ash: boot + wheel press looked like a SAMPLE reboot).
+    bool claims_wheel_push() const override { return true; }
 
 private:
     void handle_button(SurfaceButton button, bool pressed);
