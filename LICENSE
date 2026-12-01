@@ -1,0 +1,16 @@
+GNU AFFERO GENERAL PUBLIC LICENSE
+Version 3, 19 November 2007
+
+Sample Glitch is built on sample-base (https://github.com/keremimo/sample-base),
+which is licensed under AGPL-3.0-only. This repository's Sample Glitch
+application code and packaging that link against or redistribute sample-base
+are likewise offered under AGPL-3.0-only.
+
+The full AGPL-3.0 text ships in packaging/sd-root/licenses/LICENSE-AGPL-3.0.txt
+(from sample-base) and at:
+https://www.gnu.org/licenses/agpl-3.0.html
+
+Copyright (C) 2026 Sample Glitch contributors.
+sample-base Copyright (C) 2026 Kerem Kilic (Ellic Studio).
+JUCE is used under its AGPLv3 option; see packaging/sd-root/licenses/.
+Not affiliated with Akai Professional or inMusic.
