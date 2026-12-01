@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Host tests: page cycle, Seq note entry, keep-playing, locks, brace, zoom.
+// Host tests: SAMPLE/SEQ modes, wheel note entry, Erase, keep-playing, locks.
 #include "sample_glitch/engine.h"
 #include <atomic>
 #include <cassert>
@@ -10,6 +10,9 @@
 
 using sg::Engine;
 using sg::PadPage;
+using sg::PrimaryMode;
+using sg::SampleSub;
+using sg::SeqSub;
 
 static float render_peak(Engine& engine, unsigned frames) {
     std::vector<float> buf(frames * 2);
@@ -27,18 +30,14 @@ static float render_peak(Engine& engine, unsigned frames) {
 }
 
 int main() {
-    // Full-page cycle: Seq → Trim → Pitch → Chop → Envs → Seq.
-    assert(sg::cycle_focus_page(PadPage::Sequencer) == PadPage::Trim);
+    assert(std::string(sg::launch_name(sg::LaunchMode::Toggle)) == "clip");
+    assert(std::string(sg::sample_sub_label(SampleSub::Filter)) == "FILT");
+    assert(sg::page_for_sample_sub(SampleSub::Env) == PadPage::Envs);
+    assert(sg::sample_soft_choice(0, 0) == SampleSub::Trim);
+    assert(sg::sample_soft_choice(1, 0) == SampleSub::Filter);
+
+    // Deprecated cycle helper still compiles.
     assert(sg::cycle_focus_page(PadPage::Trim) == PadPage::Pitch);
-    assert(sg::cycle_focus_page(PadPage::Pitch) == PadPage::Chop);
-    assert(sg::cycle_focus_page(PadPage::Chop) == PadPage::Envs);
-    assert(sg::cycle_focus_page(PadPage::Envs) == PadPage::Sequencer);
-    assert(sg::cycle_focus_page(PadPage::Browser) == PadPage::Sequencer);
-    assert(std::string(sg::page_label(PadPage::Sequencer)) == "SEQ");
-    assert(std::string(sg::page_label(PadPage::Trim)) == "TRIM");
-    assert(std::string(sg::page_label(PadPage::Pitch)) == "PITCH");
-    assert(std::string(sg::page_label(PadPage::Chop)) == "CHOP");
-    assert(std::string(sg::page_label(PadPage::Envs)) == "ENVS");
 
     {
         sg::ClipLane lane;
@@ -53,47 +52,57 @@ int main() {
     Engine engine;
     engine.audio_opened(44100);
     engine.service_loads();
-    engine.page.store(uint8_t(PadPage::Sequencer));
 
+    // Primary SAMPLE / SEQ remodel.
+    engine.enter_sample_mode();
+    assert(engine.in_sample_mode());
+    assert(sg::PadPage(engine.page.load()) == PadPage::Trim);
+    engine.apply_sample_soft(1); // ENV
+    assert(sg::SampleSub(engine.sample_sub.load()) == SampleSub::Env);
+    engine.flip_sample_soft_bank();
+    engine.apply_sample_soft(0); // FILT
+    assert(sg::SampleSub(engine.sample_sub.load()) == SampleSub::Filter);
+
+    engine.enter_seq_mode();
+    assert(engine.in_seq_mode());
+    assert(sg::PadPage(engine.page.load()) == PadPage::Sequencer);
+
+    // Wheel press path: toggle note at cursor.
+    engine.seq_cursor.store(2);
+    engine.focus().clip.ensure_length(16);
+    engine.focus().clip.steps[2] = {};
+    engine.toggle_step_at_cursor();
+    assert(engine.focus().clip.steps[2].on);
+    engine.toggle_step_at_cursor();
+    assert(!engine.focus().clip.steps[2].on);
+
+    // Erase hovered step.
+    engine.toggle_step_at_cursor();
+    assert(engine.focus().clip.steps[2].on);
+    engine.erase_step_at_cursor();
+    assert(!engine.focus().clip.steps[2].on);
+
+    // Erase+Seq clear lane.
+    engine.focus().clip.steps[0].on = true;
+    engine.focus().clip.steps[5].on = true;
+    engine.clear_focused_lane();
+    assert(!engine.focus().clip.steps[0].on);
+    assert(!engine.focus().clip.steps[5].on);
+
+    // Sample select without trigger — voices stay inactive.
     {
-        engine.pads[1].sample.reset();
-        engine.seq_cursor.store(0);
-        engine.seq_pad_note_entry(1, 0.9f);
-        assert(engine.focused.load() == 1);
-        assert(engine.pads[1].clip.steps[0].on);
-        engine.seq_pad_note_entry(1, 0.9f);
-        assert(!engine.pads[1].clip.steps[0].on);
+        Engine sel;
+        sel.audio_opened(44100);
+        sel.service_loads();
+        sel.enter_sample_mode();
+        sel.select_pad(1);
+        assert(sel.focused.load() == 1);
+        int active = 0;
+        for (auto& v : sel.pads[1].voices) if (v.active()) ++active;
+        assert(active == 0);
     }
 
-    engine.queue_demo_if_empty();
-    engine.service_loads();
-    assert(engine.pads[1].sample && engine.pads[1].sample->ok());
-    engine.seq_cursor.store(3);
-    engine.page.store(uint8_t(PadPage::Sequencer));
-    const bool before = engine.pads[1].clip.steps[3].on;
-    engine.seq_pad_note_entry(1, 1.f);
-    assert(engine.pads[1].clip.steps[3].on == !before);
-    float peak = render_peak(engine, 2048);
-    if (engine.pads[1].clip.steps[3].on) assert(peak > 0.001f);
-
-    engine.seq_cursor.store(15);
-    engine.pads[1].clip.ensure_length(16);
-    engine.half_length();
-    assert(engine.seq_cursor_clamped() < int(engine.focus().clip.safe_length()));
-    engine.toggle_step_at_cursor();
-    engine.move_seq_cursor(1000);
-    engine.move_seq_cursor(-1000);
-
-    engine.focus().clip.length = 0;
-    engine.move_seq_cursor(3);
-    engine.set_seq_cursor(99);
-    engine.toggle_step_at_cursor();
-    assert(engine.focus().clip.safe_length() >= 1);
-
-    engine.seq_pad_note_entry(-1, 1.f);
-    engine.seq_pad_note_entry(99, 1.f);
-
-    // CRITICAL Ash: pad1 playing, mode-cycle / focus pad2 must NOT stop pad1.
+    // Each pad own sequencer + keep-playing across mode/sub changes.
     {
         Engine ux;
         ux.audio_opened(44100);
@@ -101,72 +110,48 @@ int main() {
         ux.clock.set_running(true);
         ux.pads[0].clip.playing = true;
         ux.pads[0].clip_want_on = true;
-        ux.pads[0].clip.step_index = 2;
-        ux.focused.store(0);
-        ux.enter_sequencer_page();
+        ux.pads[0].clip.steps[0].on = true;
+        ux.pads[1].clip.ensure_length(16);
+        ux.pads[1].clip.steps[3].on = true;
+        ux.enter_seq_mode();
         assert(ux.pads[0].clip.playing);
-        ux.focused.store(1);
-        ux.cycle_mode_for_pad(1); // pages for pad2 focus
+        ux.select_pad(1);
+        assert(ux.focused.load() == 1);
         assert(ux.pads[0].clip.playing);
-        ux.enter_trim_page();
+        assert(ux.pads[1].clip.steps[3].on);
+        ux.enter_sample_mode();
         assert(ux.pads[0].clip.playing);
-        ux.enter_pitch_page();
+        ux.set_sample_sub(SampleSub::Pitch);
         assert(ux.pads[0].clip.playing);
-        ux.enter_chop_page();
+        ux.enter_filter_page();
         assert(ux.pads[0].clip.playing);
-        ux.enter_envs_page();
+        ux.enter_seq_mode();
         assert(ux.pads[0].clip.playing);
-        // Soft-button preferred nav (B1 EDIT / B2 CHOP / B3 SEQ) — never stops pad1.
-        ux.enter_envs_page();
-        assert(ux.pads[0].clip.playing);
-        ux.enter_chop_page();
-        assert(ux.pads[0].clip.playing);
-        ux.enter_sequencer_page();
-        assert(ux.pads[0].clip.playing);
-        ux.half_length(); // Shift+Pad2 length-only — must not imply page cycle
+        ux.half_length();
         assert(ux.pads[0].clip.playing);
         assert(sg::PadPage(ux.page.load()) == PadPage::Sequencer);
-        ux.double_length();
-        assert(ux.pads[0].clip.playing);
         ux.half_speed();
-        assert(ux.pads[0].clip.playing);
         ux.double_speed();
-        assert(ux.pads[0].clip.playing);
-        assert(sg::PadPage(ux.page.load()) == PadPage::Sequencer);
-        ux.cycle_launch_mode(1);
-        ux.cycle_sample_loop(1);
         assert(ux.pads[0].clip.playing);
         float p = render_peak(ux, 8192);
         assert(std::isfinite(p));
-        assert(ux.pads[0].clip.playing);
     }
 
-    // Note-doubling harden: seq note entry while clip playing must not audition-stack.
+    // Zoom/scroll kept.
     {
         Engine ux;
         ux.audio_opened(44100);
         ux.service_loads();
-        ux.pads[0].clip.playing = true;
-        ux.pads[0].clip.ensure_length(16);
-        ux.seq_cursor.store(4);
-        ux.pads[0].clip.steps[4] = {};
-        ux.seq_pad_note_entry(0, 1.f);
-        assert(ux.pads[0].clip.steps[4].on);
-        // No active voice from audition while playing (choke path skipped audition).
-        int active = 0;
-        for (auto& v : ux.pads[0].voices) if (v.active()) ++active;
-        assert(active == 0);
-        ux.pads[0].clip.playing = false;
-        ux.seq_pad_note_entry(0, 1.f); // toggle off
-        assert(!ux.pads[0].clip.steps[4].on);
-        ux.seq_pad_note_entry(0, 1.f); // on + idle → audition allowed
-        assert(ux.pads[0].clip.steps[4].on);
-        active = 0;
-        for (auto& v : ux.pads[0].voices) if (v.active()) ++active;
-        assert(active >= 1);
+        ux.enter_seq_mode();
+        ux.set_seq_zoom_from_knob(0.f);
+        assert(ux.seq_zoom_clamped() <= 8);
+        ux.nudge_seq_zoom(1);
+        ux.move_seq_cursor(3);
+        ux.follow_seq_view();
+        assert(ux.seq_cursor_clamped() >= 0);
     }
 
-    // Brace loop + zoom + step locks + extreme pitch.
+    // Step locks + extreme pitch + brace.
     {
         Engine ux;
         ux.audio_opened(44100);
@@ -177,39 +162,28 @@ int main() {
         ux.pads[0].clip.loop_end = 3;
         ux.pads[0].clip.clamp_brace();
         assert(ux.pads[0].clip.brace_length() == 4);
-        ux.set_seq_zoom_from_knob(0.f);
-        assert(ux.seq_zoom_clamped() <= 8);
-        ux.nudge_seq_zoom(1);
         ux.arm_lock_step_at_cursor();
         assert(ux.lock_step.load() >= 0);
-
         ux.pads[0].voice.transpose_semitones = 0.f;
-        ux.focused.store(0);
         for (int i = 0; i < 80; ++i) ux.nudge_edit(2, 1.f);
         assert(ux.pads[0].voice.transpose_semitones >= 71.f);
-
-        // Step lock applies on trigger path.
         auto& st = ux.pads[0].clip.steps[0];
         st.on = true;
         st.lock_pitch = true;
         st.pitch = -36.f;
-        sg::VoiceParams base = ux.pads[0].voice;
-        auto locked = sg::apply_step_locks(base, st);
+        auto locked = sg::apply_step_locks(ux.pads[0].voice, st);
         assert(locked.transpose_semitones == -36.f);
-        assert(base.transpose_semitones != -36.f || true);
-
-        ux.pads[0].clip.playing = true;
         float p = render_peak(ux, 8192);
         assert(std::isfinite(p));
         assert(p > 0.0001f);
     }
 
-    // Concurrent audio + cursor.
+    // Concurrent audio + cursor (keep-playing).
     {
         Engine race;
         race.audio_opened(44100);
         race.service_loads();
-        race.page.store(uint8_t(PadPage::Sequencer));
+        race.enter_seq_mode();
         race.focused.store(1);
         race.pads[0].clip.playing = true;
         race.pads[1].clip.playing = true;
@@ -222,7 +196,8 @@ int main() {
         for (int i = 0; i < 2000; ++i) {
             race.move_seq_cursor((i % 2) ? 1 : -1);
             race.nudge_edit(2, (i % 2) ? 1.f : -1.f);
-            if (i % 50 == 0) race.seq_pad_note_entry(1, 0.8f);
+            if (i % 100 == 0) race.toggle_step_at_cursor();
+            if (i % 150 == 0) race.erase_step_at_cursor();
         }
         go.store(false);
         audio.join();

@@ -15,31 +15,76 @@ constexpr unsigned k_num_pads = 2;
 constexpr unsigned k_max_steps = 512;
 constexpr unsigned k_max_voices = 8;
 
-enum class LaunchMode : uint8_t { Toggle, Gate, OneShot };
+// Ash final: pad launch modes are clip / one-shot / gate (envelopes apply).
+enum class LaunchMode : uint8_t { Toggle, Gate, OneShot }; // Toggle == clip
 
-// Full pages (Ash): Shift+Pad1 cycles Seq → Trim → Pitch → Chop → Envs.
-// Browser / Global / Project are entered by dedicated buttons.
+// Primary modes = SAMPLE + SEQ hardware buttons (stock top-left).
+enum class PrimaryMode : uint8_t { Sample, Seq };
+
+// Sample soft submenu (B1/B2/B3 banks): trim / env / pitch / filter / chop.
+enum class SampleSub : uint8_t { Trim, Env, Pitch, Filter, Chop };
+
+// Seq soft tools (B1/B2/B3): brace · zoom · step-toggle helper.
+enum class SeqSub : uint8_t { Grid, Brace, Zoom };
+
+// Concrete screen page (overlays + sample subs + seq grid).
 enum class PadPage : uint8_t {
     Sequencer,
     Trim,
     Pitch,
     Chop,
     Envs,
+    Filter,
     Browser,
     Global,
     Project,
-    // Legacy aliases kept so older call sites compile during transition.
+    // Legacy aliases.
     Perform = Trim,
     SampleEdit = Envs,
 };
 
 inline const char* launch_name(LaunchMode m) {
     switch (m) {
-    case LaunchMode::Toggle: return "toggle";
+    case LaunchMode::Toggle: return "clip";
     case LaunchMode::Gate: return "gate";
     case LaunchMode::OneShot: return "one-shot";
     }
     return "?";
+}
+
+inline const char* primary_label(PrimaryMode m) {
+    return m == PrimaryMode::Sample ? "SAMPLE" : "SEQ";
+}
+
+inline const char* sample_sub_label(SampleSub s) {
+    switch (s) {
+    case SampleSub::Trim: return "TRIM";
+    case SampleSub::Env: return "ENV";
+    case SampleSub::Pitch: return "PITCH";
+    case SampleSub::Filter: return "FILT";
+    case SampleSub::Chop: return "CHOP";
+    }
+    return "?";
+}
+
+inline const char* seq_sub_label(SeqSub s) {
+    switch (s) {
+    case SeqSub::Grid: return "GRID";
+    case SeqSub::Brace: return "BRACE";
+    case SeqSub::Zoom: return "ZOOM";
+    }
+    return "?";
+}
+
+inline PadPage page_for_sample_sub(SampleSub s) {
+    switch (s) {
+    case SampleSub::Trim: return PadPage::Trim;
+    case SampleSub::Env: return PadPage::Envs;
+    case SampleSub::Pitch: return PadPage::Pitch;
+    case SampleSub::Filter: return PadPage::Filter;
+    case SampleSub::Chop: return PadPage::Chop;
+    }
+    return PadPage::Trim;
 }
 
 inline const char* page_label(PadPage page) {
@@ -48,7 +93,8 @@ inline const char* page_label(PadPage page) {
     case PadPage::Trim: return "TRIM";
     case PadPage::Pitch: return "PITCH";
     case PadPage::Chop: return "CHOP";
-    case PadPage::Envs: return "ENVS";
+    case PadPage::Envs: return "ENV";
+    case PadPage::Filter: return "FILT";
     case PadPage::Browser: return "BROWSER";
     case PadPage::Global: return "GLOBAL";
     case PadPage::Project: return "PROJECT";
@@ -158,7 +204,15 @@ struct ClipLane {
     SeqStep& step_at(unsigned i) { return steps[wrap_index(i)]; }
 };
 
-// Ash: Shift+Pad1 cycles full pages for the focused pad.
+// Sample soft bank 0: TRIM|ENV|PITCH — bank 1: FILT|CHOP|(launch via B3).
+inline SampleSub sample_soft_choice(unsigned bank, unsigned soft_index) {
+    static constexpr SampleSub bank0[3] = {SampleSub::Trim, SampleSub::Env, SampleSub::Pitch};
+    static constexpr SampleSub bank1[3] = {SampleSub::Filter, SampleSub::Chop, SampleSub::Chop};
+    soft_index = std::min(soft_index, 2u);
+    return (bank & 1u) ? bank1[soft_index] : bank0[soft_index];
+}
+
+// Deprecated Shift-cycle helper (kept for host tests; UX no longer uses it).
 inline PadPage cycle_focus_page(PadPage page) {
     switch (page) {
     case PadPage::Sequencer: return PadPage::Trim;
@@ -166,7 +220,8 @@ inline PadPage cycle_focus_page(PadPage page) {
     case PadPage::Pitch: return PadPage::Chop;
     case PadPage::Chop: return PadPage::Envs;
     case PadPage::Envs: return PadPage::Sequencer;
-    default: return PadPage::Sequencer; // Browser/Global/Project → Seq
+    case PadPage::Filter: return PadPage::Chop;
+    default: return PadPage::Sequencer;
     }
 }
 

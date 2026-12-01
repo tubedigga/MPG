@@ -27,7 +27,9 @@ private:
     void handle_control(SurfaceControl control, const SurfaceInput& input, bool syncing);
     void handle_wheel_scroll(int delta);
     void handle_wheel_press();
-    void draw_pad_page(juce::Graphics& g);
+    void draw_sample_mode(juce::Graphics& g);
+    void draw_seq_mode(juce::Graphics& g);
+    void draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3);
     void draw_browser(juce::Graphics& g);
     void draw_global(juce::Graphics& g);
     void draw_project(juce::Graphics& g);
@@ -39,6 +41,9 @@ private:
     bool knobs_synced_ = false;
     // Stock SAMPLE: hold 16 LEVELS + encoder selects a scale — we use hold + wheel = Seq zoom.
     bool sixteen_levels_held_ = false;
+    // Chord: Erase+Seq clears focused lane (Ash).
+    bool erase_held_ = false;
+    bool seq_held_ = false;
     // Pad note-on debounce — hardware sometimes double-fires a single hit.
     int last_pad_note_ = -1;
     uint64_t last_pad_note_ns_ = 0;

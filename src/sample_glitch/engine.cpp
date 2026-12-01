@@ -121,7 +121,7 @@ void Engine::browser_activate() {
         }
     }
     queue_load_file(focused.load(), chosen.path);
-    page.store(uint8_t(PadPage::Trim)); // stock: load → trim/edit sample
+    set_sample_sub(SampleSub::Trim); // stock: load → SAMPLE trim
 }
 
 void Engine::queue_load_file(int pad_index, const std::string& path) {
@@ -329,48 +329,92 @@ std::string Engine::status_text() const {
     return std::string(buf.data());
 }
 
-void Engine::enter_sequencer_page() {
-    // Never stop transport or ANY clip — instrument feel: launched clips keep running.
+void Engine::select_pad(int pad_index) {
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    focused.store(pad_index);
+    set_status(pads[size_t(pad_index)].name + " selected");
+}
+
+void Engine::enter_sample_mode() {
+    primary.store(uint8_t(PrimaryMode::Sample));
+    set_sample_sub(SampleSub(sample_sub.load()));
+}
+
+void Engine::enter_seq_mode() {
+    primary.store(uint8_t(PrimaryMode::Seq));
     page.store(uint8_t(PadPage::Sequencer));
     clamp_seq_cursor();
     follow_seq_view();
-    set_status("SEQ — wave+notes+playhead · press=arm step locks");
+    set_status("SEQ — wheel scroll+press enter notes · each pad own lane");
+}
+
+void Engine::set_sample_sub(SampleSub sub) {
+    primary.store(uint8_t(PrimaryMode::Sample));
+    sample_sub.store(uint8_t(sub));
+    page.store(uint8_t(page_for_sample_sub(sub)));
+    set_status(std::string("SAMPLE · ") + sample_sub_label(sub)
+               + " — pad selects (no trigger)");
+}
+
+void Engine::set_seq_sub(SeqSub sub) {
+    primary.store(uint8_t(PrimaryMode::Seq));
+    seq_sub.store(uint8_t(sub));
+    page.store(uint8_t(PadPage::Sequencer));
+    clamp_seq_cursor();
+    follow_seq_view();
+    set_status(std::string("SEQ · ") + seq_sub_label(sub));
+}
+
+void Engine::flip_sample_soft_bank() {
+    sample_soft_bank.store(uint8_t(sample_soft_bank.load() ^ 1u));
+    const unsigned b = sample_soft_bank.load();
+    set_status(b ? "soft: FILT | CHOP | LAUNCH" : "soft: TRIM | ENV | PITCH");
+}
+
+void Engine::apply_sample_soft(unsigned soft_index) {
+    const unsigned bank = sample_soft_bank.load() & 1u;
+    if (bank && soft_index == 2u) {
+        // Bank1 B3 = cycle launch mode (clip/gate/one-shot).
+        cycle_launch_mode(focused.load());
+        return;
+    }
+    set_sample_sub(sample_soft_choice(bank, soft_index));
+}
+
+void Engine::apply_seq_soft(unsigned soft_index) {
+    switch (soft_index) {
+    case 0: set_seq_sub(SeqSub::Brace); break;
+    case 1: set_seq_sub(SeqSub::Zoom); break;
+    case 2:
+        toggle_step_at_cursor();
+        set_status("SEQ tool — step toggled at cursor");
+        break;
+    default: set_seq_sub(SeqSub::Grid); break;
+    }
+}
+
+void Engine::enter_sequencer_page() {
+    enter_seq_mode();
 }
 
 void Engine::enter_trim_page() {
-    page.store(uint8_t(PadPage::Trim));
-    set_status("TRIM — K1 start · K2 end · K3 brace end");
+    set_sample_sub(SampleSub::Trim);
 }
 
 void Engine::enter_pitch_page() {
-    page.store(uint8_t(PadPage::Pitch));
-    set_status("PITCH — K3 ±72st · wheel ±1st");
+    set_sample_sub(SampleSub::Pitch);
 }
 
 void Engine::enter_chop_page() {
-    page.store(uint8_t(PadPage::Chop));
-    set_status("CHOP — LOOP=sample loop · K1/K2 brace");
+    set_sample_sub(SampleSub::Chop);
 }
 
 void Engine::enter_envs_page() {
-    page.store(uint8_t(PadPage::Envs));
-    set_status("ENVS — K1 amp · K2 filt · K3 pitch");
+    set_sample_sub(SampleSub::Env);
 }
 
-void Engine::cycle_mode_for_pad(int pad_index) {
-    // Ash: always a focused pad; Shift+Pad1 cycles FULL pages for that focus.
-    // Optional pad_index >=0 retargets focus first (Pad1 press). Never stops clips.
-    if (pad_index >= 0 && pad_index < int(k_num_pads))
-        focused.store(pad_index);
-    const auto next = cycle_focus_page(PadPage(page.load()));
-    switch (next) {
-    case PadPage::Sequencer: enter_sequencer_page(); break;
-    case PadPage::Trim: enter_trim_page(); break;
-    case PadPage::Pitch: enter_pitch_page(); break;
-    case PadPage::Chop: enter_chop_page(); break;
-    case PadPage::Envs: enter_envs_page(); break;
-    default: enter_sequencer_page(); break;
-    }
+void Engine::enter_filter_page() {
+    set_sample_sub(SampleSub::Filter);
 }
 
 void Engine::arm_lock_step_at_cursor() {
@@ -471,7 +515,27 @@ void Engine::set_seq_cursor(int index) {
 
 void Engine::toggle_step_at_cursor() {
     clamp_seq_cursor();
-    focus().clip.toggle_step(unsigned(seq_cursor_clamped()));
+    const unsigned step = unsigned(seq_cursor_clamped());
+    focus().clip.toggle_step(step);
+    const bool on = focus().clip.step_at(step).on;
+    set_status(std::string("step ") + std::to_string(step + 1) + (on ? " ON" : " OFF"));
+}
+
+void Engine::erase_step_at_cursor() {
+    clamp_seq_cursor();
+    auto& c = focus().clip;
+    c.ensure_length(c.safe_length());
+    const unsigned step = unsigned(seq_cursor_clamped());
+    c.steps[c.wrap_index(step)] = {};
+    set_status("erased step " + std::to_string(step + 1));
+}
+
+void Engine::clear_focused_lane() {
+    auto& c = focus().clip;
+    c.ensure_length(c.safe_length());
+    for (unsigned i = 0; i < c.safe_length(); ++i) c.steps[i] = {};
+    clamp_seq_cursor();
+    set_status(focus().name + " lane cleared");
 }
 
 void Engine::set_loop_brace_start(unsigned step) {

@@ -28,7 +28,12 @@ public:
     MasterClock clock;
     std::array<PadCell, k_num_pads> pads {};
     std::atomic<int> focused {0};
-    std::atomic<uint8_t> page {uint8_t(PadPage::Sequencer)};
+    // Ash final UX: SAMPLE + SEQ are primary; page follows mode/sub/overlays.
+    std::atomic<uint8_t> primary {uint8_t(PrimaryMode::Sample)};
+    std::atomic<uint8_t> sample_sub {uint8_t(SampleSub::Trim)};
+    std::atomic<uint8_t> seq_sub {uint8_t(SeqSub::Grid)};
+    std::atomic<uint8_t> sample_soft_bank {0}; // 0=TRIM/ENV/PITCH 1=FILT/CHOP/LAUNCH
+    std::atomic<uint8_t> page {uint8_t(PadPage::Trim)};
     std::atomic<uint8_t> main_volume {100};
     std::atomic<bool> shift {false};
     // Wheel-press arms this step for per-step param locks (-1 = pad defaults).
@@ -74,9 +79,10 @@ public:
     void pad_press(int pad, float velocity);
     void pad_release(int pad);
     void apply_due_launches();
+    // Sample mode: focus pad without triggering (Ash).
+    void select_pad(int pad);
 
-    // Sequencer note entry: focus pad, toggle step at cursor, optional audition.
-    // Safe with empty sample / zero-length / stale cursor (Ash pad-2 crash path).
+    // Sequencer note entry helper (tests / optional pad step-record — pending Ash).
     void seq_pad_note_entry(int pad, float velocity);
 
     // Transport / edit helpers
@@ -87,14 +93,25 @@ public:
     void cycle_launch_mode(int pad);
     // Sample playback loop (OneShot→Forward→PingPong→Wrap→Scrub). Audible; not a stub.
     void cycle_sample_loop(int pad);
+
+    // Primary SAMPLE / SEQ modes — never stop clips.
+    void enter_sample_mode();
+    void enter_seq_mode();
+    void set_sample_sub(SampleSub sub);
+    void set_seq_sub(SeqSub sub);
+    void flip_sample_soft_bank();
+    void apply_sample_soft(unsigned soft_index); // B1=0 B2=1 B3=2
+    void apply_seq_soft(unsigned soft_index);
+
     void enter_trim_page();
     void enter_pitch_page();
     void enter_chop_page();
     void enter_envs_page();
-    // Shift+Pad1: cycle full pages for focused pad. MUST NOT stop any clip.
-    void cycle_mode_for_pad(int pad);
-    void arm_lock_step_at_cursor(); // wheel press on Seq
-    void toggle_step_at_cursor();
+    void enter_filter_page();
+    void arm_lock_step_at_cursor();
+    void toggle_step_at_cursor(); // wheel press: add/toggle note at hovered step
+    void erase_step_at_cursor();  // Erase alone: clear hovered step note
+    void clear_focused_lane();    // Erase+Seq: clear all notes on focused pad lane
     // 0 start, 1 end, 2 pitch, 3 amp_loop_ms, 4 filter_base, 5 filter_loop_ms
     void nudge_edit(int which, float delta);
     void move_seq_cursor(int delta);
@@ -110,7 +127,13 @@ public:
     int seq_view_clamped() const;
     void set_status(std::string_view text);
     std::string status_text() const;
-    // Switch to Seq note-entry WITHOUT stopping clips/transport (Ash UX).
+    bool in_sample_mode() const { return PrimaryMode(primary.load()) == PrimaryMode::Sample; }
+    bool in_seq_mode() const { return PrimaryMode(primary.load()) == PrimaryMode::Seq; }
+    bool is_overlay_page() const {
+        auto p = PadPage(page.load());
+        return p == PadPage::Browser || p == PadPage::Global || p == PadPage::Project;
+    }
+    // Switch to Seq WITHOUT stopping clips/transport.
     void enter_sequencer_page();
 
     // MIDI + draw share this without locks — aligned atomic only.

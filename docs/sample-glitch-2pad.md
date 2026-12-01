@@ -7,41 +7,43 @@ Stock map reference: Akai *MPC Sample User Guide v1.4.0 (RevA)* (Project store P
 
 | Feature | Status |
 | --- | --- |
-| Per-pad clip lanes + live orange playhead | **Real** |
-| Full pages: **SEQ → TRIM → PITCH → CHOP → ENVS** | **Real** (prefer **B1 EDIT / B2 CHOP / B3 SEQ**; Shift+Pad1 cycle secondary) |
-| Seq page: waveform + notes + playhead together | **Real** |
-| Zoom + scroll (K3 / Shift+wheel / hold 16 LVL+wheel) | **Real** |
-| Loop brace (K1/K2 on Seq/Chop) — clip always loops brace | **Real** |
+| **SAMPLE + SEQ** primary modes (hardware buttons, lit) | **Real** |
+| Soft B1/B2/B3 Sample: TRIM/ENV/PITCH · FILT/CHOP/LAUNCH | **Real** (press SAMPLE again to flip bank) |
+| Soft B1/B2/B3 Seq: BRACE / ZOOM / STEP | **Real** |
+| Seq full-screen single-lane grid (no waveform) | **Real** |
+| Wheel hover + press = add/toggle note | **Real** |
+| Erase = erase hovered step · Erase+SEQ = clear lane | **Real** |
+| Zoom/scroll (Shift+wheel / 16 LVL+wheel / K3) | **Real** |
+| Sample mode: pad selects without triggering (Sample lit) | **Real** |
+| Each pad has its own sequencer lane | **Real** |
+| Shift+Pad2/3/6/7 stock length/speed **only** (never page cycle) | **Real** |
+| Launch modes: **clip** / one-shot / gate · envelopes apply | **Real** |
 | Mode/focus never stops other pads’ clips | **Real** |
-| Shift+Pad2/3 half/double **focused** clip length | **Real** (stock HALF/DOUBLE SEQ) |
-| Shift+Pad6/7 half/double **focused** clip speed | **Real** (stock HALF/DOUBLE SPEED) |
-| Wheel press arms step; knobs write **step locks** (else pad defaults) | **Real** (assumed step-only overrides) |
-| Pitch ±72 st, LoopAD amp/filter envs, sample loop modes | **Real** |
-| Sample Select = SD browse/import (`Samples/` first) | **Real** |
-| Shift+Sample Select = SAVE SAMPLE → `MPG/samples/` | **Real** |
-| Shift+Pad16 / Pad FX = PROJECT (B1 save / B2 load / B3 new) | **Real** |
+| Sample Select / Shift+Sample Select / Project | **Real** |
 | Wheel press claimed (no stock exit) | **Real** |
 | Delay/reverb / true granular / FX DSP / audio record | **Stub / not built** |
 
-## Stock-aligned control map
+## Control map
 
 | Control | Action |
 | --- | --- |
-| **B1 / B2 / B3** | Soft menu **EDIT / CHOP / SEQ** (on Seq: B2 = toggle step). Preferred page nav. |
-| Pad 1–2 | Launch clip (Perform) · Seq: note entry only (no launch; no audition if clip playing) |
-| Shift+Pad1 | Cycle pages for focused pad (**secondary**; never length/speed) |
-| Shift+Pad2 / 3 | Half / double **focused** clip length **only** (never cycles pages) |
-| Shift+Pad6 / 7 | Half / double **focused** clip speed **only** (never cycles pages) |
-| Shift+Pad16 | PROJECT page |
-| Sample Select | SD browser/import onto focused pad |
-| Shift+Sample Select | Save focused sample WAV to `MPG/samples/` |
-| SEQ / CHOP | Jump to Seq / Chop pages |
-| LOOP | Launch mode · on Chop/Envs or Shift: sample loop mode |
-| Pad FX | PROJECT (2-pad fallback for Pad16) |
-| Data wheel | Seq: step (+auto-scroll) · Shift/16LVL+wheel: zoom · else pitch ±1 |
-| Wheel press | Seq: arm step for param locks |
-| K1/K2/K3 | Labeled per page; if step armed → write step locks |
+| **SAMPLE** | Primary Sample mode (lit). Re-press flips soft bank. Pad = select only. |
+| **SEQ** | Primary Seq mode (lit). Full-screen grid for focused pad’s lane. |
+| **B1 / B2 / B3** | Sample: TRIM\|ENV\|PITCH or FILT\|CHOP\|LAUNCH · Seq: BRACE\|ZOOM\|STEP |
+| Pad 1–2 | Sample: select · Seq: launch clip (notes via wheel) · Pad Bank: select w/o trigger |
+| Wheel | Seq: hover step · Shift/16LVL+wheel: zoom · Sample: pitch nudge |
+| Wheel press | Seq: toggle note at hover · Shift+press: arm step locks |
+| **Erase** | Erase hovered step note |
+| **Erase + SEQ** | Clear all notes on focused pad lane |
+| Shift+Pad2 / 3 | Half / double focused clip length (**only**) |
+| Shift+Pad6 / 7 | Half / double focused clip speed (**only**) |
+| Shift+Pad16 / Pad FX | PROJECT |
+| Sample Select | SD browse/import |
+| Shift+Sample Select | Save focused sample WAV → `MPG/samples/` |
+| LOOP | Launch mode (clip/gate/one-shot) · on ENV/CHOP/FILT or Shift: sample loop |
 
-Pending Ash: final soft-button menu design; confirm step locks vs pad defaults (**assumed yes**).
+### Pending Ash
+- In Seq: pad presses step-record **or** wheel-only? (**implemented: wheel-only notes; pad = launch**)
+- Confirm step locks vs pad defaults (**assumed step-only overrides**)
 
 Host tests: `make -C tests/host`
