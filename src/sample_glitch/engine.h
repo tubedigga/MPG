@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Shared Sample Glitch engine state (service / MIDI / audio / screen).
+#pragma once
+#include "sample_glitch/card_roots.h"
+#include "sample_glitch/pad_cell.h"
+#include <array>
+#include <atomic>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace sg {
+
+enum class LoadRequestKind : uint8_t { None, File, Demo };
+
+struct LoadRequest {
+    LoadRequestKind kind = LoadRequestKind::None;
+    int pad = 0;
+    std::string path; // or demo kind
+};
+
+class Engine {
+public:
+    Engine();
+
+    MasterClock clock;
+    std::array<PadCell, k_num_pads> pads {};
+    std::atomic<int> focused {0};
+    // Ash final UX: SAMPLE + SEQ are primary; page follows mode/sub/overlays.
+    std::atomic<uint8_t> primary {uint8_t(PrimaryMode::Sample)};
+    std::atomic<uint8_t> sample_sub {uint8_t(SampleSub::Trim)};
+    std::atomic<uint8_t> seq_sub {uint8_t(SeqSub::Grid)};
+    // Stock SAMPLE soft columns: each Bi cycles its own page independently.
+    // Indices: B1 0..2 (Trim/Mix/Env), B2 0..1 (Tune/Play), B3 0..1 (Filter/FiltEnv).
+    std::atomic<uint8_t> soft_col0 {0};
+    std::atomic<uint8_t> soft_col1 {0};
+    std::atomic<uint8_t> soft_col2 {0};
+    std::atomic<uint8_t> soft_active_col {0}; // last pressed soft column 0..2
+    std::atomic<bool> loop_lock {false}; // Shift+B1 stock Loop Lock
+    // Deprecated: old forever-footer bank flip. Kept for binary compat / ignored.
+    std::atomic<uint8_t> sample_soft_bank {0};
+    std::atomic<uint8_t> page {uint8_t(PadPage::Trim)};
+    std::atomic<uint8_t> main_volume {100};
+    std::atomic<bool> shift {false};
+    // Wheel-press arms this step for per-step param locks (-1 = pad defaults).
+    std::atomic<int> lock_step {-1};
+
+    // Browser (service + MIDI + screen). Guard with browser_lock for vectors.
+    std::mutex browser_lock;
+    CardDiscovery card {};
+    std::string browser_folder;
+    std::vector<BrowserEntry> browser_entries;
+    std::atomic<int> browser_cursor {0};
+    std::atomic<bool> browser_dirty {true};
+
+    // Load queue: MIDI asks, service fulfills, audio swaps shared_ptr.
+    std::mutex load_lock;
+    LoadRequest pending_load {};
+    std::array<std::shared_ptr<const LoadedSample>, k_num_pads> live_samples {};
+
+    PadCell& pad(int i) { return pads[size_t(std::clamp(i, 0, int(k_num_pads) - 1))]; }
+    PadCell& focus() { return pad(focused.load()); }
+
+    void refresh_card();
+    void open_browser();
+    void browser_up();
+    void browser_move(int delta);
+    void browser_activate(); // enter folder or queue load onto focused pad
+    void queue_load_file(int pad, const std::string& path);
+    void queue_demo_if_empty();
+    bool service_loads(); // service thread: perform pending load; true if work done
+
+    // Stock SAMPLE SELECT / SAVE SAMPLE / PROJECT (manual v1.4.0). Service-thread OK.
+    void enter_project_page(); // Pad FX → project (Shift+Pad16 unavailable on 2-pad)
+    bool save_focused_sample(); // Shift+Sample Select
+    bool save_project();
+    bool load_project();
+    void new_project(); // reset pads to demos; never stops unless caller wants
+
+    // Audio
+    void audio_opened(unsigned rate);
+    void render(float* interleaved_stereo, unsigned frames);
+
+    // Pad launch from MIDI
+    void pad_press(int pad, float velocity);           // SEQ: clip launch only
+    void pad_press_sample(int pad, float velocity);    // SAMPLE: one-shot / note-on (never clip)
+    void pad_release(int pad);
+    void apply_due_launches();
+    // Focus only (hold SAMPLE + pad, stock select-without-trigger).
+    void select_pad(int pad);
+    void toggle_sample_note_on(); // Shift+Chop — per focused pad; visible on screen
+
+    // Sequencer note entry helper (tests / optional pad step-record — pending Ash).
+    void seq_pad_note_entry(int pad, float velocity);
+
+    // Transport / edit helpers
+    void half_length();
+    void double_length();
+    void half_speed();   // Shift+Pad6 → focused clip
+    void double_speed(); // Shift+Pad7 → focused clip
+    void cycle_launch_mode(int pad);
+    // Sample playback loop (OneShot→Forward→PingPong→Wrap→Scrub). Audible; not a stub.
+    void cycle_sample_loop(int pad);
+
+    // Primary SAMPLE / SEQ modes — never stop clips.
+    void enter_sample_mode();
+    void enter_seq_mode();
+    void set_sample_sub(SampleSub sub);
+    void set_seq_sub(SeqSub sub);
+    void flip_sample_soft_bank(); // no-op legacy; SAMPLE re-press just re-enters
+    void apply_sample_soft(unsigned soft_index); // B1=0 B2=1 B3=2 cycle column
+    void apply_sample_shift_soft(unsigned soft_index); // Shift+B1/B2/B3 secondaries
+    void apply_seq_soft(unsigned soft_index);
+    SampleSub soft_column_current(unsigned soft_index) const;
+    void sync_page_from_soft_columns();
+
+    void enter_trim_page();
+    void enter_pitch_page();
+    void enter_chop_page();
+    void enter_envs_page();
+    void enter_filter_page();
+    void arm_lock_step_at_cursor();
+    void toggle_step_at_cursor(); // wheel press ONLY: add/toggle note at hover
+    void clear_focused_lane();    // Erase+Seq ONLY: clear all notes on focused pad lane
+    // Copy/paste + multi-select deferred (Ash).
+    // 0 start, 1 end, 2 pitch, 3 amp_loop_ms, 4 filter_base, 5 filter_loop_ms
+    void nudge_edit(int which, float delta);
+    void move_seq_cursor(int delta);
+    void set_seq_cursor(int index);
+    void clamp_seq_cursor();
+    int seq_cursor_clamped() const;
+    void set_loop_brace_start(unsigned step);
+    void set_loop_brace_end(unsigned step);
+    void nudge_seq_zoom(int direction); // -1 zoom in (fewer visible), +1 zoom out
+    void set_seq_zoom_from_knob(float t01);
+    void follow_seq_view(); // keep cursor visible in zoom window
+    int seq_zoom_clamped() const;
+    int seq_view_clamped() const;
+    void set_status(std::string_view text);
+    std::string status_text() const;
+    bool in_sample_mode() const { return PrimaryMode(primary.load()) == PrimaryMode::Sample; }
+    bool in_seq_mode() const { return PrimaryMode(primary.load()) == PrimaryMode::Seq; }
+    bool is_overlay_page() const {
+        auto p = PadPage(page.load());
+        return p == PadPage::Browser || p == PadPage::Global || p == PadPage::Project;
+    }
+    // Switch to Seq WITHOUT stopping clips/transport.
+    void enter_sequencer_page();
+
+    // MIDI + draw share this without locks — aligned atomic only.
+    std::atomic<int> seq_cursor {0};
+    // Seq zoom window: how many steps drawn + scroll origin (Ash denser editing).
+    std::atomic<int> seq_zoom {16};
+    std::atomic<int> seq_view {0};
+
+private:
+    // Lock-free double-buffer status: MIDI is SCHED_FIFO; never block it on a mutex
+    // held by the screen thread (priority-inversion / watchdog reboot candidate).
+    std::atomic<unsigned> status_epoch_ {0};
+    std::array<char, 96> status_buf0_ {{'S','a','m','p','l','e',' ','G','l','i','t','c','h','\0'}};
+    std::array<char, 96> status_buf1_ {{}};
+};
+
+} // namespace sg
