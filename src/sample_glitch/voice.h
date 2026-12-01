@@ -14,7 +14,7 @@ namespace sg {
 enum class LoopMode : uint8_t { OneShot, Forward, PingPong };
 enum class AmpEnvMode : uint8_t { Adsr, LoopAd, LoopFull };
 enum class FilterEnvMode : uint8_t { Off, Adsr, LoopAd, LoopFull };
-// Pitch env: Off | one-shot exponential drop (kick-from-noise) | loopable segment (glitch).
+// Pitch env: Off | one-shot A/D/S (kick-from-noise) | loopable A/D/S segment (glitch).
 enum class PitchEnvMode : uint8_t { Off, Decay, Loop };
 
 inline LoopMode clamp_loop_mode(int v) {
@@ -53,7 +53,7 @@ inline const char* filter_mode_name(FilterEnvMode m) {
 inline const char* pitch_env_name(PitchEnvMode m) {
     switch (m) {
     case PitchEnvMode::Off: return "off";
-    case PitchEnvMode::Decay: return "drop";
+    case PitchEnvMode::Decay: return "ADS";
     case PitchEnvMode::Loop: return "loop";
     }
     return "?";
@@ -74,9 +74,11 @@ struct VoiceParams {
     float octave = 0.f;
 
     PitchEnvMode pitch_env_mode = PitchEnvMode::Off;
-    float pitch_env_amount = 0.f;   // semitones at env peak (kick drop uses positive)
-    float pitch_env_decay_ms = 45.f; // fast exponential drop
-    float pitch_env_loop_ms = 80.f;  // loopable glitch segment
+    float pitch_env_amount = 0.f;      // semitones at env peak (kick drop uses positive)
+    float pitch_env_attack_ms = 1.f;   // PitchEnv K1
+    float pitch_env_decay_ms = 45.f;   // PitchEnv K2 — fast drop when S≈0
+    float pitch_env_sustain = 0.f;     // PitchEnv K3 — 0..1 of amount (0 = classic drop)
+    float pitch_env_loop_ms = 80.f;    // Shift loop length when mode = Loop
 
     AmpEnvMode amp_mode = AmpEnvMode::Adsr;
     float amp_attack_ms = 1.f;
@@ -344,16 +346,32 @@ private:
             return 0.f;
         const float sr = float(host_sr_ ? host_sr_ : 44100);
         const float amt = params_.pitch_env_amount;
+        const float atk = std::max(1.f, params_.pitch_env_attack_ms * 0.001f * sr);
+        const float dec = std::max(1.f, params_.pitch_env_decay_ms * 0.001f * sr);
+        const float sus = std::clamp(params_.pitch_env_sustain, 0.f, 1.f);
+        auto level_at = [&](float t_samp, float a_sc, float d_sc) {
+            if (t_samp < a_sc) return t_samp / a_sc;
+            if (t_samp < a_sc + d_sc) {
+                const float u = (t_samp - a_sc) / d_sc;
+                return 1.f - u * (1.f - sus);
+            }
+            return sus;
+        };
         if (params_.pitch_env_mode == PitchEnvMode::Decay) {
-            // Fast exponential drop — kick-from-noise / tom pitch.
-            const float tau = std::max(1.f, params_.pitch_env_decay_ms * 0.001f * sr);
-            return amt * std::exp(-float(age_) / tau);
+            // One-shot A→D→S while sounding (S=0 + short A ≈ classic kick drop).
+            return amt * level_at(float(age_), atk, dec);
         }
-        // Loopable segment: decaying saw that retriggers (glitch stutter pitch).
+        // Loopable A/D/S segment for glitch stutter pitch.
         const float cycle = std::max(1.f, params_.pitch_env_loop_ms * 0.001f * sr);
-        const float phase = std::fmod(float(age_), cycle) / cycle;
-        const float decay_shape = std::exp(-phase * 4.5f);
-        return amt * decay_shape;
+        float a_sc = atk, d_sc = dec;
+        const float ad = atk + dec;
+        if (ad > cycle * 0.85f) {
+            const float scale = (cycle * 0.85f) / ad;
+            a_sc = atk * scale;
+            d_sc = dec * scale;
+        }
+        const float phase = std::fmod(float(age_), cycle);
+        return amt * level_at(phase, a_sc, d_sc);
     }
 
     // Filter envelope → absolute cutoff 0..1 (expo-mapped to Hz in apply_resonant_lp).

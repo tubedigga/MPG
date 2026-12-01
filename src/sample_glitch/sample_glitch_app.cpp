@@ -497,8 +497,8 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
                 return;
             }
         }
-        if (page == sg::PadPage::Pitch) {
-            // Shift+K on Tune = pitch envelope (glitch / kick-from-noise).
+        if (page == sg::PadPage::PitchEnv) {
+            // Shift on PitchEnv = amount + loop on/off + loop ms (Ash).
             if (control == SurfaceControl::K1) {
                 voice.pitch_env_amount = (t - 0.5f) * 48.f; // ±24 st peak
                 if (std::fabs(voice.pitch_env_amount) > 0.5f
@@ -509,17 +509,27 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
                 return;
             }
             if (control == SurfaceControl::K2) {
-                voice.pitch_env_decay_ms = 5.f + t * 395.f;
-                voice.pitch_env_loop_ms = voice.pitch_env_decay_ms;
+                // Loop on/off — keep ADS one-shot when off.
+                const bool want_loop = t >= 0.5f;
+                if (want_loop) {
+                    voice.pitch_env_mode = sg::PitchEnvMode::Loop;
+                    if (std::fabs(voice.pitch_env_amount) < 0.5f)
+                        voice.pitch_env_amount = 12.f;
+                } else if (voice.pitch_env_mode == sg::PitchEnvMode::Loop) {
+                    voice.pitch_env_mode = sg::PitchEnvMode::Decay;
+                }
                 push_live();
-                engine_.set_status("PitchEnv decay/loop ms");
+                engine_.set_status(want_loop ? "PitchEnv loop ON" : "PitchEnv loop OFF");
                 return;
             }
             if (control == SurfaceControl::K3) {
-                const int m = std::clamp(int(t * 2.999f), 0, 2);
-                voice.pitch_env_mode = sg::PitchEnvMode(m);
+                voice.pitch_env_loop_ms = 15.f + t * 485.f;
+                if (voice.pitch_env_mode != sg::PitchEnvMode::Loop)
+                    voice.pitch_env_mode = sg::PitchEnvMode::Loop;
+                if (std::fabs(voice.pitch_env_amount) < 0.5f)
+                    voice.pitch_env_amount = 12.f;
                 push_live();
-                engine_.set_status(std::string("PitchEnv ") + sg::pitch_env_name(voice.pitch_env_mode));
+                engine_.set_status("PitchEnv loop ms");
                 return;
             }
         }
@@ -568,6 +578,14 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             voice.transpose_semitones = (t - 0.5f) * 24.f;
             push_live();
             engine_.set_status("Semi");
+            break;
+        case sg::PadPage::PitchEnv:
+            // A/D/S — second soft press of Tune column (not Shift).
+            if (voice.pitch_env_mode == sg::PitchEnvMode::Off)
+                voice.pitch_env_mode = sg::PitchEnvMode::Decay;
+            voice.pitch_env_attack_ms = 0.2f + t * 400.f;
+            push_live();
+            engine_.set_status("PitchEnv attack");
             break;
         case sg::PadPage::Launch:
             // Play page: pad level (ONE SHOT/NOTE ON is Shift+Chop — not a buried knob).
@@ -627,6 +645,13 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             voice.fine_cents = (t - 0.5f) * 200.f; // ±100 c
             push_live();
             engine_.set_status("Fine");
+            break;
+        case sg::PadPage::PitchEnv:
+            if (voice.pitch_env_mode == sg::PitchEnvMode::Off)
+                voice.pitch_env_mode = sg::PitchEnvMode::Decay;
+            voice.pitch_env_decay_ms = 5.f + t * 395.f;
+            push_live();
+            engine_.set_status("PitchEnv decay");
             break;
         case sg::PadPage::Launch:
             // Sample loop mode (One-shot/Forward/Ping-pong) — not pad launch.
@@ -693,6 +718,13 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             voice.octave = std::clamp(voice.octave, -6.f, 6.f);
             push_live();
             engine_.set_status("Octave");
+            break;
+        case sg::PadPage::PitchEnv:
+            if (voice.pitch_env_mode == sg::PitchEnvMode::Off)
+                voice.pitch_env_mode = sg::PitchEnvMode::Decay;
+            voice.pitch_env_sustain = t;
+            push_live();
+            engine_.set_status("PitchEnv sustain");
             break;
         case sg::PadPage::Launch:
             pad.use_global_quant = t < 0.5f;
@@ -940,6 +972,44 @@ void SampleGlitchApp::draw_adsr_graph(juce::Graphics& g, int x, int y, int w, in
                juce::Justification::centred, false);
 }
 
+void SampleGlitchApp::draw_pitch_env_graph(juce::Graphics& g, int x, int y, int w, int h,
+                                           float a_ms, float d_ms, float sustain, float amount,
+                                           bool looping) {
+    g.setColour(juce::Colour(0xff0c121c));
+    g.fillRect(x, y, w, h);
+    g.setColour(juce::Colour(0xff2a3648));
+    g.drawRect(x, y, w, h, 1);
+    a_ms = std::max(1.f, a_ms);
+    d_ms = std::max(1.f, d_ms);
+    sustain = std::clamp(sustain, 0.f, 1.f);
+    const float sustain_ms = looping ? 60.f : 120.f;
+    const float total = a_ms + d_ms + sustain_ms;
+    auto X = [&](float ms) { return float(x) + float(w - 1) * (ms / total); };
+    auto Y = [&](float lvl) { return float(y + h - 3) - float(h - 6) * std::clamp(lvl, 0.f, 1.f); };
+    juce::Path path;
+    path.startNewSubPath(X(0.f), Y(0.f));
+    path.lineTo(X(a_ms), Y(1.f));
+    path.lineTo(X(a_ms + d_ms), Y(sustain));
+    path.lineTo(X(total), Y(sustain));
+    if (looping) {
+        // Hint retrigger back toward attack for loop mode.
+        path.lineTo(X(total), Y(0.f));
+    }
+    g.setColour(juce::Colour(0xff3b82f6)); // pitch blue
+    g.strokePath(path, juce::PathStrokeType(2.4f));
+    g.setColour(juce::Colour(0xff8aa0b8));
+    g.setFont(11.0f);
+    g.drawText("A", int(X(a_ms * 0.5f)) - 5, y + h - 14, 12, 12, juce::Justification::centred, false);
+    g.drawText("D", int(X(a_ms + d_ms * 0.5f)) - 5, y + h - 14, 12, 12, juce::Justification::centred, false);
+    g.drawText("S", int(X(a_ms + d_ms + sustain_ms * 0.5f)) - 5, y + 2, 12, 12,
+               juce::Justification::centred, false);
+    char amt[24];
+    std::snprintf(amt, sizeof(amt), "%+.0fst%s", double(amount), looping ? " ·LOOP" : "");
+    g.setColour(juce::Colour(0xffe8eef8));
+    g.setFont(12.0f);
+    g.drawText(amt, x + 4, y + 2, w - 8, 14, juce::Justification::centredRight, false);
+}
+
 void SampleGlitchApp::draw_mixer_vu(juce::Graphics& g, int x, int y, int w, int h) {
     g.setColour(juce::Colour(0xff141c28));
     g.fillRoundedRectangle(float(x), float(y), float(w), float(h), 4.f);
@@ -1042,6 +1112,28 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
         return;
     }
 
+    if (page == sg::PadPage::Pitch || page == sg::PadPage::PitchEnv) {
+        // Mid = pitch-env graph (not duplicated SEM/FIN/OCT). Larger on PitchEnv page.
+        const bool large = page == sg::PadPage::PitchEnv;
+        const int well_y = large ? 70 : 100;
+        const int well_h = large ? 120 : 90;
+        g.setColour(juce::Colour(0xff141c28));
+        g.fillRoundedRectangle(8.f, float(well_y), 304.f, float(well_h), 4.f);
+        g.setColour(juce::Colour(0xff3b82f6));
+        g.fillRect(8, well_y, 4, well_h);
+        const int gx = 16, gy = large ? 78 : 106;
+        const int gw = 292, gh = large ? 100 : 62;
+        draw_pitch_env_graph(g, gx, gy, gw, gh,
+                             voice.pitch_env_attack_ms, voice.pitch_env_decay_ms,
+                             voice.pitch_env_sustain, voice.pitch_env_amount,
+                             voice.pitch_env_mode == sg::PitchEnvMode::Loop);
+        g.setColour(juce::Colour(0xffe8eef8));
+        g.setFont(13.0f);
+        g.drawText(sg::pitch_env_name(voice.pitch_env_mode), 16, large ? 182 : 170, 292, 16,
+                   juce::Justification::centred, false);
+        return;
+    }
+
     g.setColour(juce::Colour(0xff141c28));
     g.fillRoundedRectangle(8.f, 100.f, 304.f, 90.f, 4.f);
     g.setColour(juce::Colour(0xffff8c28));
@@ -1100,21 +1192,6 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
         g.setColour(juce::Colour(0xff8aa0b8));
         g.setFont(12.0f);
         g.drawText("pad launch · Shift+Chop", 18, 164, 284, 16,
-                   juce::Justification::centred, false);
-        return;
-    }
-
-    if (page == sg::PadPage::Pitch) {
-        g.setColour(juce::Colour(0xffe8eef8));
-        g.setFont(20.0f);
-        char pitch_line[48];
-        std::snprintf(pitch_line, sizeof(pitch_line), "%+.0f oct   %+.0f st   %+.0f c",
-                      double(voice.octave), double(voice.transpose_semitones),
-                      double(voice.fine_cents));
-        g.drawText(pitch_line, 18, 120, 280, 28, juce::Justification::centred, false);
-        g.setColour(juce::Colour(0xff3b82f6));
-        g.setFont(14.0f);
-        g.drawText(sg::pitch_env_name(voice.pitch_env_mode), 18, 158, 280, 18,
                    juce::Justification::centred, false);
         return;
     }
@@ -1257,12 +1334,15 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
     g.drawText(pads_run, 8, 32, 304, 14, juce::Justification::centredLeft, false);
 
     // Trim/Chop: big wave (Chop mid cleared). Mix: shrink wave for mixer/VU.
+    // PitchEnv: skip wave — large pitch-env graph owns mid.
     if (page == sg::PadPage::Chop) {
         draw_waveform(g, 8, 48, 304, 140); // chops later; wave owns the page now
     } else if (page == sg::PadPage::Trim) {
         draw_waveform(g, 8, 48, 304, 100);
     } else if (page == sg::PadPage::Mix) {
         draw_waveform(g, 8, 48, 304, 26);
+    } else if (page == sg::PadPage::PitchEnv) {
+        // no wave — graph below
     } else {
         draw_waveform(g, 8, 48, 304, 48);
     }
@@ -1290,14 +1370,20 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
         }
         break;
     case sg::PadPage::Pitch:
+        std::snprintf(k1, sizeof(k1), "SEM\n%+.0f", double(voice.transpose_semitones));
+        std::snprintf(k2, sizeof(k2), "FIN\n%+.0f", double(voice.fine_cents));
+        std::snprintf(k3, sizeof(k3), "OCT\n%+.0f", double(voice.octave));
+        break;
+    case sg::PadPage::PitchEnv:
         if (shift) {
             std::snprintf(k1, sizeof(k1), "AMT\n%+.0f", double(voice.pitch_env_amount));
-            std::snprintf(k2, sizeof(k2), "MS\n%dms", int(voice.pitch_env_decay_ms));
-            std::snprintf(k3, sizeof(k3), "PEN\n%s", sg::pitch_env_name(voice.pitch_env_mode));
+            std::snprintf(k2, sizeof(k2), "LOOP\n%s",
+                          voice.pitch_env_mode == sg::PitchEnvMode::Loop ? "ON" : "OFF");
+            std::snprintf(k3, sizeof(k3), "LMS\n%dms", int(voice.pitch_env_loop_ms));
         } else {
-            std::snprintf(k1, sizeof(k1), "SEM\n%+.0f", double(voice.transpose_semitones));
-            std::snprintf(k2, sizeof(k2), "FIN\n%+.0f", double(voice.fine_cents));
-            std::snprintf(k3, sizeof(k3), "OCT\n%+.0f", double(voice.octave));
+            std::snprintf(k1, sizeof(k1), "ATK\n%dms", int(voice.pitch_env_attack_ms));
+            std::snprintf(k2, sizeof(k2), "DEC\n%dms", int(voice.pitch_env_decay_ms));
+            std::snprintf(k3, sizeof(k3), "SUS\n%.0f%%", double(voice.pitch_env_sustain * 100.f));
         }
         break;
     case sg::PadPage::Launch:

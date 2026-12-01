@@ -39,6 +39,10 @@ private:
     void draw_mid_status(juce::Graphics& g, const sg::PadCell& pad, sg::PadPage page);
     void draw_adsr_graph(juce::Graphics& g, int x, int y, int w, int h,
                          float a_ms, float d_ms, float sustain, float r_ms);
+    // Pitch env mid viz: A/D/S only (no R). Optional loop marker in caption.
+    void draw_pitch_env_graph(juce::Graphics& g, int x, int y, int w, int h,
+                              float a_ms, float d_ms, float sustain, float amount,
+                              bool looping);
     void draw_mixer_vu(juce::Graphics& g, int x, int y, int w, int h);
     void draw_cleared_banner(juce::Graphics& g);
     void draw_browser(juce::Graphics& g);

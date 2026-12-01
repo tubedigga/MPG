@@ -56,4 +56,4 @@ Root = SD **`Sample Library`** (capital S, space, Library) — not empty `Sample
 
 ## Layout (~2″)
 
-Soft chips → waveform → mid status/graph → large knob values (SEM/FIN/OCT …). Palette: reds/greens/oranges/yellows/blues on cool charcoal (no brown/pink). **Trim**: larger wave + **single** current loop mode (One-shot *or* Forward/Ping-pong — never sticky launch ONE SHOT under it). **Chop**: big wave, tiny loop corner only (chop points later). **Mix**: shrunk wave + mixer/VU. **Play**: pad launch NOTE ON / ONE SHOT only.
+Soft chips → waveform → mid status/graph → large knob values. Palette: reds/greens/oranges/yellows/blues on cool charcoal (no brown/pink). **Trim**: larger wave + **single** current loop mode (One-shot *or* Forward/Ping-pong — never sticky launch ONE SHOT under it). **Chop**: big wave, tiny loop corner only (chop points later). **Mix**: shrunk wave + mixer/VU. **Tune** (B2 1st): SEM/FIN/OCT on knobs; mid = pitch-env graph (not duplicated SEM/FIN/OCT). **Pitch Env** (B2 2nd): knobs A/D/S; Shift = amount + loop on/off + loop ms; large mid graph. **Play**: pad launch NOTE ON / ONE SHOT only.

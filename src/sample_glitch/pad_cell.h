@@ -29,7 +29,7 @@ enum class PrimaryMode : uint8_t { Sample, Seq };
 
 // Stock-aligned SAMPLE soft columns (B1/B2/B3 each cycle their own pages):
 //   B1: Trim → Mix → AmpEnv
-//   B2: Tune/Pitch → Play/Launch
+//   B2: Tune → PitchEnv → Play  (2nd press = pitch env, not Shift)
 //   B3: Filter → FiltEnv
 // CHOP hardware button toggles Chop (replaces Trim knobs, stock-style).
 enum class SampleSub : uint8_t {
@@ -37,6 +37,7 @@ enum class SampleSub : uint8_t {
     Mix,
     Env,
     Pitch,
+    PitchEnv,
     Launch,
     Filter,
     FiltEnv,
@@ -52,6 +53,7 @@ enum class PadPage : uint8_t {
     Trim,
     Mix,
     Pitch,
+    PitchEnv,
     Launch,
     Chop,
     Envs,
@@ -84,6 +86,7 @@ inline const char* sample_sub_label(SampleSub s) {
     case SampleSub::Mix: return "MIX";
     case SampleSub::Env: return "AMP ENV";
     case SampleSub::Pitch: return "TUNE";
+    case SampleSub::PitchEnv: return "PITCH ENV";
     case SampleSub::Launch: return "PLAY";
     case SampleSub::Filter: return "FILTER";
     case SampleSub::FiltEnv: return "FILT ENV";
@@ -99,6 +102,7 @@ inline const char* sample_soft_chip(SampleSub s) {
     case SampleSub::Mix: return "MIX";
     case SampleSub::Env: return "AMP";
     case SampleSub::Pitch: return "TUNE";
+    case SampleSub::PitchEnv: return "PENV";
     case SampleSub::Launch: return "PLAY";
     case SampleSub::Filter: return "FILT";
     case SampleSub::FiltEnv: return "FENV";
@@ -123,6 +127,7 @@ inline PadPage page_for_sample_sub(SampleSub s) {
     case SampleSub::Mix: return PadPage::Mix;
     case SampleSub::Env: return PadPage::Envs;
     case SampleSub::Pitch: return PadPage::Pitch;
+    case SampleSub::PitchEnv: return PadPage::PitchEnv;
     case SampleSub::Launch: return PadPage::Launch;
     case SampleSub::Filter: return PadPage::Filter;
     case SampleSub::FiltEnv: return PadPage::FiltEnv;
@@ -137,6 +142,7 @@ inline const char* page_label(PadPage page) {
     case PadPage::Trim: return "TRIM";
     case PadPage::Mix: return "MIX";
     case PadPage::Pitch: return "TUNE";
+    case PadPage::PitchEnv: return "PITCH ENV";
     case PadPage::Launch: return "PLAY";
     case PadPage::Chop: return "CHOP";
     case PadPage::Envs: return "AMP ENV";
@@ -152,21 +158,22 @@ inline const char* page_label(PadPage page) {
 // Stock: each soft button cycles its own column independently.
 inline SampleSub sample_soft_column_page(unsigned soft_index, unsigned step) {
     static constexpr SampleSub col0[] = {SampleSub::Trim, SampleSub::Mix, SampleSub::Env};
-    static constexpr SampleSub col1[] = {SampleSub::Pitch, SampleSub::Launch};
+    static constexpr SampleSub col1[] = {SampleSub::Pitch, SampleSub::PitchEnv, SampleSub::Launch};
     static constexpr SampleSub col2[] = {SampleSub::Filter, SampleSub::FiltEnv};
     soft_index = std::min(soft_index, 2u);
     if (soft_index == 0) return col0[step % 3u];
-    if (soft_index == 1) return col1[step % 2u];
+    if (soft_index == 1) return col1[step % 3u];
     return col2[step % 2u];
 }
 
 inline unsigned sample_soft_column_len(unsigned soft_index) {
     soft_index = std::min(soft_index, 2u);
-    return soft_index == 0 ? 3u : 2u;
+    if (soft_index == 0 || soft_index == 1) return 3u;
+    return 2u;
 }
 
 // Stock-style column chip: page name + three-dot cue for which subpage is active.
-// Example: "TRIM\n*.."  "MIX\n.*."  "AMP\n..*"  (B2/B3 two slots: "*. " / ".* ").
+// Example: "TRIM\n*.."  "MIX\n.*."  "AMP\n..*"  (B2 three slots; B3 two: "*. " / ".* ").
 inline void format_sample_column_chip(char* out, size_t n, unsigned soft_index, unsigned step) {
     soft_index = std::min(soft_index, 2u);
     const unsigned len = sample_soft_column_len(soft_index);
@@ -466,7 +473,8 @@ inline PadPage cycle_focus_page(PadPage page) {
     switch (page) {
     case PadPage::Sequencer: return PadPage::Trim;
     case PadPage::Trim: return PadPage::Pitch;
-    case PadPage::Pitch: return PadPage::Chop;
+    case PadPage::Pitch: return PadPage::PitchEnv;
+    case PadPage::PitchEnv: return PadPage::Chop;
     case PadPage::Chop: return PadPage::Envs;
     case PadPage::Envs: return PadPage::Sequencer;
     case PadPage::Filter: return PadPage::Chop;

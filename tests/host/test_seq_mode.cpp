@@ -197,14 +197,16 @@ int main() {
         assert(sounding == 1);
         assert(live.pads[0].clip.playing);
 
-        // Stock soft columns: B1 Trim/Mix/Env · B2 Tune/Play · B3 Filter/FiltEnv.
+        // Soft columns: B1 Trim/Mix/Env · B2 Tune/PitchEnv/Play · B3 Filter/FiltEnv.
         live.apply_sample_soft(0); // already on col0 Trim → cycle to Mix
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Mix);
         live.apply_sample_soft(0);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Env);
         live.apply_sample_soft(1); // switch to Tune without cycling B2 yet
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
-        live.apply_sample_soft(1); // cycle Tune → Play
+        live.apply_sample_soft(1); // 2nd press = PitchEnv (not Shift)
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::PitchEnv);
+        live.apply_sample_soft(1); // 3rd = Play
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Launch);
         live.apply_sample_soft(2);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Filter);
@@ -264,6 +266,8 @@ int main() {
         sg::format_sample_column_chip(chip, sizeof(chip), 0, 2);
         assert(std::string(chip).find("AMP") != std::string::npos);
         sg::format_sample_column_chip(chip, sizeof(chip), 1, 1);
+        assert(std::string(chip).find("PENV") != std::string::npos);
+        sg::format_sample_column_chip(chip, sizeof(chip), 1, 2);
         assert(std::string(chip).find("PLAY") != std::string::npos);
     }
 

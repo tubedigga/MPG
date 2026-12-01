@@ -535,7 +535,8 @@ void Engine::set_sample_sub(SampleSub sub) {
     case SampleSub::Mix: soft_col0.store(1); soft_active_col.store(0); break;
     case SampleSub::Env: soft_col0.store(2); soft_active_col.store(0); break;
     case SampleSub::Pitch: soft_col1.store(0); soft_active_col.store(1); break;
-    case SampleSub::Launch: soft_col1.store(1); soft_active_col.store(1); break;
+    case SampleSub::PitchEnv: soft_col1.store(1); soft_active_col.store(1); break;
+    case SampleSub::Launch: soft_col1.store(2); soft_active_col.store(1); break;
     case SampleSub::Filter: soft_col2.store(0); soft_active_col.store(2); break;
     case SampleSub::FiltEnv: soft_col2.store(1); soft_active_col.store(2); break;
     case SampleSub::Chop: soft_active_col.store(0); break;
@@ -609,7 +610,7 @@ void Engine::apply_sample_shift_soft(unsigned soft_index) {
     }
     if (soft_index == 1) {
         // Jump to Play page + toggle SAMPLE NOTE ON (stock-ish secondary).
-        soft_col1.store(1);
+        soft_col1.store(2);
         soft_active_col.store(1);
         set_sample_sub(SampleSub::Launch);
         toggle_sample_note_on();
@@ -1122,7 +1123,8 @@ bool Engine::save_project() {
         out << "pitch " << p.voice.transpose_semitones << " " << p.voice.fine_cents << " "
             << p.voice.octave << "\n";
         out << "penv " << int(p.voice.pitch_env_mode) << " " << p.voice.pitch_env_amount << " "
-            << p.voice.pitch_env_decay_ms << " " << p.voice.pitch_env_loop_ms << "\n";
+            << p.voice.pitch_env_attack_ms << " " << p.voice.pitch_env_decay_ms << " "
+            << p.voice.pitch_env_sustain << " " << p.voice.pitch_env_loop_ms << "\n";
         out << "amp " << int(p.voice.amp_mode) << " " << p.voice.amp_loop_ms << " "
             << p.voice.amp_attack_ms << " " << p.voice.amp_decay_ms << " "
             << p.voice.amp_sustain << " " << p.voice.amp_release_ms << "\n";
@@ -1211,13 +1213,21 @@ bool Engine::load_project() {
                 if (iss >> oct) v.octave = oct;
             }
         } else if (key == "penv") {
+            // New: mode amt atk dec sus loop. Legacy: mode amt dec loop.
             int mode = 0;
-            float amt = 0, dec = 45, loop = 80;
-            in >> mode >> amt >> dec >> loop;
+            float a = 0.f, b = 0.f, c = 0.f, d = 0.f, e = 0.f;
+            in >> mode >> a >> b >> c;
             pads[size_t(cur)].voice.pitch_env_mode = PitchEnvMode(std::clamp(mode, 0, 2));
-            pads[size_t(cur)].voice.pitch_env_amount = amt;
-            pads[size_t(cur)].voice.pitch_env_decay_ms = dec;
-            pads[size_t(cur)].voice.pitch_env_loop_ms = loop;
+            pads[size_t(cur)].voice.pitch_env_amount = a;
+            if (in >> d >> e) {
+                pads[size_t(cur)].voice.pitch_env_attack_ms = b;
+                pads[size_t(cur)].voice.pitch_env_decay_ms = c;
+                pads[size_t(cur)].voice.pitch_env_sustain = d;
+                pads[size_t(cur)].voice.pitch_env_loop_ms = e;
+            } else {
+                pads[size_t(cur)].voice.pitch_env_decay_ms = b;
+                pads[size_t(cur)].voice.pitch_env_loop_ms = c;
+            }
         } else if (key == "amp") {
             int mode = 0;
             float ms = 60.f;
