@@ -11,8 +11,8 @@ Not pygame. Not EPICYCLE. SD-card `autorun` only.
 
 | Firmware | This zip |
 | --- | --- |
-| **1.3.0.12** | Supported |
-| **1.4.0.7 / 1.4.0.8** | Not supported until you rebuild (see below) |
+| **1.4.0.7 / 1.4.0.8** (Ash) | Multi-FW boot scripts; redeploy then Mac rebuild if needed |
+| **1.3.0.12** | Also accepted by the same worker |
 
 ### iMac deploy (volume **MPC Sample**)
 

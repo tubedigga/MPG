@@ -1,127 +1,143 @@
-# Sample Glitch — SAMPLE SD autorun path
+# Sample Glitch — SAMPLE SD autorun path (FW **1.4.0**)
 
-**Status:** first hardware-proof package ready for Ash on the iMac.  
-**Chassis chosen:** **sample-base (AGPL)** — not pygame, not EPICYCLE.  
-**Cloud build:** sample-base / JUCE aarch64 **could not be built** in the agent env (Docker up, but `linux/arm64` containers hit qemu `exec format error`). Proof package uses the official **sample-base v0.1.0** release binary with `--app starter`.
+**Chassis:** sample-base (AGPL). Not pygame / EPICYCLE.  
+**Ash constraint:** stay on **firmware 1.4.0.x** (Dev Mode / SDK). Do not drop to 1.3.
 
 ---
 
-## What you get
+## Diagnosis: Yes → stock
 
-| Deliverable | Where |
+That is expected with the **first** proof zip:
+
+1. FW 1.4 shows the top-level `autorun.sh` prompt (Dev Mode) — so the card *was* seen.
+2. Packaged **v0.1.0 `sd-worker.sh` only allowed stock hash `b6584cba…` (1.3.0.12)**.
+3. On 1.4 it printed `Unknown stock firmware; stock left running` into `/run/sample-base-sd.log` and exited; `autorun.sh` has `|| true`, so stock stays.
+
+**Fix shipped:** current sample-base `sd-boot.sh` / `sd-worker.sh` / `restore-stock.sh` / top `autorun.sh` (hashes for **1.3.0.12 + 1.4.0.7 + 1.4.0.8**). Same v0.1.0 binary kept until a Mac rebuild.
+
+If Yes→stock **after** redeploying the fixed scripts, the old binary may still fail self-test/start on 1.4 — then run the Mac Docker rebuild below.
+
+---
+
+## Mac Terminal — check the mounted card
+
+```sh
+ls -la "/Volumes/MPC Sample"
+ls -la "/Volumes/MPC Sample/autorun.sh" "/Volumes/MPC Sample/autorun"
+head -n 20 "/Volumes/MPC Sample/autorun.sh"
+grep -nE 'SAMPLE_BASE_TOP_AUTORUN|SAMPLE_BASE_ASKED' "/Volumes/MPC Sample/autorun.sh"
+head -n 10 "/Volumes/MPC Sample/autorun/autorun.sh"
+grep -nE 'EXPECTED=|b6584cba|2271252f|473fb726|Unknown stock' \
+  "/Volumes/MPC Sample/autorun/sample-base/sd-worker.sh"
+grep -n SAMPLE_BASE_ASKED "/Volumes/MPC Sample/autorun/sample-base/sd-boot.sh"
+cat "/Volumes/MPC Sample/autorun/sample-base/app"
+(cd "/Volumes/MPC Sample/autorun/sample-base" && shasum -a 256 -c SHA256SUMS)
+```
+
+Or from an MPG checkout:
+
+```sh
+./scripts/check-sd-card.sh
+```
+
+| Symptom | Meaning |
 | --- | --- |
-| SD root layout | Repo `packaging/sd-root/` and zip `artifacts/sample-glitch-autorun-sd-root.zip` |
-| Mac deploy | `scripts/deploy-to-sd.sh` → **`/Volumes/MPC Sample/`** (overwrites `autorun/` + `autorun.sh`) |
-| Sample Glitch App scaffold | `src/sample_glitch/` (Hello + 2-pad tone emphasis; needs Mac Docker build) |
-| This doc | Project store + repo |
-
-On device the proof shows **Hello**, plays **sine tones on pad hits**, stops stock via sample-base’s session unit, **wheel push** returns to stock.
+| Missing top `autorun.sh` | 1.4 never chains into `autorun/` after Yes |
+| `EXPECTED=b6584cba` only | Old 1.3-only worker → redeploy fixed package |
+| Three hashes incl. `473fb726…` | Worker accepts 1.4.0.8 |
+| Still stock after that | Read `/run/sample-base-sd.log` over SSH |
 
 ---
 
-## Firmware: 1.3 vs 1.4
+## Path A — redeploy fixed scripts (do this first, ~1 min)
 
-| | **1.3.0.12** | **1.4.0.7 / 1.4.0.8** |
-| --- | --- | --- |
-| How autorun starts | Stock runs `autorun/autorun.sh` when `autorun.check` matches salted SHA-256 of `autorun.json` + `autorun.sh` | Developer Mode on; stock offers top-level **`autorun.sh`**; Yes runs it |
-| This proof zip | **Works** (binary + `sd-worker` pin stock hash `b6584cba…`) | **Will not start** — v0.1.0 worker rejects unknown stock; rebuild from current sample-base |
-| Top `autorun.sh` | Harmless if present | Required (we ship sample-base `install/top-autorun.sh`) |
-| Dev Mode | Not required for card autorun | **Required** — SHIFT+Pad 8 → Dev Enhancements (Beta) → Developer Mode |
-| Audio / drivers | sample-base may load helper modules | Stay **44.1 kHz**; custom kernel modules generally unavailable |
+Pull/unzip the updated tree, then overwrite the card:
 
-**Recommendation for first proof:** stay on **1.3.0.12**. Move to 1.4 only after a Mac Docker rebuild of current sample-base (or Sample Glitch) that includes the multi-firmware `sd-worker.sh`.
+```sh
+cd /path/to/MPG   # branch cursor/sample-autorun-path-7a5c
+git pull
+chmod +x scripts/*.sh
+./scripts/check-sd-card.sh          # should still show OLD worker before deploy
+./scripts/deploy-to-sd.sh           # replaces /Volumes/MPC Sample/autorun + autorun.sh
+./scripts/check-sd-card.sh          # must say: OK worker accepts 1.3 + 1.4.0.7 + 1.4.0.8
+```
 
-Do not hand-edit files inside a signed `autorun/` tree on 1.3 without regenerating `autorun.check`.
+Store zip twin:  
+`/cursor/stores/bc-08768da7-ef8f-455b-a4fc-b3fb9991f659/artifacts/sample-glitch-autorun-sd-root.zip`
+
+Then: eject → SAMPLE → power on → Dev Mode → **Yes**.  
+Expect Hello + pad tones; **wheel push** → stock.
 
 ---
 
-## Exact steps — Ash on iMac
+## Path B — Mac Docker rebuild (if A still drops to stock)
 
-### A. Deploy the hardware-proof zip (today)
-
-1. Mount the microSD. Volume name must be **`MPC Sample`** so the path is:
-   ```text
-   /Volumes/MPC Sample/
-   ```
-2. Get the tree (either):
-   - Clone/pull **tubedigga/MPG** branch with `packaging/sd-root/`, **or**
-   - Unzip Project store  
-     `/cursor/stores/bc-08768da7-ef8f-455b-a4fc-b3fb9991f659/artifacts/sample-glitch-autorun-sd-root.zip`
-3. From the MPG checkout:
-   ```sh
-   chmod +x scripts/deploy-to-sd.sh
-   ./scripts/deploy-to-sd.sh
-   ```
-   Override volume only if needed: `MPC_SAMPLE_VOLUME='MPC Sample' ./scripts/deploy-to-sd.sh`
-4. Script **deletes and replaces** existing `/Volumes/MPC Sample/autorun` and `autorun.sh` (confirmed OK).
-5. Eject the card in Finder. Insert in SAMPLE. Power on.
-6. Stock boots, then sample-base **starter** takes over: Hello screen; hit pads for tones.
-7. **Push the wheel** → stock until next boot. Remove/rename `autorun` (+ `autorun.sh`) to uninstall.
-
-### B. Rebuild Sample Glitch binary for 1.4 (when ready)
-
-Needs **Docker Desktop** on the iMac (sample-base’s official path).
+Cloud qemu **cannot** build `linux/arm64` here (`exec format error`). Build on the iMac:
 
 ```sh
 cd /path/to/MPG
-git submodule add https://github.com/keremimo/sample-base.git base   # once
 git submodule update --init
-./scripts/build-sample-glitch.sh
-./scripts/pack-sd-from-binary.sh build/sample-glitch
+chmod +x scripts/mac-rebuild-sample-base.sh
+./scripts/mac-rebuild-sample-base.sh
+```
+
+That script:
+
+1. Clones/updates `~/sample-base-build` from `keremimo/sample-base` **main** (1.4-aware).
+2. Runs official `./build.sh` (Docker `linux/arm64`).
+3. Packs binary as `--app starter` into `packaging/sd-root/` with current multi-FW install scripts + top `autorun.sh`.
+4. Runs `./scripts/deploy-to-sd.sh` → **`/Volumes/MPC Sample/`** (overwrite OK).
+
+Manual equivalent:
+
+```sh
+git clone https://github.com/keremimo/sample-base.git ~/sample-base-build
+cd ~/sample-base-build && ./build.sh
+cd /path/to/MPG
+python3 scripts/pack-sd-from-binary.py ~/sample-base-build/build/sample-base --app starter
 ./scripts/deploy-to-sd.sh
 ```
 
-On 1.4: enable Developer Mode first; answer **Yes** when stock asks to run the card script.
-
-### C. Optional: zip without git
+### SSH log if still failing
 
 ```sh
-./scripts/package-sd-zip.sh
-# → dist/sample-glitch-autorun-sd-root.zip
+ssh root@192.168.155.1    # Dev Mode; password shown on device
+cat /run/sample-base-sd.log
 ```
 
 ---
 
-## Blockers (agent env)
+## Firmware notes (1.4 stay)
 
-| Blocker | Impact | Workaround |
-| --- | --- | --- |
-| No working aarch64 userspace (qemu exec format error) | Cannot compile JUCE/sample-base here | Ship upstream v0.1.0 binary; Ash builds on Mac |
-| Docker daemon not systemd-managed | Had to start `dockerd` manually | Mac Docker Desktop is the real build host |
-| GitHub push may 403 on tubedigga/MPG | Repo delivery | Store zip + docs under Project agent store |
-| v0.1.0 = 1.3.0.12 only | 1.4 proof blocked until rebuild | Documented above |
+| | **1.4.0.7 / 1.4.0.8** (Ash) |
+| --- | --- |
+| Dev Mode | SHIFT+Pad 8 → Dev Enhancements → Developer Mode **on** |
+| Launcher | Top-level **`autorun.sh`** (`SAMPLE_BASE_TOP_AUTORUN`) → `autorun/autorun.sh` |
+| Prompt | Stock asks each boot; **Yes** sets `SAMPLE_BASE_ASKED=1` |
+| Worker | Must allow hashes `2271252f…` (1.4.0.7) and `473fb726…` (1.4.0.8) |
+| Audio | **44.1 kHz** only; no custom kernel modules |
+| Rollback | Wheel push, or delete `autorun/` + `autorun.sh` |
 
-Minimal pure-C aarch64 fallback was **not** required: sample-base release binary already proves display + pads. Prefer staying on sample-base for drivers (DRM panel, ALSA, surface MIDI, stock recovery).
+`autorun.check` matters on **1.3** only; 1.4 ignores it. Do not hand-edit signed trees if you dual-boot 1.3 later.
 
 ---
 
-## Layout on the card after deploy
+## Layout after deploy
 
 ```text
 /Volumes/MPC Sample/
-  autorun.sh                 # 1.4 top launcher (SAMPLE_BASE_TOP_AUTORUN)
+  autorun.sh                 # 1.4 top launcher
   autorun/
-    autorun.sh               # chains to sample-base/sd-boot.sh
+    autorun.sh
     autorun.json
-    autorun.check            # 1.3 salted digest — do not edit
+    autorun.check
     sample-base/
-      sample-base            # aarch64 ELF (v0.1.0)
-      app                    # "starter" in this proof
-      sd-boot.sh
-      sd-worker.sh           # stops ac50, runs app from /run
+      sample-base            # aarch64 ELF
+      app                    # starter
+      sd-boot.sh             # SAMPLE_BASE_ASKED aware
+      sd-worker.sh           # multi-FW hashes
       restore-stock.sh
       SHA256SUMS
-      VERSION
-  licenses/                  # AGPL / JUCE / third_party
-  README-SAMPLE-GLITCH.txt
 ```
 
----
-
-## Product notes
-
-- First vertical slice remains **2-pad clip architecture** (edit / seq / launch quant) — this package is only the **boot + Hello + pad tone** gate.
-- Closed OSes (SampQOL, DFOS, MPC Simple) stay UX references only.
-- USB-C live deploy (`device.py`) is next once SSH/Dev Mode workflow is comfortable.
-
-**Abandoned:** pygame host feeler; EPICYCLE.
+**Abandoned:** pygame feeler; EPICYCLE; recommending 1.3 for Ash.

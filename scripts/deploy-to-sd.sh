@@ -44,5 +44,5 @@ fi
 
 sync
 echo "Done. Eject \"$VOLUME_NAME\", insert in SAMPLE, power on."
-echo "FW 1.3.0.12: starter Hello + pad tones. Wheel push → stock."
-echo "FW 1.4: this binary will not start — rebuild (see docs/sample-autorun-path.md)."
+echo "FW 1.4: Dev Mode → Yes. Expect Hello + pads (multi-FW sd-worker)."
+echo "If still stock: ./scripts/check-sd-card.sh then ./scripts/mac-rebuild-sample-base.sh"
