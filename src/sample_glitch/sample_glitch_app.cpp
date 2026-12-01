@@ -5,6 +5,8 @@
 #include "surface/controls.h"
 #include <algorithm>
 #include <cmath>
+#include <exception>
+#include <string>
 
 SampleGlitchApp::SampleGlitchApp() = default;
 
@@ -19,46 +21,92 @@ void SampleGlitchApp::render(const AudioBlock&, AudioBlock& output) {
         output[i] = int32_t(std::clamp(mix[i], -0.95f, 0.95f) * 2147483647.0f);
 }
 
+bool SampleGlitchApp::claims_wheel_push() const {
+    auto page = sg::PadPage(engine_.page.load());
+    return page == sg::PadPage::Sequencer || page == sg::PadPage::SampleEdit;
+}
+
+void SampleGlitchApp::handle_wheel_scroll(int delta) {
+    if (delta == 0) return;
+    auto page = sg::PadPage(engine_.page.load());
+    // Seq (and Perform-with-seq-intent after Shift): step cursor — never modulo-by-zero.
+    if (page == sg::PadPage::Sequencer) {
+        engine_.move_seq_cursor(delta);
+        return;
+    }
+    if (page == sg::PadPage::Browser) {
+        engine_.browser_move(delta);
+        return;
+    }
+    if (page == sg::PadPage::Global) {
+        engine_.clock.nudge_tempo(float(delta));
+        return;
+    }
+    // Perform / Edit: pitch nudge on focused pad (safe empty sample).
+    engine_.nudge_edit(2, float(delta));
+}
+
+void SampleGlitchApp::handle_wheel_press() {
+    auto page = sg::PadPage(engine_.page.load());
+    if (page == sg::PadPage::Sequencer || page == sg::PadPage::SampleEdit) {
+        // Ash: scroll to step, press wheel to enter/toggle note.
+        engine_.page.store(uint8_t(sg::PadPage::Sequencer));
+        engine_.toggle_step_at_cursor();
+        const int step = engine_.seq_cursor_clamped();
+        const bool on = engine_.focus().clip.step_at(unsigned(step)).on;
+        engine_.set_status(std::string(on ? "step on " : "step off ") + std::to_string(step + 1));
+    }
+}
+
 void SampleGlitchApp::surface(const SurfaceEvent& event) {
-    if (session().prompting.load()) return;
+    // Never let a surface handler exception kill the MIDI thread (looks like reboot).
+    try {
+        if (session().prompting.load()) return;
 
-    if (event.input.kind == SurfaceInput::Kind::Button) {
-        handle_button(SurfaceButton(event.input.index), event.input.pressed);
-        return;
-    }
-    if (event.input.kind == SurfaceInput::Kind::Control) {
-        // syncing is on SurfaceEvent (startup absolute CCs), not SurfaceInput.
-        handle_control(SurfaceControl(event.input.index), event.input, event.syncing);
-        return;
-    }
-    if (event.pad < 0) return;
-
-    unsigned kind = event.midi.status & 0xf0;
-    if (kind == 0x90 && event.midi.value) {
-        if (engine_.shift.load() && event.pad < int(sg::k_num_pads)) {
-            // Shift+pad: focus + cycle page Perform → Edit → Seq
-            engine_.focused.store(event.pad);
-            auto page = sg::cycle_focus_page(sg::PadPage(engine_.page.load()));
-            engine_.page.store(uint8_t(page));
-            engine_.clamp_seq_cursor();
-            const char* label = page == sg::PadPage::SampleEdit ? "edit"
-                : page == sg::PadPage::Sequencer ? "seq"
-                : "perform";
-            engine_.set_status(engine_.pad(event.pad).name + " " + label);
+        if (event.input.kind == SurfaceInput::Kind::Button) {
+            if (SurfaceButton(event.input.index) == SurfaceButton::WheelPush && event.input.pressed) {
+                handle_wheel_press();
+                return;
+            }
+            handle_button(SurfaceButton(event.input.index), event.input.pressed);
             return;
         }
-        // Seq page: pad press = note entry (toggle step at cursor on that pad's lane).
-        // This is the Ash pad-2 crash path when the old code launched OneShot instead.
-        if (sg::PadPage(engine_.page.load()) == sg::PadPage::Sequencer
-            && event.pad < int(sg::k_num_pads)) {
-            engine_.seq_pad_note_entry(event.pad, event.midi.value / 127.0f);
+        if (event.input.kind == SurfaceInput::Kind::Control) {
+            // syncing is on SurfaceEvent (startup absolute CCs), not SurfaceInput.
+            handle_control(SurfaceControl(event.input.index), event.input, event.syncing);
             return;
         }
-        engine_.pad_press(event.pad, event.midi.value / 127.0f);
-    } else if (kind == 0x80 || kind == 0x90) {
-        // Note-entry taps are momentary toggles; ignore release except Gate launch.
-        if (sg::PadPage(engine_.page.load()) != sg::PadPage::Sequencer)
-            engine_.pad_release(event.pad);
+        if (event.pad < 0) return;
+
+        unsigned kind = event.midi.status & 0xf0;
+        if (kind == 0x90 && event.midi.value) {
+            if (engine_.shift.load() && event.pad >= 0 && event.pad < int(sg::k_num_pads)) {
+                // Shift+pad: focus + cycle Perform → Seq → Edit (Seq first for note entry).
+                engine_.focused.store(event.pad);
+                auto page = sg::cycle_focus_page(sg::PadPage(engine_.page.load()));
+                engine_.page.store(uint8_t(page));
+                engine_.clamp_seq_cursor();
+                const char* label = page == sg::PadPage::SampleEdit ? "edit"
+                    : page == sg::PadPage::Sequencer ? "seq"
+                    : "perform";
+                engine_.set_status(engine_.pad(event.pad).name + " " + label);
+                return;
+            }
+            // Seq page: pad press = note entry (toggle step at cursor on that pad's lane).
+            if (sg::PadPage(engine_.page.load()) == sg::PadPage::Sequencer
+                && event.pad < int(sg::k_num_pads)) {
+                engine_.seq_pad_note_entry(event.pad, event.midi.value / 127.0f);
+                return;
+            }
+            engine_.pad_press(event.pad, event.midi.value / 127.0f);
+        } else if (kind == 0x80 || kind == 0x90) {
+            if (sg::PadPage(engine_.page.load()) != sg::PadPage::Sequencer)
+                engine_.pad_release(event.pad);
+        }
+    } catch (const std::exception& e) {
+        engine_.set_status(std::string("surface err ") + e.what());
+    } catch (...) {
+        engine_.set_status("surface err");
     }
 }
 
@@ -168,14 +216,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
     }
     knobs_synced_ = true;
     if (control == SurfaceControl::Wheel) {
-        if (input.delta == 0) return;
-        if (page == sg::PadPage::Browser) engine_.browser_move(input.delta);
-        else if (page == sg::PadPage::Sequencer) engine_.move_seq_cursor(input.delta);
-        else if (page == sg::PadPage::Global) {
-            engine_.clock.nudge_tempo(float(input.delta));
-        } else {
-            engine_.nudge_edit(2, float(input.delta)); // pitch
-        }
+        handle_wheel_scroll(input.delta);
         return;
     }
     if (control == SurfaceControl::K1) {
@@ -211,7 +252,7 @@ void SampleGlitchApp::lights(SurfaceLights& lights, Clock::time_point) {
         if (p.held) c = Rgb {0, 140, 110};
         else if (p.clip.playing) c = Rgb {180, 90, 20};
         else if (int(pad) == engine_.focused.load()) c = Rgb {40, 60, 90};
-        else if (p.sample) c = Rgb {20, 35, 40};
+        else if (p.has_sample()) c = Rgb {20, 35, 40};
         lights.pad(pad, c);
     }
 }
@@ -259,8 +300,9 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
     g.setColour(juce::Colour(0xff15201c));
     g.fillRect(x, y, w, h);
     const auto& pad = engine_.focus();
-    if (!pad.sample || pad.sample->mono.empty() || w <= 2) return;
-    const auto& data = pad.sample->mono;
+    auto sample = pad.sample_ptr(); // atomic pin — no UAF if service swaps mid-draw
+    if (!sample || sample->mono.empty() || w <= 2) return;
+    const auto& data = sample->mono;
     const size_t n = data.size();
     const int mid = y + h / 2;
     g.setColour(juce::Colour(0xff3d8f7a));
@@ -305,7 +347,8 @@ void SampleGlitchApp::draw_pad_page(juce::Graphics& g) {
 
     g.setColour(juce::Colour(0xffc8d8ce));
     g.setFont(juce::Font(juce::FontOptions(font_).withHeight(11)));
-    juce::String edit = (pad.sample ? juce::String(pad.sample->name) : "empty")
+    auto sample = pad.sample_ptr();
+    juce::String edit = (sample ? juce::String(sample->name) : "empty")
         + "  st " + juce::String(pad.voice.start, 2)
         + " en " + juce::String(pad.voice.end, 2)
         + "  " + juce::String(pad.voice.transpose_semitones, 1) + "st";
@@ -342,15 +385,15 @@ void SampleGlitchApp::draw_pad_page(juce::Graphics& g) {
     g.setFont(juce::Font(juce::FontOptions(font_).withHeight(11)));
     juce::String lane = "lane " + juce::String(int(len))
         + (page == sg::PadPage::Sequencer
-               ? "  pad=note  wheel step  B2 toggle  (−/+) len"
-               : "  SEQ / Shift+pad for notes");
+               ? "  wheel=step  press=enter  pad=note  (−/+) len"
+               : "  Shift+pad → seq note entry");
     if (pad.clip.playing) lane += "  PLAYING";
     if (pad.clip.muted) lane += "  MUTE";
     g.drawText(lane, 8, 172, 304, 14, juce::Justification::centredLeft, false);
 
     g.setColour(juce::Colour(0xff6f857c));
     g.drawText(engine_.status_text(), 8, 190, 304, 14, juce::Justification::centredLeft, false);
-    g.drawText("SampleSelect browse · Shift+pad page · LOOP mode · wheel push stock",
+    g.drawText("Shift+pad seq · wheel step/press enter · LOOP mode · Perform: wheel push stock",
                8, 210, 304, 20, juce::Justification::centredLeft, false);
 }
 

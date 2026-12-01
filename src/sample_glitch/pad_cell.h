@@ -69,17 +69,19 @@ struct ClipLane {
     }
 };
 
-// Shift+pad focus cycle: Perform → Edit → Seq → Perform (browser/global snap to Perform first).
+// Shift+pad focus cycle: Perform → Seq → Edit → Perform.
+// Seq is first so one Shift+pad reaches note entry (Ash's wheel-step workflow).
 inline PadPage cycle_focus_page(PadPage page) {
-    if (page == PadPage::Browser || page == PadPage::Global) return PadPage::Perform;
-    if (page == PadPage::Perform) return PadPage::SampleEdit;
-    if (page == PadPage::SampleEdit) return PadPage::Sequencer;
-    return PadPage::Perform;
+    if (page == PadPage::Browser || page == PadPage::Global) return PadPage::Sequencer;
+    if (page == PadPage::Perform) return PadPage::Sequencer;
+    if (page == PadPage::Sequencer) return PadPage::SampleEdit;
+    return PadPage::Perform; // SampleEdit → Perform
 }
 
 struct PadCell {
     unsigned index = 0;
     std::string name;
+    // Cross-thread: always atomic_load / atomic_store (MIDI / service / draw / audio).
     std::shared_ptr<const LoadedSample> sample;
     VoiceParams voice {};
     ClipLane clip {};
@@ -91,21 +93,31 @@ struct PadCell {
     float level = 0.9f;
     std::array<Voice, k_max_voices> voices {};
 
+    std::shared_ptr<const LoadedSample> sample_ptr() const {
+        return std::atomic_load_explicit(&sample, std::memory_order_acquire);
+    }
+    void store_sample(std::shared_ptr<const LoadedSample> s) {
+        std::atomic_store_explicit(&sample, std::move(s), std::memory_order_release);
+    }
+    bool has_sample() const {
+        auto s = sample_ptr();
+        return s && s->ok();
+    }
+
     void sync_edit_to_voice() {
         voice.level = level;
     }
 
     void load(std::shared_ptr<const LoadedSample> s) {
-        sample = std::move(s);
+        store_sample(std::move(s));
         voice.start = 0.f;
         voice.end = 1.f;
         sync_edit_to_voice();
     }
 
     void trigger(float velocity, unsigned host_sr, bool /*gate_on*/) {
-        // Pin the shared_ptr before note_on so a concurrent load swap cannot
-        // drop the last ref under the voice (SIGSEGV on device).
-        auto keep = sample;
+        // Pin via atomic_load so a concurrent load swap cannot drop the last ref.
+        auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
         sync_edit_to_voice();
         Voice* slot = &voices[0];

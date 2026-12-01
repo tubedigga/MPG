@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <mutex>
 
 namespace sg {
 
@@ -81,6 +82,7 @@ public:
 
     void reset() {
         sample_pos_ = 0;
+        std::lock_guard<std::mutex> guard(pending_lock_);
         for (auto& p : pending_) p.pad = -1;
     }
 
@@ -96,8 +98,10 @@ public:
     }
 
     void schedule(int pad, bool want_on, LaunchQuant q, bool use_global) {
+        if (pad < 0) return;
         LaunchQuant effective = use_global ? global_quant_ : q;
         const int64_t when = next_quant_sample(effective);
+        std::lock_guard<std::mutex> guard(pending_lock_);
         for (auto& p : pending_)
             if (p.pad == pad) { p.want_on = want_on; p.when = when; return; }
         for (auto& p : pending_)
@@ -106,6 +110,8 @@ public:
 
     // Audio thread: collect due launches into `out`, return count.
     unsigned pop_due(PendingLaunch* out, unsigned max_out) {
+        if (!out || max_out == 0) return 0;
+        std::lock_guard<std::mutex> guard(pending_lock_);
         unsigned n = 0;
         for (auto& p : pending_) {
             if (p.pad < 0) continue;
@@ -123,6 +129,7 @@ private:
     bool running_ = true;
     LaunchQuant global_quant_ = LaunchQuant::Step16th;
     std::array<PendingLaunch, 4> pending_ {};
+    std::mutex pending_lock_;
 };
 
 } // namespace sg

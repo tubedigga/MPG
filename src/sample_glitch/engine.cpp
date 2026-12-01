@@ -127,7 +127,7 @@ bool Engine::service_loads() {
 
     auto assign = [&](int pad, std::shared_ptr<const LoadedSample> sample) {
         if (pad < 0 || pad >= int(k_num_pads) || !sample || !sample->ok()) return;
-        live_samples[size_t(pad)] = sample;
+        std::atomic_store_explicit(&live_samples[size_t(pad)], sample, std::memory_order_release);
         pads[size_t(pad)].load(sample);
         set_status(pads[size_t(pad)].name + " ← " + sample->name);
     };
@@ -194,10 +194,11 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
             for (auto& p : pads) {
                 if (!p.clip.playing || p.clip.muted) continue;
                 const unsigned len = p.clip.safe_length();
-                if (len == 0) continue; // defensive; safe_length never returns 0
+                if (len == 0) continue;
                 const double step_f = double(abs) / frames_per_16th;
-                // Keep step index in unsigned domain — avoid signed overflow on long runs.
-                const unsigned step = unsigned(std::floor(step_f)) % len;
+                if (!std::isfinite(step_f) || step_f < 0.0) continue;
+                // fmod keeps us out of unsigned overflow / UB on long runs.
+                const unsigned step = static_cast<unsigned>(std::fmod(step_f, double(len)));
                 if (int(step) != p.clip.last_tick_step) {
                     p.clip.last_tick_step = int(step);
                     p.clip.step_index = step;
@@ -234,7 +235,7 @@ void Engine::pad_press(int pad_index, float velocity) {
         snap.amp_mode = AmpEnvMode::Adsr;
         snap.amp_sustain = 0.f;
         snap.amp_decay_ms = std::max(snap.amp_decay_ms, 120.f);
-        auto keep = p.sample;
+        auto keep = p.sample_ptr();
         if (!keep || !keep->ok()) break;
         Voice* slot = &p.voices[0];
         for (auto& v : p.voices) {
@@ -319,13 +320,17 @@ int Engine::seq_cursor_clamped() const {
 }
 
 void Engine::move_seq_cursor(int delta) {
+    // Ash wheel-scroll path after Shift+pad focus — must never SIGFPE/SIGSEGV.
+    if (delta == 0) return;
     auto& c = focus().clip;
-    c.ensure_length(c.safe_length());
+    if (c.length == 0 || c.length > k_max_steps) c.ensure_length(16);
+    else c.ensure_length(c.safe_length());
     const int len = int(c.safe_length());
     if (len <= 0) { seq_cursor = 0; return; }
-    // Use 64-bit to avoid signed overflow on extreme deltas.
-    int64_t next = int64_t(seq_cursor) + int64_t(delta);
-    next %= len;
+    int cur = seq_cursor;
+    if (cur < 0 || cur >= len) cur = ((cur % len) + len) % len;
+    int64_t next = int64_t(cur) + int64_t(delta);
+    next %= int64_t(len);
     if (next < 0) next += len;
     seq_cursor = int(next);
 }

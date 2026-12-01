@@ -3,6 +3,7 @@
 #pragma once
 #include "sample_glitch/sample_io.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -51,36 +52,36 @@ inline float playback_rate(const VoiceParams& p) {
 
 class Voice {
 public:
-    // Hold a shared_ptr so a service-thread sample swap cannot UAF the audio thread
-    // (hard SIGSEGV / device reboot under load).
+    // Hold a shared_ptr so a service-thread sample swap cannot UAF the audio thread.
+    // process() only reads an atomic raw pointer — never touches shared_ptr refcounts
+    // on the audio thread (refcount races were a SIGSEGV reboot candidate).
     void note_on(std::shared_ptr<const LoadedSample> sample, const VoiceParams& params,
                  float velocity, unsigned host_sr) {
         sample_hold_ = std::move(sample);
+        const LoadedSample* raw = (sample_hold_ && sample_hold_->ok()) ? sample_hold_.get() : nullptr;
+        sample_ptr_.store(raw, std::memory_order_release);
         params_ = params;
         velocity_ = std::clamp(velocity, 0.f, 1.f);
         host_sr_ = host_sr ? host_sr : 44100;
-        active_ = sample_hold_ && !sample_hold_->mono.empty();
-        gate_ = true;
+        active_.store(raw != nullptr, std::memory_order_release);
+        gate_ = raw != nullptr;
         age_ = 0;
         env_phase_ = 0.f;
         amp_level_ = 0.f;
         filt_state_ = 0.f;
         dir_ = params_.reverse ? -1.f : 1.f;
-        if (!active_) {
-            sample_hold_.reset();
-            return;
-        }
-        const float n = float(sample_hold_->mono.size());
+        if (!raw) return;
+        const float n = float(raw->mono.size());
         if (!(n > 1.f) || !std::isfinite(n)) {
-            active_ = false;
-            sample_hold_.reset();
+            active_.store(false, std::memory_order_release);
+            sample_ptr_.store(nullptr, std::memory_order_release);
             return;
         }
         const float start = std::clamp(params_.start, 0.f, 1.f);
         const float end = std::clamp(params_.end, 0.f, 1.f);
         pos_ = start * (n - 1.f);
         if (params_.loop_mode == LoopMode::Scrub && params_.loop_length_ms > 0.f) {
-            float len = params_.loop_length_ms * 0.001f * float(sample_hold_->sample_rate);
+            float len = params_.loop_length_ms * 0.001f * float(raw->sample_rate ? raw->sample_rate : 44100);
             scrub_end_ = pos_ + std::max(1.f, len);
         } else {
             scrub_end_ = end * (n - 1.f);
@@ -89,36 +90,39 @@ public:
 
     void note_off() { gate_ = false; }
 
-    bool active() const { return active_; }
+    bool active() const { return active_.load(std::memory_order_acquire); }
 
     float process() {
-        if (!active_ || !sample_hold_ || sample_hold_->mono.empty()) {
-            active_ = false;
-            sample_hold_.reset();
+        if (!active_.load(std::memory_order_relaxed)) return 0.f;
+        const LoadedSample* sample = sample_ptr_.load(std::memory_order_acquire);
+        if (!sample || sample->mono.empty()) {
+            active_.store(false, std::memory_order_release);
             return 0.f;
         }
-        const auto& data = sample_hold_->mono;
+        const auto& data = sample->mono;
         const float n = float(data.size());
-        if (!(n > 1.f)) { active_ = false; sample_hold_.reset(); return 0.f; }
+        if (!(n > 1.f)) {
+            active_.store(false, std::memory_order_release);
+            return 0.f;
+        }
         const float start = std::clamp(params_.start, 0.f, 1.f);
         const float end = std::clamp(params_.end, 0.f, 1.f);
         const float a = start * (n - 1.f);
         float b = end * (n - 1.f);
         if (params_.loop_mode == LoopMode::Scrub) b = scrub_end_;
 
-        // Region playback with extreme loop modes.
         float lo = std::min(a, b), hi = std::max(a, b);
         if (hi <= lo + 1.f) hi = std::min(n - 1.f, lo + 1.f);
 
-        const unsigned sr = sample_hold_->sample_rate ? sample_hold_->sample_rate : 44100;
-        float rate = playback_rate(params_) * float(sr) / float(host_sr_);
+        const unsigned sr = sample->sample_rate ? sample->sample_rate : 44100;
+        float rate = playback_rate(params_) * float(sr) / float(host_sr_ ? host_sr_ : 44100);
         if (!std::isfinite(rate)) rate = 1.f;
         pos_ += dir_ * rate;
 
         switch (params_.loop_mode) {
         case LoopMode::OneShot:
-            if (dir_ > 0 && pos_ >= hi) { active_ = false; sample_hold_.reset(); return 0.f; }
-            if (dir_ < 0 && pos_ <= lo) { active_ = false; sample_hold_.reset(); return 0.f; }
+            if (dir_ > 0 && pos_ >= hi) { active_.store(false, std::memory_order_release); return 0.f; }
+            if (dir_ < 0 && pos_ <= lo) { active_.store(false, std::memory_order_release); return 0.f; }
             break;
         case LoopMode::Forward:
         case LoopMode::Scrub:
@@ -134,41 +138,41 @@ public:
                 if (pos_ > hi) pos_ = lo;
                 if (pos_ < lo) pos_ = hi;
             } else {
-                // Inverted region: wrap across file end.
                 if (pos_ >= n) pos_ -= n;
                 if (pos_ < 0) pos_ += n;
             }
             break;
         }
 
-        if (!std::isfinite(pos_)) { active_ = false; sample_hold_.reset(); return 0.f; }
+        if (!std::isfinite(pos_)) {
+            active_.store(false, std::memory_order_release);
+            return 0.f;
+        }
 
-        // Linear interpolate read (aliasing from extreme rate is a feature).
         float idx = std::clamp(pos_, 0.f, n - 1.f);
         unsigned i0 = unsigned(idx);
-        if (i0 >= data.size()) { active_ = false; sample_hold_.reset(); return 0.f; }
+        if (i0 >= data.size()) {
+            active_.store(false, std::memory_order_release);
+            return 0.f;
+        }
         unsigned i1 = std::min(i0 + 1u, unsigned(data.size() - 1));
         float frac = idx - float(i0);
         float s = data[i0] + (data[i1] - data[i0]) * frac;
 
         float amp = amp_envelope();
         float cutoff = filter_envelope();
-        // One-pole LPF; low cutoff + modulation → chatter.
         float coeff = std::clamp(cutoff * cutoff, 0.001f, 1.f);
         filt_state_ += coeff * (s - filt_state_);
         s = filt_state_;
 
         age_++;
-        if (!gate_ && amp < 1e-4f) {
-            active_ = false;
-            sample_hold_.reset();
-        }
+        if (!gate_ && amp < 1e-4f) active_.store(false, std::memory_order_release);
         return s * amp * params_.level * velocity_;
     }
 
 private:
     float amp_envelope() {
-        const float sr = float(host_sr_);
+        const float sr = float(host_sr_ ? host_sr_ : 44100);
         auto ms = [&](float m) { return std::max(1.f, m * 0.001f * sr); };
         if (params_.amp_mode == AmpEnvMode::LoopAd || params_.amp_mode == AmpEnvMode::LoopFull) {
             float cycle = ms(params_.amp_loop_ms);
@@ -184,7 +188,6 @@ private:
             if (!gate_) amp_level_ *= 0.95f;
             return amp_level_;
         }
-        // ADSR
         float atk = ms(params_.amp_attack_ms);
         float dec = ms(params_.amp_decay_ms);
         float rel = ms(params_.amp_release_ms);
@@ -203,7 +206,7 @@ private:
     float filter_envelope() {
         if (params_.filter_mode == FilterEnvMode::Off)
             return params_.filter_base;
-        const float sr = float(host_sr_);
+        const float sr = float(host_sr_ ? host_sr_ : 44100);
         float cycle = std::max(1.f, params_.filter_loop_ms * 0.001f * sr);
         float phase = std::fmod(float(age_), cycle) / cycle;
         float env = phase < 0.5f ? phase * 2.f : 2.f - phase * 2.f;
@@ -215,10 +218,11 @@ private:
     }
 
     std::shared_ptr<const LoadedSample> sample_hold_;
+    std::atomic<const LoadedSample*> sample_ptr_ {nullptr};
     VoiceParams params_ {};
     float velocity_ = 1.f;
     unsigned host_sr_ = 44100;
-    bool active_ = false;
+    std::atomic<bool> active_ {false};
     bool gate_ = false;
     float pos_ = 0.f;
     float scrub_end_ = 0.f;

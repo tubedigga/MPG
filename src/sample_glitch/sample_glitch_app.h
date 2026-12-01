@@ -18,10 +18,14 @@ public:
     std::string status() const override;
     std::string command_names() const override;
     std::string command(const std::string& action, const std::string& argument, Hardware&) override;
+    // Claim wheel push on Seq/Edit so press toggles a step instead of exiting to stock.
+    bool claims_wheel_push() const override;
 
 private:
     void handle_button(SurfaceButton button, bool pressed);
     void handle_control(SurfaceControl control, const SurfaceInput& input, bool syncing);
+    void handle_wheel_scroll(int delta);
+    void handle_wheel_press();
     void draw_pad_page(juce::Graphics& g);
     void draw_browser(juce::Graphics& g);
     void draw_global(juce::Graphics& g);
