@@ -381,18 +381,63 @@ void Engine::apply_due_launches() {
     }
 }
 
+void Engine::request_pad_audio_mute(int pad_index, bool muted) {
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    auto& p = pads[size_t(pad_index)];
+    const int64_t when = clock.next_quant_sample(p.mute_quant);
+    if (when <= clock.sample_pos() || p.mute_quant == LaunchQuant::Immediate) {
+        p.audio_muted.store(muted, std::memory_order_relaxed);
+        p.mute_pending.store(false, std::memory_order_relaxed);
+        set_status(p.name + (muted ? " MUTE" : " unmute"));
+        return;
+    }
+    p.mute_want.store(muted, std::memory_order_relaxed);
+    p.mute_when.store(when, std::memory_order_relaxed);
+    p.mute_pending.store(true, std::memory_order_relaxed);
+    set_status(p.name + (muted ? " mute @" : " unmute @")
+               + quant_name(p.mute_quant));
+}
+
+void Engine::toggle_pad_audio_mute(int pad_index) {
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    auto& p = pads[size_t(pad_index)];
+    bool cur = p.audio_muted.load(std::memory_order_relaxed);
+    if (p.mute_pending.load(std::memory_order_relaxed))
+        cur = p.mute_want.load(std::memory_order_relaxed);
+    request_pad_audio_mute(pad_index, !cur);
+}
+
+void Engine::mute_all_pads() {
+    for (int i = 0; i < int(k_num_pads); ++i)
+        request_pad_audio_mute(i, true);
+    set_status("MUTE ALL");
+}
+
+void Engine::apply_due_mutes() {
+    const int64_t now = clock.sample_pos();
+    for (auto& p : pads) {
+        if (!p.mute_pending.load(std::memory_order_relaxed)) continue;
+        if (p.mute_when.load(std::memory_order_relaxed) > now) continue;
+        p.audio_muted.store(p.mute_want.load(std::memory_order_relaxed),
+                            std::memory_order_relaxed);
+        p.mute_pending.store(false, std::memory_order_relaxed);
+    }
+}
+
 void Engine::render(float* interleaved_stereo, unsigned frames) {
     apply_due_launches();
+    apply_due_mutes();
     const unsigned sr = clock.sample_rate();
     const double spb = clock.samples_per_beat();
     const double frames_per_16th = spb * 0.25;
 
     for (unsigned i = 0; i < frames; ++i) {
         // Per-pad clip sequencers: independent lengths, tempo-locked.
+        // Audio mute never stops stepping (Ash).
         if (clock.running() && frames_per_16th > 1.0) {
             const int64_t abs = clock.sample_pos() + i;
             for (auto& p : pads) {
-                if (!p.clip.playing || p.clip.muted) continue;
+                if (!p.clip.playing) continue;
                 const unsigned len = p.clip.safe_length();
                 if (len == 0) continue;
                 // Clip always loops the brace (active step range), not the full lane.
@@ -1236,13 +1281,11 @@ void Engine::nudge_edit(int which, float delta) {
         v.amp_mode = AmpEnvMode::LoopAd;
         v.amp_loop_ms = std::clamp(v.amp_loop_ms + delta, 5.f, 2000.f);
     } else if (which == 4) {
-        v.filter_mode = FilterEnvMode::LoopAd;
+        // Cutoff only — never latch filter_mode / filter_amount (Ash isolation).
         v.filter_base = std::clamp(v.filter_base + delta, 0.f, 1.f);
-        if (v.filter_amount < 0.25f) v.filter_amount = 0.7f;
     } else if (which == 5) {
-        v.filter_mode = FilterEnvMode::LoopAd;
+        // Loop ms only — never latch cutoff or force amount.
         v.filter_loop_ms = std::clamp(v.filter_loop_ms + delta, 5.f, 2000.f);
-        if (v.filter_amount < 0.25f) v.filter_amount = 0.7f;
     }
     // Live push — never retrigger / choke other pads.
     pad.sync_edit_to_voice();

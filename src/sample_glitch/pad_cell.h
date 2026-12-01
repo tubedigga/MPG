@@ -473,7 +473,6 @@ struct ClipLane {
     unsigned loop_end = 15;
     std::array<SeqStep, k_max_steps> steps {};
     bool playing = false;
-    bool muted = false;
     unsigned step_index = 0;
     int last_tick_step = -1;
 
@@ -642,17 +641,14 @@ inline VoiceParams apply_step_locks(VoiceParams base, const SeqStep& st) {
         base.amp_loop_ms = st.amp_loop_ms;
     }
 
+    // Modern AutoFilt* bits only. Legacy lock_filt must NOT move cutoff when a
+    // sibling filter lane (reso/atk/…) is written — that looked like phantom CUT jumps.
     if (st.has_auto(AutoFiltCut)) base.filter_base = st.filter_base;
-    else if (st.lock_filt && !st.has_any_filter_auto())
-        base.filter_base = st.filter_base;
-
     if (st.has_auto(AutoFiltReso)) base.filter_reso = st.filter_reso;
     if (st.has_auto(AutoFiltAmt)) base.filter_amount = st.filter_amount;
     if (st.has_auto(AutoFiltAtk)) base.filter_attack_ms = st.filter_attack_ms;
     if (st.has_auto(AutoFiltDec)) base.filter_decay_ms = st.filter_decay_ms;
     if (st.has_auto(AutoFiltSus)) base.filter_sustain = st.filter_sustain;
-    // No forced filter_amount / filter_mode side-effects — those made cutoff
-    // appear to move when only reso/env lanes were recorded.
     return base;
 }
 
@@ -667,6 +663,12 @@ struct PadCell {
     bool sample_note_on = false;
     bool use_global_quant = true;
     LaunchQuant launch_quant = LaunchQuant::Step16th;
+    // Audio mute (Ash): does NOT stop the clip sequencer. Dry silent; FX tails may remain.
+    std::atomic<bool> audio_muted {false};
+    LaunchQuant mute_quant = LaunchQuant::Bar; // mute/unmute lands on this grid
+    std::atomic<bool> mute_pending {false};
+    std::atomic<bool> mute_want {false};
+    std::atomic<int64_t> mute_when {0};
     bool held = false;
     bool clip_want_on = false;
     float level = 0.9f;
@@ -804,6 +806,9 @@ struct PadCell {
             else pad_sum += s;
         }
         pad_sum *= std::clamp(level, 0.f, 1.f);
+        // Audio mute: dry silent into FX so delay/reverb tails can keep ringing.
+        if (audio_muted.load(std::memory_order_relaxed) && !browser_preview_)
+            pad_sum = 0.f;
         pad_sum = fx_chain.process(pad_sum, inserts, host_sr);
         // Raw preview: no pad level / inserts; live gain from right knob.
         return pad_sum + preview_sum * preview_gain.load();

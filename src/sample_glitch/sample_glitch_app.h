@@ -63,6 +63,8 @@ private:
     bool seq_held_ = false;
     // Hold SAMPLE + pad = select without triggering (stock).
     bool sample_held_ = false;
+    // Hold Mute + pad = audio mute/unmute (sequence keeps running).
+    bool mute_held_ = false;
     // SEQ Shift lock session: block accidental Sample Select → browser.
     bool seq_shift_locks_ = false;
     // Pad note-on debounce — hardware sometimes double-fires a single hit.

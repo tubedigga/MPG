@@ -123,6 +123,12 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
             last_pad_note_ = event.pad;
             last_pad_note_ns_ = event.timestamp_ns;
 
+            // Hold Mute + pad = quantized audio mute/unmute (does not stop sequence).
+            if (mute_held_ && event.pad >= 0 && event.pad < int(sg::k_num_pads)) {
+                engine_.toggle_pad_audio_mute(event.pad);
+                return;
+            }
+
             if (engine_.shift.load() && event.pad >= 0) {
                 // Ash: Shift+pad = ONLY stock shortcuts — never page cycle.
                 switch (event.pad) {
@@ -294,12 +300,11 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         // Pad play mode (ONE SHOT / NOTE ON) is Shift+Chop — not LOOP.
         engine_.cycle_sample_loop(engine_.focused.load());
         break;
-    case B::Mute: {
-        auto& p = engine_.focus();
-        p.clip.muted = !p.clip.muted;
-        engine_.set_status(p.clip.muted ? "muted" : "unmuted");
+    case B::Mute:
+        // Hold Mute = modifier. Release = normal pads. Does not stop sequences.
+        mute_held_ = pressed;
+        if (pressed) engine_.set_status("MUTE + pad · B2=Mute All");
         break;
-    }
     case B::TopLeft: // B1
         // Browser: Soft B1 = Back to the mode/screen before Sample Select.
         if (page == sg::PadPage::PadFx) {
@@ -320,6 +325,11 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         else engine_.apply_sample_soft(0);
         break;
     case B::TopMiddle: // B2
+        // Mute held: performance Mute All (quantized audio mute).
+        if (mute_held_) {
+            engine_.mute_all_pads();
+            break;
+        }
         if (page == sg::PadPage::PadFx) engine_.set_pad_fx_view(sg::PadFxView::Params);
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.confirm_erase_auto();
@@ -832,10 +842,9 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             engine_.set_status(t < 0.02f ? "Filter static" : "Env Depth");
             break;
         case sg::PadPage::FiltEnv: {
-            // K3 cycles env shape: Off → ADSR → LoopAd → LoopFull + sets depth.
+            // K3 cycles env shape only — depth is Filter K3 (DEP). Never touch cutoff.
             const int shape = std::clamp(int(t * 3.999f), 0, 3);
             voice.filter_mode = sg::FilterEnvMode(shape);
-            voice.filter_amount = std::max(0.35f, t);
             if (shape >= 2 && voice.filter_loop_ms < 20.f) voice.filter_loop_ms = 80.f;
             push_live();
             engine_.set_status(std::string("FiltEnv ") + sg::filter_mode_name(voice.filter_mode));
@@ -871,12 +880,15 @@ void SampleGlitchApp::lights(SurfaceLights& lights, Clock::time_point) {
     lights.button(SurfaceButton::KnobFx, ButtonLight::Dim); // global send unimplemented
     lights.button(SurfaceButton::TapTempo,
                   engine_.tempo_overlay.load() ? ButtonLight::Bright : ButtonLight::Dim);
+    lights.button(SurfaceButton::Mute,
+                  mute_held_ ? ButtonLight::Bright : ButtonLight::Dim);
 
     for (unsigned pad = 0; pad < 16; ++pad) {
         if (pad >= sg::k_num_pads) { lights.pad(pad, Rgb {}); continue; }
         const auto& p = engine_.pads[pad];
         Rgb c {};
-        if (p.held) c = Rgb {220, 70, 90};
+        if (p.audio_muted.load()) c = Rgb {40, 40, 48}; // audio-muted (seq still runs)
+        else if (p.held) c = Rgb {220, 70, 90};
         else if (p.clip.playing) c = Rgb {240, 160, 40};
         else if (int(pad) == engine_.focused.load()) c = Rgb {70, 120, 200};
         else if (p.has_sample()) c = Rgb {50, 40, 70};
@@ -1254,23 +1266,22 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
     }
 
     if (page == sg::PadPage::Filter) {
-        float cutoff_viz = voice.filter_base;
-        for (const auto& v : pad.voices) {
-            if (v.active()) { cutoff_viz = v.live_cutoff01(); break; }
-        }
+        // CUT graphic = filter_base only (K1). Never live env-modulated cutoff —
+        // that made the bar jump with no AutoFiltCut automation (Ash).
+        const float cutoff_viz = std::clamp(voice.filter_base, 0.f, 1.f);
         g.setColour(juce::Colour(0xffe8eef8));
         g.setFont(18.0f);
         g.drawText("LP FILTER", 18, 108, 280, 22, juce::Justification::centredLeft, false);
         g.setColour(juce::Colour(0xff0c121c));
         g.fillRect(18, 136, 280, 36);
         g.setColour(juce::Colour(0xff22c55e));
-        g.fillRect(18, 136, int(280.f * std::clamp(cutoff_viz, 0.f, 1.f)), 36);
+        g.fillRect(18, 136, int(280.f * cutoff_viz), 36);
         g.setColour(juce::Colour(0xff3b82f6));
         g.drawRect(18, 136, 280, 36, 1);
         g.setColour(juce::Colour(0xffe8eef8));
         g.setFont(16.0f);
         char pct[40];
-        std::snprintf(pct, sizeof(pct), "%.0f%%", double(cutoff_viz * 100.f));
+        std::snprintf(pct, sizeof(pct), "CUT %.0f%%", double(cutoff_viz * 100.f));
         g.drawText(pct, 18, 142, 280, 24, juce::Justification::centred, false);
         return;
     }

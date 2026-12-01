@@ -233,8 +233,11 @@ int main() {
         live.nudge_edit(2, 7.f);    // pad-level pitch ±72 path
         assert(std::fabs(p2.voice.transpose_semitones - 19.f) < 1e-3f
                || p2.voice.transpose_semitones > 12.f);
-        live.nudge_edit(4, 0.2f); // filter_base
-        assert(p2.voice.filter_mode == sg::FilterEnvMode::LoopAd);
+        const float old_cut = p2.voice.filter_base;
+        const auto old_fmode = p2.voice.filter_mode;
+        live.nudge_edit(4, 0.2f); // filter_base only — no mode/amount latch
+        assert(std::fabs(p2.voice.filter_base - std::clamp(old_cut + 0.2f, 0.f, 1.f)) < 1e-4f);
+        assert(p2.voice.filter_mode == old_fmode);
         assert(live.pads[0].clip.playing);
         assert(live.pads[1].clip.playing);
         bool any_active = false;
@@ -669,6 +672,48 @@ int main() {
         out = sg::apply_step_locks(base, cut);
         assert(std::fabs(out.filter_base - 0.2f) < 1e-4f);
         assert(std::fabs(out.filter_reso - 0.2f) < 1e-4f); // reso not written
+
+        // Legacy lock_filt alone must not move cutoff (phantom CUT jumps).
+        sg::SeqStep legacy {};
+        legacy.lock_filt = true;
+        legacy.filter_base = 0.05f;
+        out = sg::apply_step_locks(base, legacy);
+        assert(std::fabs(out.filter_base - 0.42f) < 1e-4f);
+    }
+
+    // Mute: audio mute does not stop clip sequencing; Mute All + quant.
+    {
+        Engine mu;
+        mu.audio_opened(44100);
+        mu.service_loads();
+        mu.clock.set_running(true);
+        mu.clock.set_tempo(120.f);
+        mu.pads[0].clip.playing = true;
+        mu.pads[0].clip.steps[0].on = true;
+        mu.pads[0].mute_quant = sg::LaunchQuant::Immediate;
+        mu.pads[1].mute_quant = sg::LaunchQuant::Immediate;
+        assert(!mu.pads[0].audio_muted.load());
+        mu.toggle_pad_audio_mute(0);
+        assert(mu.pads[0].audio_muted.load());
+        assert(mu.pads[0].clip.playing); // sequence still on
+        // Sequencer still advances while muted.
+        mu.pads[0].clip.last_tick_step = -1;
+        float peak_muted = render_peak(mu, 2048);
+        (void)peak_muted;
+        assert(mu.pads[0].clip.playing);
+        mu.mute_all_pads();
+        assert(mu.pads[0].audio_muted.load());
+        assert(mu.pads[1].audio_muted.load());
+        mu.request_pad_audio_mute(0, false);
+        assert(!mu.pads[0].audio_muted.load());
+        // nudge_edit cutoff must not force filter_amount / mode.
+        mu.pads[0].voice.filter_mode = sg::FilterEnvMode::Off;
+        mu.pads[0].voice.filter_amount = 0.1f;
+        mu.pads[0].voice.filter_base = 0.5f;
+        mu.nudge_edit(4, 0.1f);
+        assert(mu.pads[0].voice.filter_mode == sg::FilterEnvMode::Off);
+        assert(std::fabs(mu.pads[0].voice.filter_amount - 0.1f) < 1e-4f);
+        assert(std::fabs(mu.pads[0].voice.filter_base - 0.6f) < 1e-4f);
     }
 
     std::cout << "OK test_seq_mode\n";

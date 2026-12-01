@@ -123,6 +123,11 @@ public:
     void pad_press(int pad, float velocity);           // SEQ: clip launch only
     void pad_press_sample(int pad, float velocity);    // SAMPLE: one-shot / note-on (never clip)
     void pad_release(int pad);
+    // Hold Mute + pad: quantized audio mute/unmute (sequence keeps running).
+    void toggle_pad_audio_mute(int pad);
+    void request_pad_audio_mute(int pad, bool muted);
+    void mute_all_pads(); // Mute held + soft B2 — performance cut
+    void apply_due_mutes(); // audio thread
     void apply_due_launches();
     // Focus only (hold SAMPLE + pad, stock select-without-trigger).
     void select_pad(int pad);

@@ -53,6 +53,14 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 | Shift graphical | While Shift+param selected, step bars fill with that param’s color-coded level; notes without that lock stay default note red. |
 | **Shift+DOUBLE** (Pad3) | Duplicate content inside the current brace; push following steps later; brace expands to both copies. |
 
+## Mute
+
+Hold **Mute** + pad = quantized **audio** mute/unmute for that pad (multiple pads OK). Sequence/clip **keeps running**. Release Mute = normal pad behaviour. While held, soft **B2 = Mute All** (performance cut). Dry silent; delay/reverb insert tails may remain. Per-pad mute quant default = **next bar**.
+
+## Filter isolation
+
+Filter page CUT bar shows **filter_base** only (not live env-modulated cutoff). Recording reso/atk/dep/etc. must never move cutoff. One knob = one automation lane.
+
 ## Tap Tempo
 
 Press **Tap Tempo** in any mode to latch a mid-screen BPM overlay; press again to dismiss. **Wheel** = ±1 BPM; **Shift+wheel** = ±0.1 BPM. Tap Tempo LED lit while open.
