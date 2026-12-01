@@ -410,6 +410,68 @@ int main() {
         assert(later > 1e-4f); // still audible under sustain + Forward
     }
 
+    // Loop labels + loop-point in Ping-pong / Wrap / Scrub (not one-shot no-ops).
+    {
+        assert(std::string(sg::loop_mode_name(sg::LoopMode::OneShot)) == "One-shot");
+        assert(std::string(sg::loop_mode_name(sg::LoopMode::Forward)) == "Fwd");
+        assert(std::string(sg::loop_mode_name(sg::LoopMode::PingPong)) == "Ping-pong");
+        assert(std::string(sg::loop_mode_name(sg::LoopMode::Wrap)).find("Wrap") != std::string::npos);
+        assert(std::string(sg::loop_mode_name(sg::LoopMode::Scrub)).find("Scrub") != std::string::npos);
+
+        Engine lp;
+        lp.audio_opened(44100);
+        lp.service_loads();
+        auto& p = lp.pads[0];
+        p.voice.start = 0.f;
+        p.voice.end = 1.f;
+        p.voice.loop_point = 0.4f;
+        p.voice.loop_mode = sg::LoopMode::PingPong;
+        p.voice.amp_mode = sg::AmpEnvMode::Adsr;
+        p.voice.amp_sustain = 1.f;
+        p.sync_edit_to_voice();
+        lp.pad_press_sample(0, 1.f);
+        assert(p.voices[sg::k_clip_voices].active());
+        // Run long enough to hit the end and reverse — still active (not one-shot).
+        float peak = render_peak(lp, 44100);
+        assert(std::isfinite(peak) && peak > 1e-5f);
+        assert(p.voices[sg::k_clip_voices].active());
+
+        p.voice.loop_mode = sg::LoopMode::Wrap;
+        p.sync_edit_to_voice();
+        peak = render_peak(lp, 22050);
+        assert(p.voices[sg::k_clip_voices].active());
+
+        p.voice.loop_mode = sg::LoopMode::Scrub;
+        p.voice.loop_length_ms = 30.f;
+        p.sync_edit_to_voice();
+        peak = render_peak(lp, 22050);
+        assert(p.voices[sg::k_clip_voices].active());
+        assert(peak > 1e-5f);
+    }
+
+    // Stock-style knob automation: Record writes playhead step; Erase clears param.
+    {
+        Engine aut;
+        aut.audio_opened(44100);
+        aut.service_loads();
+        aut.enter_seq_mode();
+        aut.clock.set_running(true);
+        aut.pads[0].clip.playing = true;
+        aut.pads[0].clip.step_index = 3;
+        aut.toggle_auto_record();
+        assert(aut.auto_record.load());
+        aut.record_auto(sg::AutoStart, 0.25f);
+        assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoStart));
+        assert(std::fabs(aut.pads[0].clip.steps[3].start - 0.25f) < 1e-4f);
+        aut.record_auto(sg::AutoLoop, 0.33f);
+        assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoLoop));
+        aut.request_erase_auto(sg::AutoStart);
+        assert(aut.erase_auto_param.load() == int(sg::AutoStart));
+        aut.confirm_erase_auto();
+        assert(!aut.pads[0].clip.steps[3].has_auto(sg::AutoStart));
+        assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoLoop));
+    }
+
     std::cout << "OK test_seq_mode\n";
     return 0;
 }

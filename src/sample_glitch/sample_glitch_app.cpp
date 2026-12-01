@@ -171,12 +171,12 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     if (button == SurfaceButton::Erase) {
         erase_held_ = pressed;
         if (!pressed) return;
-        // Ash: Erase alone reserved. Only Erase+SEQ clears focused lane.
+        // Erase+SEQ clears lane. Erase+knob clears that param's automation (prompt).
         if (seq_held_) {
             engine_.clear_focused_lane();
             return;
         }
-        engine_.set_status("Erase reserved · hold SEQ + Erase clears lane");
+        engine_.set_status("Erase+knob = clear auto · Erase+SEQ = clear lane");
         return;
     }
     if (button == SurfaceButton::Seq) {
@@ -259,6 +259,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     case B::TopLeft: // B1
         // Browser: no Up/Enter/Load soft chrome — softs exit back to SAMPLE.
         if (page == sg::PadPage::Browser) engine_.enter_sample_mode();
+        else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
         else if (page == sg::PadPage::Project) engine_.save_project();
         else if (engine_.in_seq_mode()) engine_.apply_seq_soft(0);
         else if (shift) engine_.apply_sample_shift_soft(0);
@@ -266,6 +267,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         break;
     case B::TopMiddle: // B2
         if (page == sg::PadPage::Browser) engine_.enter_sample_mode();
+        else if (engine_.erase_auto_param.load() >= 0) engine_.confirm_erase_auto();
         else if (page == sg::PadPage::Project) engine_.load_project();
         else if (engine_.in_seq_mode()) engine_.apply_seq_soft(1);
         else if (shift) engine_.apply_sample_shift_soft(1);
@@ -274,6 +276,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     case B::TopRight: // B3
         if (page == sg::PadPage::Project) engine_.new_project();
         else if (page == sg::PadPage::Browser) engine_.enter_sample_mode();
+        else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
         else if (engine_.in_seq_mode()) engine_.apply_seq_soft(2);
         else if (shift) engine_.apply_sample_shift_soft(2);
         else engine_.apply_sample_soft(2);
@@ -302,8 +305,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         engine_.set_status("SAMPLE REC → import (record DSP not in slice)");
         break;
     case B::SeqRecord:
-        engine_.enter_seq_mode();
-        engine_.set_status("SEQ REC → SEQ grid (no record DSP)");
+        // Stock: Record above Play arms knob automation while sequence plays.
+        engine_.toggle_auto_record();
         break;
     default:
         break;
@@ -357,6 +360,79 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         push_live();
     };
     auto discrete5 = [](float t) { return std::clamp(int(t * 4.999f), 0, 4); };
+    auto auto_for_knob = [&](SurfaceControl c) -> int {
+        // Map active page + knob → AutoParam, or -1 if not recorded.
+        if (page == sg::PadPage::Trim || page == sg::PadPage::Chop) {
+            if (c == SurfaceControl::K1) return int(sg::AutoStart);
+            if (c == SurfaceControl::K2) return int(sg::AutoEnd);
+            if (c == SurfaceControl::K3 && page == sg::PadPage::Trim) return int(sg::AutoLoop);
+            return -1;
+        }
+        if (page == sg::PadPage::Envs) {
+            if (shift) {
+                if (c == SurfaceControl::K2) return int(sg::AutoAmpSus);
+                if (c == SurfaceControl::K3) return int(sg::AutoAmpRel);
+                return -1;
+            }
+            if (c == SurfaceControl::K1) return int(sg::AutoAmpAtk);
+            if (c == SurfaceControl::K2) return int(sg::AutoAmpDec);
+            if (c == SurfaceControl::K3) return int(sg::AutoAmpSus);
+            return -1;
+        }
+        if (page == sg::PadPage::Pitch && !shift) {
+            if (c == SurfaceControl::K1) return int(sg::AutoPitch);
+            if (c == SurfaceControl::K2) return int(sg::AutoFine);
+            if (c == SurfaceControl::K3) return int(sg::AutoOct);
+            return -1;
+        }
+        if (page == sg::PadPage::Filter) {
+            if (c == SurfaceControl::K1) return int(sg::AutoFiltCut);
+            if (c == SurfaceControl::K2) return int(sg::AutoFiltReso);
+            if (c == SurfaceControl::K3) return int(sg::AutoFiltAmt);
+            return -1;
+        }
+        if (page == sg::PadPage::FiltEnv) {
+            if (c == SurfaceControl::K1) return int(sg::AutoFiltAtk);
+            if (c == SurfaceControl::K2) return int(sg::AutoFiltDec);
+            return -1;
+        }
+        return -1;
+    };
+    auto value_for_auto = [&](sg::AutoParam ap) -> float {
+        switch (ap) {
+        case sg::AutoStart: return voice.start;
+        case sg::AutoEnd: return voice.end;
+        case sg::AutoLoop: return voice.loop_point;
+        case sg::AutoAmpAtk: return voice.amp_attack_ms;
+        case sg::AutoAmpDec: return voice.amp_decay_ms;
+        case sg::AutoAmpSus: return voice.amp_sustain;
+        case sg::AutoAmpRel: return voice.amp_release_ms;
+        case sg::AutoPitch: return voice.transpose_semitones;
+        case sg::AutoFine: return voice.fine_cents;
+        case sg::AutoOct: return voice.octave;
+        case sg::AutoFiltCut: return voice.filter_base;
+        case sg::AutoFiltReso: return voice.filter_reso;
+        case sg::AutoFiltAmt: return voice.filter_amount;
+        case sg::AutoFiltAtk: return voice.filter_attack_ms;
+        case sg::AutoFiltDec: return voice.filter_decay_ms;
+        case sg::AutoFiltSus: return voice.filter_sustain;
+        default: return 0.f;
+        }
+    };
+    auto record_if = [&](SurfaceControl c) {
+        const int ap = auto_for_knob(c);
+        if (ap < 0) return;
+        engine_.record_auto(sg::AutoParam(ap), value_for_auto(sg::AutoParam(ap)));
+    };
+
+    // Stock Erase+knob: prompt to clear that parameter's automation.
+    if (erase_held_ && (control == SurfaceControl::K1 || control == SurfaceControl::K2
+                         || control == SurfaceControl::K3)) {
+        const int ap = auto_for_knob(control);
+        if (ap >= 0) engine_.request_erase_auto(sg::AutoParam(ap));
+        else engine_.set_status("No automation on this knob");
+        return;
+    }
 
     // Stock Shift+K secondaries (Trim zoom, Amp Decay-From, Filter depth hints).
     if (!seq_mode && shift && page != sg::PadPage::Global
@@ -381,12 +457,14 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             if (control == SurfaceControl::K2) {
                 voice.amp_sustain = t;
                 push_live();
+                engine_.record_auto(sg::AutoAmpSus, voice.amp_sustain);
                 engine_.set_status("Sustain");
                 return;
             }
             if (control == SurfaceControl::K3) {
                 voice.amp_release_ms = 5.f + t * 900.f;
                 push_live();
+                engine_.record_auto(sg::AutoAmpRel, voice.amp_release_ms);
                 engine_.set_status("Release");
                 return;
             }
@@ -485,6 +563,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             set_start(t);
             break;
         }
+        record_if(control);
     } else if (control == SurfaceControl::K2) {
         float t = input.value / 127.f;
         if (page == sg::PadPage::Global) {
@@ -527,7 +606,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             if (voice.loop_mode == sg::LoopMode::Scrub && voice.loop_length_ms <= 0.f)
                 voice.loop_length_ms = 40.f;
             push_live();
-            engine_.set_status(std::string("LOOP ") + sg::loop_mode_name(voice.loop_mode));
+            engine_.set_status(sg::loop_mode_name(voice.loop_mode));
             break;
         case sg::PadPage::Filter:
             voice.filter_reso = t;
@@ -547,6 +626,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             set_end(t);
             break;
         }
+        record_if(control);
     } else if (control == SurfaceControl::K3) {
         float t = input.value / 127.f;
         if (seq_mode) {
@@ -623,6 +703,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             push_live();
             break;
         }
+        record_if(control);
     } else if (control == SurfaceControl::Fader) {
         pad.level = input.value / 127.f;
         push_live();
@@ -640,6 +721,8 @@ void SampleGlitchApp::lights(SurfaceLights& lights, Clock::time_point) {
                   engine_.clock.running() ? ButtonLight::Bright : ButtonLight::Dim);
     lights.button(SurfaceButton::Stop,
                   engine_.clock.running() ? ButtonLight::Dim : ButtonLight::Bright);
+    lights.button(SurfaceButton::SeqRecord,
+                  engine_.auto_record.load() ? ButtonLight::Bright : ButtonLight::Dim);
 
     for (unsigned pad = 0; pad < 16; ++pad) {
         if (pad >= sg::k_num_pads) { lights.pad(pad, Rgb {}); continue; }
@@ -887,11 +970,11 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
     }
 
     if (page == sg::PadPage::Launch || page == sg::PadPage::Chop) {
-        // One highlighted sample-loop mode (Loop button cycle) — not mashed with launch.
+        // One highlighted sample-loop mode — never “loop one shot”.
         g.setColour(juce::Colour(0xfff0a030));
         g.fillRoundedRectangle(18.f, 112.f, 284.f, 36.f, 4.f);
         g.setColour(juce::Colour(0xff1a1410));
-        g.setFont(22.0f);
+        g.setFont(20.0f);
         g.drawText(sg::loop_mode_name(voice.loop_mode), 18, 112, 284, 36,
                    juce::Justification::centred, false);
         g.setColour(juce::Colour(0xffa8c4e8));
@@ -927,9 +1010,12 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
     g.drawText(play_mode, 18, 112, 284, 40, juce::Justification::centred, false);
     g.setColour(juce::Colour(0xffcbbba8));
     g.setFont(14.0f);
-    char loop_line[48];
-    std::snprintf(loop_line, sizeof(loop_line), "LOOP  %s", sg::loop_mode_name(voice.loop_mode));
-    g.drawText(loop_line, 18, 160, 284, 18, juce::Justification::centred, false);
+    g.drawText(sg::loop_mode_name(voice.loop_mode), 18, 160, 284, 18, juce::Justification::centred, false);
+    if (engine_.auto_record.load()) {
+        g.setColour(juce::Colour(0xffe85d4c));
+        g.setFont(12.0f);
+        g.drawText("REC AUTO", 230, 104, 78, 14, juce::Justification::centredRight, false);
+    }
 }
 
 void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {

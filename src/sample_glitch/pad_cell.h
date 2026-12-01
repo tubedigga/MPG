@@ -180,10 +180,53 @@ inline void format_sample_column_chip(char* out, size_t n, unsigned soft_index, 
     std::snprintf(out, n, "%s\n%s", sample_soft_chip(page), dots);
 }
 
-// Per-step locks override pad defaults when set (Ash: unlocked steps use pad defaults).
+// Per-step automation / locks (stock Record while seq plays). Unlocked = pad default.
+enum AutoParam : uint8_t {
+    AutoStart = 0,
+    AutoEnd,
+    AutoLoop,
+    AutoAmpAtk,
+    AutoAmpDec,
+    AutoAmpSus,
+    AutoAmpRel,
+    AutoPitch,
+    AutoFine,
+    AutoOct,
+    AutoFiltCut,
+    AutoFiltReso,
+    AutoFiltAmt,
+    AutoFiltAtk,
+    AutoFiltDec,
+    AutoFiltSus,
+    AutoCount
+};
+
+inline const char* auto_param_name(AutoParam p) {
+    switch (p) {
+    case AutoStart: return "START";
+    case AutoEnd: return "END";
+    case AutoLoop: return "LOOP PT";
+    case AutoAmpAtk: return "ATK";
+    case AutoAmpDec: return "DEC";
+    case AutoAmpSus: return "SUS";
+    case AutoAmpRel: return "REL";
+    case AutoPitch: return "SEM";
+    case AutoFine: return "FIN";
+    case AutoOct: return "OCT";
+    case AutoFiltCut: return "CUT";
+    case AutoFiltReso: return "RES";
+    case AutoFiltAmt: return "DEP";
+    case AutoFiltAtk: return "F ATK";
+    case AutoFiltDec: return "F DEC";
+    case AutoFiltSus: return "F SUS";
+    default: return "?";
+    }
+}
+
 struct SeqStep {
     bool on = false;
     float velocity = 1.f;
+    // Legacy bool locks (still used by older LOCK soft-tool path).
     bool lock_start = false;
     bool lock_end = false;
     bool lock_pitch = false;
@@ -194,6 +237,67 @@ struct SeqStep {
     float pitch = 0.f;
     float amp_loop_ms = 60.f;
     float filter_base = 1.f;
+    // Stock-style automation mask + values (Record while playing).
+    uint32_t auto_mask = 0;
+    float loop_point = 0.f;
+    float amp_attack_ms = 1.f;
+    float amp_decay_ms = 80.f;
+    float amp_sustain = 0.85f;
+    float amp_release_ms = 40.f;
+    float fine_cents = 0.f;
+    float octave = 0.f;
+    float filter_reso = 0.2f;
+    float filter_amount = 0.f;
+    float filter_attack_ms = 5.f;
+    float filter_decay_ms = 100.f;
+    float filter_sustain = 0.5f;
+
+    bool has_auto(AutoParam p) const { return (auto_mask & (1u << unsigned(p))) != 0; }
+    void set_auto(AutoParam p, float v) {
+        auto_mask |= (1u << unsigned(p));
+        switch (p) {
+        case AutoStart: start = v; lock_start = true; break;
+        case AutoEnd: end = v; lock_end = true; break;
+        case AutoLoop: loop_point = v; break;
+        case AutoAmpAtk: amp_attack_ms = v; lock_amp = true; break;
+        case AutoAmpDec: amp_decay_ms = v; lock_amp = true; break;
+        case AutoAmpSus: amp_sustain = v; lock_amp = true; break;
+        case AutoAmpRel: amp_release_ms = v; lock_amp = true; break;
+        case AutoPitch: pitch = v; lock_pitch = true; break;
+        case AutoFine: fine_cents = v; lock_pitch = true; break;
+        case AutoOct: octave = v; lock_pitch = true; break;
+        case AutoFiltCut: filter_base = v; lock_filt = true; break;
+        case AutoFiltReso: filter_reso = v; lock_filt = true; break;
+        case AutoFiltAmt: filter_amount = v; lock_filt = true; break;
+        case AutoFiltAtk: filter_attack_ms = v; lock_filt = true; break;
+        case AutoFiltDec: filter_decay_ms = v; lock_filt = true; break;
+        case AutoFiltSus: filter_sustain = v; lock_filt = true; break;
+        default: break;
+        }
+    }
+    void clear_auto(AutoParam p) {
+        auto_mask &= ~(1u << unsigned(p));
+        switch (p) {
+        case AutoStart: lock_start = false; break;
+        case AutoEnd: lock_end = false; break;
+        case AutoPitch: case AutoFine: case AutoOct:
+            if (!has_auto(AutoPitch) && !has_auto(AutoFine) && !has_auto(AutoOct))
+                lock_pitch = false;
+            break;
+        case AutoAmpAtk: case AutoAmpDec: case AutoAmpSus: case AutoAmpRel:
+            if (!has_auto(AutoAmpAtk) && !has_auto(AutoAmpDec)
+                && !has_auto(AutoAmpSus) && !has_auto(AutoAmpRel))
+                lock_amp = false;
+            break;
+        case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
+        case AutoFiltAtk: case AutoFiltDec: case AutoFiltSus:
+            if (!has_auto(AutoFiltCut) && !has_auto(AutoFiltReso) && !has_auto(AutoFiltAmt)
+                && !has_auto(AutoFiltAtk) && !has_auto(AutoFiltDec) && !has_auto(AutoFiltSus))
+                lock_filt = false;
+            break;
+        default: break;
+        }
+    }
 };
 
 struct ClipLane {
@@ -304,18 +408,34 @@ inline PadPage cycle_focus_page(PadPage page) {
 }
 
 inline VoiceParams apply_step_locks(VoiceParams base, const SeqStep& st) {
-    if (st.lock_start) base.start = st.start;
-    if (st.lock_end) base.end = st.end;
-    if (st.lock_pitch) base.transpose_semitones = st.pitch;
-    if (st.lock_amp) {
+    // Prefer explicit auto_mask; fall back to legacy lock_* flags.
+    if (st.has_auto(AutoStart) || st.lock_start) base.start = st.start;
+    if (st.has_auto(AutoEnd) || st.lock_end) base.end = st.end;
+    if (st.has_auto(AutoLoop)) base.loop_point = st.loop_point;
+    if (st.has_auto(AutoPitch) || st.lock_pitch) base.transpose_semitones = st.pitch;
+    if (st.has_auto(AutoFine)) base.fine_cents = st.fine_cents;
+    if (st.has_auto(AutoOct)) base.octave = st.octave;
+    if (st.has_auto(AutoAmpAtk)) base.amp_attack_ms = st.amp_attack_ms;
+    if (st.has_auto(AutoAmpDec)) base.amp_decay_ms = st.amp_decay_ms;
+    if (st.has_auto(AutoAmpSus)) base.amp_sustain = st.amp_sustain;
+    if (st.has_auto(AutoAmpRel)) base.amp_release_ms = st.amp_release_ms;
+    if (st.lock_amp && !st.has_auto(AutoAmpAtk) && !st.has_auto(AutoAmpDec)
+        && !st.has_auto(AutoAmpSus) && !st.has_auto(AutoAmpRel)) {
+        // Legacy LOCK soft-tool: only amp_loop_ms.
         base.amp_mode = AmpEnvMode::LoopAd;
         base.amp_loop_ms = st.amp_loop_ms;
     }
-    if (st.lock_filt) {
-        base.filter_mode = FilterEnvMode::LoopAd;
-        base.filter_base = st.filter_base;
-        if (base.filter_amount < 0.25f) base.filter_amount = 0.7f;
-    }
+    if (st.has_auto(AutoFiltCut) || st.lock_filt) base.filter_base = st.filter_base;
+    if (st.has_auto(AutoFiltReso)) base.filter_reso = st.filter_reso;
+    if (st.has_auto(AutoFiltAmt)) base.filter_amount = st.filter_amount;
+    if (st.has_auto(AutoFiltAtk)) base.filter_attack_ms = st.filter_attack_ms;
+    if (st.has_auto(AutoFiltDec)) base.filter_decay_ms = st.filter_decay_ms;
+    if (st.has_auto(AutoFiltSus)) base.filter_sustain = st.filter_sustain;
+    if (st.lock_filt && !st.has_auto(AutoFiltCut) && base.filter_amount < 0.25f)
+        base.filter_amount = 0.7f;
+    if ((st.lock_filt || st.has_auto(AutoFiltCut) || st.has_auto(AutoFiltAmt))
+        && base.filter_mode == FilterEnvMode::Off)
+        base.filter_mode = FilterEnvMode::Adsr;
     return base;
 }
 

@@ -339,8 +339,16 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
                     p.clip.step_index = step;
                     // Const access only — never ensure_length on the audio thread.
                     const auto& st = lane.step_at(step);
-                    // Clip pool only — SAMPLE audition voices keep ringing over the clip.
-                    if (st.on) p.trigger_clip(st.velocity, sr, &st);
+                    if (st.on) {
+                        p.trigger_clip(st.velocity, sr, &st);
+                    } else if (st.auto_mask != 0 || st.lock_start || st.lock_end
+                               || st.lock_pitch || st.lock_amp || st.lock_filt) {
+                        // Automation continues under ringing voices without retrigger.
+                        VoiceParams live = apply_step_locks(p.voice, st);
+                        for (auto& v : p.voices) {
+                            if (v.active()) v.live_params(live);
+                        }
+                    }
                 }
             }
         }
@@ -653,7 +661,71 @@ void Engine::cycle_sample_loop(int pad_index) {
         v.loop_length_ms = 40.f;
     // Live param push only — no note_on / choke / amp or launch latch.
     p.sync_edit_to_voice();
-    set_status(std::string("LOOP ") + loop_mode_name(v.loop_mode));
+    set_status(loop_mode_name(v.loop_mode));
+}
+
+void Engine::toggle_auto_record() {
+    const bool on = !auto_record.load();
+    auto_record.store(on);
+    erase_auto_param.store(-1);
+    if (on) {
+        enter_seq_mode();
+        set_status("REC AUTO — turn knobs while clip plays");
+    } else {
+        set_status("REC AUTO off");
+    }
+}
+
+void Engine::record_auto(AutoParam param, float value) {
+    if (!auto_record.load()) return;
+    auto& p = focus();
+    if (!p.clip.playing || !clock.running()) return;
+    const unsigned step = p.clip.step_index;
+    if (step >= p.clip.safe_length()) return;
+    p.clip.steps[step].set_auto(param, value);
+    // Live push so automation is audible immediately without retrigger.
+    apply_playhead_automation(p);
+}
+
+void Engine::request_erase_auto(AutoParam param) {
+    erase_auto_param.store(int(param));
+    set_status(std::string("Erase ") + auto_param_name(param) + " auto? B2=YES B3=NO");
+}
+
+void Engine::confirm_erase_auto() {
+    const int p = erase_auto_param.load();
+    if (p < 0 || p >= int(AutoCount)) {
+        erase_auto_param.store(-1);
+        return;
+    }
+    clear_auto_param(focused.load(), AutoParam(p));
+    erase_auto_param.store(-1);
+    set_status(std::string("Erased ") + auto_param_name(AutoParam(p)) + " automation");
+}
+
+void Engine::cancel_erase_auto() {
+    if (erase_auto_param.load() < 0) return;
+    erase_auto_param.store(-1);
+    set_status("Erase cancelled");
+}
+
+void Engine::clear_auto_param(int pad_index, AutoParam param) {
+    auto& p = pad(pad_index);
+    const unsigned len = p.clip.safe_length();
+    for (unsigned i = 0; i < len; ++i)
+        p.clip.steps[i].clear_auto(param);
+    apply_playhead_automation(p);
+}
+
+void Engine::apply_playhead_automation(PadCell& p) {
+    // Merge current step locks into pad voice for sounding voices — no note_on.
+    const unsigned step = p.clip.step_index;
+    VoiceParams params = p.voice;
+    if (p.clip.playing && step < p.clip.safe_length())
+        params = apply_step_locks(params, p.clip.steps[step]);
+    for (auto& v : p.voices) {
+        if (v.active()) v.live_params(params);
+    }
 }
 
 void Engine::clamp_seq_cursor() {
