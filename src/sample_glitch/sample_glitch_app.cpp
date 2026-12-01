@@ -692,8 +692,8 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             engine_.set_status("PitchEnv attack");
             break;
         case sg::PadPage::Launch:
-            // Play page: pad level (ONE SHOT/NOTE ON is Shift+Chop — not a buried knob).
-            pad.level = t;
+            // Play dropped — legacy maps to Tune semi.
+            voice.transpose_semitones = (t - 0.5f) * 24.f;
             push_live();
             break;
         case sg::PadPage::Filter:
@@ -759,10 +759,9 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             engine_.set_status("PitchEnv decay");
             break;
         case sg::PadPage::Launch:
-            // Play is pad launch / quant — not a second sample-loop editor (Ash).
-            pad.launch_quant = sg::LaunchQuant(std::min(5, int(t * 6.f)));
-            pad.use_global_quant = false;
-            engine_.set_status(std::string("quant ") + sg::quant_name(pad.launch_quant));
+            // Play dropped — legacy maps to Tune fine.
+            voice.fine_cents = (t - 0.5f) * 200.f;
+            push_live();
             break;
         case sg::PadPage::Filter:
             voice.filter_reso = t;
@@ -832,8 +831,9 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             engine_.set_status("PitchEnv sustain");
             break;
         case sg::PadPage::Launch:
-            pad.use_global_quant = t >= 0.5f;
-            engine_.set_status(pad.use_global_quant ? "quant GLOBAL" : "quant LOCAL");
+            // Play dropped — legacy maps to Tune octave.
+            voice.octave = std::clamp(std::round((t - 0.5f) * 12.f), -6.f, 6.f);
+            push_live();
             break;
         case sg::PadPage::Filter:
             // K3 = Env Depth (not “loop”). 0 → static cutoff; up → FiltEnv amount.
@@ -1218,41 +1218,21 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
         return;
     }
 
-    if (page == sg::PadPage::Launch) {
-        // Play: small pad-launch cue only — no giant mid block / no second loop editor (Ash).
-        g.setColour(pad.sample_note_on ? juce::Colour(0xff3b82f6) : juce::Colour(0xfff5d000));
-        g.setFont(14.0f);
-        g.drawText(pad.sample_note_on ? "NOTE ON" : "ONE SHOT", 8, 48, 160, 18,
-                   juce::Justification::centredLeft, false);
-        g.setColour(juce::Colour(0xff8aa0b8));
-        g.setFont(11.0f);
-        g.drawText("Shift+Chop", 200, 48, 112, 18, juce::Justification::centredRight, false);
-        if (engine_.auto_record.load()) {
-            g.setColour(juce::Colour(0xffef4444));
-            g.setFont(10.0f);
-            g.drawText("REC", 280, 66, 30, 12, juce::Justification::centredRight, false);
-        }
-        return;
-    }
-
-    if (page == sg::PadPage::Pitch || page == sg::PadPage::PitchEnv) {
-        // Mid = pitch-env graph (not duplicated SEM/FIN/OCT). Larger on PitchEnv page.
-        const bool large = page == sg::PadPage::PitchEnv;
-        const int well_y = large ? 70 : 100;
-        const int well_h = large ? 120 : 90;
+    if (page == sg::PadPage::Pitch || page == sg::PadPage::PitchEnv
+        || page == sg::PadPage::Launch) {
+        // Both Tune pages: mid = pitch-env graph like amp (Ash). Never SEM/FIN/OCT dump.
+        // Play page dropped — legacy Launch draws the same Tune mid.
         g.setColour(juce::Colour(0xff141c28));
-        g.fillRoundedRectangle(8.f, float(well_y), 304.f, float(well_h), 4.f);
+        g.fillRoundedRectangle(8.f, 100.f, 304.f, 90.f, 4.f);
         g.setColour(juce::Colour(0xff3b82f6));
-        g.fillRect(8, well_y, 4, well_h);
-        const int gx = 16, gy = large ? 78 : 106;
-        const int gw = 292, gh = large ? 100 : 62;
-        draw_pitch_env_graph(g, gx, gy, gw, gh,
+        g.fillRect(8, 100, 4, 90);
+        draw_pitch_env_graph(g, 16, 106, 292, 62,
                              voice.pitch_env_attack_ms, voice.pitch_env_decay_ms,
                              voice.pitch_env_sustain, voice.pitch_env_amount,
                              voice.pitch_env_mode == sg::PitchEnvMode::Loop);
         g.setColour(juce::Colour(0xffe8eef8));
-        g.setFont(13.0f);
-        g.drawText(sg::pitch_env_name(voice.pitch_env_mode), 16, large ? 182 : 170, 292, 16,
+        g.setFont(14.0f);
+        g.drawText(sg::pitch_env_name(voice.pitch_env_mode), 16, 170, 292, 16,
                    juce::Justification::centred, false);
         return;
     }
@@ -1457,18 +1437,16 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
     std::snprintf(pads_run, sizeof(pads_run), "P%d  %d bpm", focus + 1, int(engine_.clock.tempo()));
     g.drawText(pads_run, 8, 32, 304, 14, juce::Justification::centredLeft, false);
 
-    // Trim/Chop/Play: big wave (Chop/Play mid cleared of giant blocks). Mix: shrink for VU.
-    // PitchEnv: skip wave — large pitch-env graph owns mid.
+    // Trim/Chop: big wave. Mix: shrink for VU. Tune/PitchEnv: no wave — mid graph owns it.
     if (page == sg::PadPage::Chop) {
         draw_waveform(g, 8, 48, 304, 140); // chops later; wave owns the page now
-    } else if (page == sg::PadPage::Launch) {
-        draw_waveform(g, 8, 70, 304, 118); // Play: useful wave + small launch cue
     } else if (page == sg::PadPage::Trim) {
         draw_waveform(g, 8, 48, 304, 100);
     } else if (page == sg::PadPage::Mix) {
         draw_waveform(g, 8, 48, 304, 26);
-    } else if (page == sg::PadPage::PitchEnv) {
-        // no wave — graph below
+    } else if (page == sg::PadPage::Pitch || page == sg::PadPage::PitchEnv
+               || page == sg::PadPage::Launch) {
+        // no wave — pitch-env graph in mid; SEM/FIN/OCT only above knobs
     } else {
         draw_waveform(g, 8, 48, 304, 48);
     }
@@ -1496,12 +1474,15 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
         }
         break;
     case sg::PadPage::Pitch:
+    case sg::PadPage::Launch: // legacy Play → Tune knobs
+        // Values only above knobs — mid is the pitch-env graph (Ash).
         std::snprintf(k1, sizeof(k1), "SEM\n%+.0f", double(voice.transpose_semitones));
         std::snprintf(k2, sizeof(k2), "FIN\n%+.0f", double(voice.fine_cents));
         std::snprintf(k3, sizeof(k3), "OCT\n%+.0f", double(voice.octave));
         break;
     case sg::PadPage::PitchEnv:
         if (shift) {
+            // Shift on pitch env = amount / loop on-off / loop ms (Ash).
             std::snprintf(k1, sizeof(k1), "AMT\n%+.0f", double(voice.pitch_env_amount));
             std::snprintf(k2, sizeof(k2), "LOOP\n%s",
                           voice.pitch_env_mode == sg::PitchEnvMode::Loop ? "ON" : "OFF");
@@ -1511,12 +1492,6 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
             std::snprintf(k2, sizeof(k2), "DEC\n%dms", int(voice.pitch_env_decay_ms));
             std::snprintf(k3, sizeof(k3), "SUS\n%.0f%%", double(voice.pitch_env_sustain * 100.f));
         }
-        break;
-    case sg::PadPage::Launch:
-        // Level + quant only — sample loop stays on Trim / Loop button (Ash).
-        std::snprintf(k1, sizeof(k1), "LVL\n%.2f", double(pad.level));
-        std::snprintf(k2, sizeof(k2), "QNT\n%s", sg::quant_name(pad.launch_quant));
-        std::snprintf(k3, sizeof(k3), "GLB\n%s", pad.use_global_quant ? "ON" : "OFF");
         break;
     case sg::PadPage::Filter:
         std::snprintf(k1, sizeof(k1), "CUT\n%.0f%%", double(voice.filter_base * 100.f));

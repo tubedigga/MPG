@@ -197,7 +197,7 @@ int main() {
         assert(sounding == 1);
         assert(live.pads[0].clip.playing);
 
-        // Soft columns: B1 Trim/Mix/Env · B2 Tune/PitchEnv/Play · B3 Filter/FiltEnv.
+        // Soft columns: B1 Trim/Mix/Env · B2 Tune/PitchEnv (Play dropped) · B3 Filter/FiltEnv.
         live.apply_sample_soft(0); // already on col0 Trim → cycle to Mix
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Mix);
         live.apply_sample_soft(0);
@@ -206,8 +206,8 @@ int main() {
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
         live.apply_sample_soft(1); // 2nd press = PitchEnv (not Shift)
         assert(SampleSub(live.sample_sub.load()) == SampleSub::PitchEnv);
-        live.apply_sample_soft(1); // 3rd = Play
-        assert(SampleSub(live.sample_sub.load()) == SampleSub::Launch);
+        live.apply_sample_soft(1); // wrap back to Tune (no Play page)
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
         live.apply_sample_soft(2);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Filter);
         live.apply_sample_soft(2);
@@ -219,8 +219,11 @@ int main() {
         live.apply_sample_shift_soft(1);
         assert(live.focus().sample_note_on == note_before);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch
-               || SampleSub(live.sample_sub.load()) == SampleSub::PitchEnv
-               || SampleSub(live.sample_sub.load()) == SampleSub::Launch);
+               || SampleSub(live.sample_sub.load()) == SampleSub::PitchEnv);
+        // Legacy Launch soft maps to Tune.
+        live.set_sample_sub(SampleSub::Launch);
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
+        assert(sg::PadPage(live.page.load()) == sg::PadPage::Pitch);
         live.enter_chop_page();
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Chop);
         live.enter_chop_page(); // toggle off
@@ -277,8 +280,10 @@ int main() {
         assert(std::string(chip).find("AMP") != std::string::npos);
         sg::format_sample_column_chip(chip, sizeof(chip), 1, 1);
         assert(std::string(chip).find("PENV") != std::string::npos);
-        sg::format_sample_column_chip(chip, sizeof(chip), 1, 2);
-        assert(std::string(chip).find("PLAY") != std::string::npos);
+        sg::format_sample_column_chip(chip, sizeof(chip), 1, 2); // wraps — still Tune/PENV only
+        assert(std::string(chip).find("PLAY") == std::string::npos);
+        assert(std::string(chip).find("TUNE") != std::string::npos
+               || std::string(chip).find("PENV") != std::string::npos);
     }
 
     // Pitch: semi + octave combine; pitch env drop is non-zero at note start.

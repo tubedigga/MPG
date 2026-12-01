@@ -645,6 +645,8 @@ void Engine::set_sample_sub(SampleSub sub) {
     primary.store(uint8_t(PrimaryMode::Sample));
     // Soft-page changes must not carry SEQ lock arm into SAMPLE sound design.
     lock_step.store(-1, std::memory_order_relaxed);
+    // Play page dropped — legacy Launch redirects to Tune (Ash).
+    if (sub == SampleSub::Launch) sub = SampleSub::Pitch;
     sample_sub.store(uint8_t(sub));
     page.store(uint8_t(page_for_sample_sub(sub)));
     // Keep soft-column indices coherent when jumped via CHOP / dedicated buttons.
@@ -654,7 +656,7 @@ void Engine::set_sample_sub(SampleSub sub) {
     case SampleSub::Env: soft_col0.store(2); soft_active_col.store(0); break;
     case SampleSub::Pitch: soft_col1.store(0); soft_active_col.store(1); break;
     case SampleSub::PitchEnv: soft_col1.store(1); soft_active_col.store(1); break;
-    case SampleSub::Launch: soft_col1.store(2); soft_active_col.store(1); break;
+    case SampleSub::Launch: soft_col1.store(0); soft_active_col.store(1); break;
     case SampleSub::Filter: soft_col2.store(0); soft_active_col.store(2); break;
     case SampleSub::FiltEnv: soft_col2.store(1); soft_active_col.store(2); break;
     case SampleSub::Chop: soft_active_col.store(0); break;
