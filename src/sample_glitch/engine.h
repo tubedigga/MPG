@@ -68,8 +68,8 @@ public:
     void refresh_card();
     void open_browser();
     void browser_up();
-    void browser_move(int delta); // scroll + queue preview of focused audio file
-    void browser_activate(); // wheel: enter folder or commit file onto focused pad
+    void browser_move(int delta); // scroll list only (no preview/load)
+    void browser_activate(); // wheel click: enter folder / .. OR load WAV onto pad
     void queue_load_file(int pad, const std::string& path);
     void queue_preview_file(int pad, const std::string& path);
     void queue_demo_if_empty();
@@ -159,6 +159,7 @@ public:
     std::atomic<int> seq_view {0};
 
 private:
+    void inject_browser_parent_row(); // ".." when below Samples/ (holds browser_lock)
     // Lock-free double-buffer status: MIDI is SCHED_FIFO; never block it on a mutex
     // held by the screen thread (priority-inversion / watchdog reboot candidate).
     std::atomic<unsigned> status_epoch_ {0};

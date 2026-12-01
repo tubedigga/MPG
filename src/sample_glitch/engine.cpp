@@ -84,6 +84,7 @@ void Engine::refresh_card() {
     const int old_cur = browser_cursor.load();
     // Never inject card-top root dump — Sample Select is Samples/-only.
     browser_entries = list_browser_folder(browser_folder, card, false);
+    inject_browser_parent_row();
     if (old_cur < 0 || old_cur >= int(browser_entries.size()))
         browser_cursor.store(0);
     else
@@ -96,88 +97,71 @@ void Engine::refresh_card() {
 }
 
 void Engine::open_browser() {
-    // Sample Select: straight into stock Samples/ (asterisk folder) — no soft-button hop.
+    // Sample Select: straight into stock Samples/. Wheel does nav — no soft chrome.
     {
         std::lock_guard<std::mutex> guard(browser_lock);
         card = discover_card();
         browser_root = card.default_folder.empty() ? card.card_top : card.default_folder;
         browser_folder = browser_root;
         browser_entries = list_browser_folder(browser_folder, card, false);
+        inject_browser_parent_row();
         browser_cursor.store(0);
         browser_dirty.store(false);
     }
     page.store(uint8_t(PadPage::Browser));
     const int focus = focused.load();
-    std::string where = browser_root;
-    std::string first_audio;
-    {
-        std::lock_guard<std::mutex> guard(browser_lock);
-        if (!card.card_top.empty() && where.rfind(card.card_top, 0) == 0
-            && where.size() > card.card_top.size())
-            where = where.substr(card.card_top.size() + 1);
-        // Cursor may land on a folder first (folders sort before files).
-        for (const auto& e : browser_entries) {
-            if (!e.is_folder) { first_audio = e.path; break; }
-        }
-    }
-    if (where.empty()) where = "Samples";
-    set_status("Sample Select → " + where + " → Pad " + std::to_string(focus + 1)
-               + " · wheel click = enter/load");
-    if (!first_audio.empty())
-        queue_preview_file(focus, first_audio);
+    set_status("Samples/ → Pad " + std::to_string(focus + 1)
+               + " · scroll list · click enter/load");
+}
+
+void Engine::inject_browser_parent_row() {
+    // Caller holds browser_lock. ".." for back-out when below Samples/ root.
+    if (browser_root.empty() || browser_folder.empty()) return;
+    if (browser_folder == browser_root) return;
+    BrowserEntry up;
+    up.path = std::filesystem::path(browser_folder).parent_path().string();
+    if (up.path.size() < browser_root.size() || up.path.rfind(browser_root, 0) != 0)
+        up.path = browser_root;
+    up.name = "..";
+    up.is_folder = true;
+    browser_entries.insert(browser_entries.begin(), std::move(up));
 }
 
 void Engine::browser_up() {
-    std::string preview_path;
-    {
-        std::lock_guard<std::mutex> guard(browser_lock);
-        if (browser_folder.empty()) return;
-        // Stay inside Samples/ — never climb to card top / projects dump.
-        if (!browser_root.empty() && browser_folder == browser_root) {
-            set_status("Samples/ root");
-            return;
-        }
-        auto parent = std::filesystem::path(browser_folder).parent_path().string();
-        if (!browser_root.empty()) {
-            if (parent.size() < browser_root.size()
-                || parent.rfind(browser_root, 0) != 0)
-                parent = browser_root;
-        }
-        browser_folder = parent.empty() ? browser_root : parent;
-        browser_entries = list_browser_folder(browser_folder, card, false);
-        browser_cursor.store(0);
-        set_status("up → " + std::filesystem::path(browser_folder).filename().string());
-        if (!browser_entries.empty() && !browser_entries.front().is_folder)
-            preview_path = browser_entries.front().path;
+    std::lock_guard<std::mutex> guard(browser_lock);
+    if (browser_folder.empty()) return;
+    if (!browser_root.empty() && browser_folder == browser_root) {
+        set_status("Samples/");
+        return;
     }
-    if (!preview_path.empty())
-        queue_preview_file(focused.load(), preview_path);
+    auto parent = std::filesystem::path(browser_folder).parent_path().string();
+    if (!browser_root.empty()) {
+        if (parent.size() < browser_root.size() || parent.rfind(browser_root, 0) != 0)
+            parent = browser_root;
+    }
+    browser_folder = parent.empty() ? browser_root : parent;
+    browser_entries = list_browser_folder(browser_folder, card, false);
+    inject_browser_parent_row();
+    browser_cursor.store(0);
+    set_status(browser_folder == browser_root
+                   ? "Samples/"
+                   : ("Samples/" + std::filesystem::path(browser_folder).filename().string()));
 }
 
 void Engine::browser_move(int delta) {
-    std::string preview_path;
-    {
-        std::lock_guard<std::mutex> guard(browser_lock);
-        if (browser_entries.empty()) return;
-        int n = int(browser_entries.size());
-        int cur = browser_cursor.load();
-        cur = (cur + delta) % n;
-        if (cur < 0) cur += n;
-        browser_cursor.store(cur);
-        if (cur >= 0 && cur < n && !browser_entries[size_t(cur)].is_folder)
-            preview_path = browser_entries[size_t(cur)].path;
-        else if (cur >= 0 && cur < n)
-            set_status(std::string("folder ") + browser_entries[size_t(cur)].name
-                       + " · wheel click to enter");
-    }
-    if (!preview_path.empty())
-        queue_preview_file(focused.load(), preview_path);
+    // Wheel scroll = list only. No preview/load (that was freezing nav on hardware).
+    std::lock_guard<std::mutex> guard(browser_lock);
+    if (browser_entries.empty()) return;
+    int n = int(browser_entries.size());
+    int cur = browser_cursor.load();
+    cur = (cur + delta) % n;
+    if (cur < 0) cur += n;
+    browser_cursor.store(cur);
 }
 
 void Engine::browser_activate() {
-    // Wheel click / soft LOAD: enter folder OR commit WAV/AIFF onto focused pad.
+    // Wheel click: ".." / folder → enter; WAV/AIFF → preview+assign to focused pad.
     BrowserEntry chosen;
-    std::string preview_path;
     bool entered_folder = false;
     {
         std::lock_guard<std::mutex> guard(browser_lock);
@@ -191,33 +175,36 @@ void Engine::browser_activate() {
             cur = 0;
         }
         chosen = browser_entries[size_t(cur)];
-        // Treat path as folder if flagged OR if it exists as a directory on disk
-        // (FAT mounts sometimes report oddly; never leave Ash stuck on a folder row).
         std::error_code ec;
-        const bool dir_on_disk = std::filesystem::is_directory(chosen.path, ec);
+        const bool dir_on_disk = !chosen.path.empty()
+            && std::filesystem::is_directory(chosen.path, ec);
         if (chosen.is_folder || dir_on_disk) {
-            browser_folder = chosen.path;
+            // Parent ".." or subfolder.
+            std::string next = chosen.path;
+            if (chosen.name == "..") {
+                next = std::filesystem::path(browser_folder).parent_path().string();
+                if (!browser_root.empty()
+                    && (next.size() < browser_root.size() || next.rfind(browser_root, 0) != 0))
+                    next = browser_root;
+            }
+            browser_folder = next.empty() ? browser_root : next;
             browser_entries = list_browser_folder(browser_folder, card, false);
+            inject_browser_parent_row();
             browser_cursor.store(0);
             entered_folder = true;
-            set_status(std::string("entered ") + chosen.name + " ("
-                       + std::to_string(browser_entries.size()) + ")");
-            for (const auto& e : browser_entries) {
-                if (!e.is_folder) { preview_path = e.path; break; }
-            }
+            set_status(chosen.name == ".."
+                           ? "Samples/"
+                           : (std::string("entered ") + chosen.name));
         }
     }
-    if (entered_folder) {
-        if (!preview_path.empty())
-            queue_preview_file(focused.load(), preview_path);
-        return;
-    }
+    if (entered_folder) return;
     if (chosen.path.empty() || chosen.is_folder) {
         set_status("cannot open selection");
         return;
     }
+    // Commit + short preview of the assigned file.
     queue_load_file(focused.load(), chosen.path);
-    set_sample_sub(SampleSub::Trim); // stock: load → SAMPLE trim
+    set_sample_sub(SampleSub::Trim);
 }
 
 void Engine::queue_load_file(int pad_index, const std::string& path) {
@@ -390,8 +377,8 @@ void Engine::pad_press(int pad_index, float velocity) {
 }
 
 void Engine::pad_press_sample(int pad_index, float velocity) {
-    // SAMPLE: mono-choke audition (one-shot / NOTE ON). Never starts/stops the sequencer.
-    // Polyphony deferred — fast hits must not stack/double.
+    // SAMPLE: mono-choke audition. Launch mode (ONE SHOT / NOTE ON) only controls
+    // gate-on-release — never mutates sample loop mode or amp envelope settings.
     if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
     focused.store(pad_index);
     auto& p = pads[size_t(pad_index)];
@@ -401,19 +388,10 @@ void Engine::pad_press_sample(int pad_index, float velocity) {
         set_status(p.name + " empty");
         return;
     }
-    if (p.sample_note_on) {
-        p.trigger_audition(velocity, sr, true);
-        set_status(p.name + " NOTE ON");
-        return;
-    }
-    // One-shot: snap amp for the sounding voice, then restore pad edit params.
-    VoiceParams saved = p.voice;
-    p.voice.amp_mode = AmpEnvMode::Adsr;
-    p.voice.amp_sustain = 0.f;
-    p.voice.amp_decay_ms = std::max(p.voice.amp_decay_ms, 120.f);
+    // Fire with pad voice as-is. ONE SHOT: pad_release will not note_off.
+    // NOTE ON: pad_release gates off. Sample LoopMode + amp_mode stay independent.
     p.trigger_audition(velocity, sr, true);
-    p.voice = saved;
-    set_status(p.name + " ONE SHOT");
+    set_status(p.name + (p.sample_note_on ? " NOTE ON" : " ONE SHOT"));
 }
 
 void Engine::pad_release(int pad_index) {
@@ -667,14 +645,15 @@ void Engine::cycle_launch_mode(int pad_index) {
 }
 
 void Engine::cycle_sample_loop(int pad_index) {
+    // Loop button: sample playback mode only. Never touches launch or amp env.
     auto& p = pad(pad_index);
     auto& v = p.voice;
     v.loop_mode = LoopMode((uint8_t(v.loop_mode) + 1) % 5);
     if (v.loop_mode == LoopMode::Scrub && v.loop_length_ms <= 0.f)
         v.loop_length_ms = 40.f;
-    // Live loop-mode change on sounding voices — no choke/restart.
+    // Live param push only — no note_on / choke / amp or launch latch.
     p.sync_edit_to_voice();
-    set_status(std::string("SAMPLE LOOP ") + loop_mode_name(v.loop_mode));
+    set_status(std::string("LOOP ") + loop_mode_name(v.loop_mode));
 }
 
 void Engine::clamp_seq_cursor() {

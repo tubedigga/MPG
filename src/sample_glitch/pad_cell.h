@@ -402,15 +402,17 @@ struct PadCell {
         voices[k_clip_voices].note_on(std::move(keep), voice, velocity, host_sr);
     }
 
-    // Browser preview: one-shot audition of a file without assigning the pad sample.
+    // Browser preview only — local params; never writes pad loop/amp/launch.
     void trigger_preview(std::shared_ptr<const LoadedSample> preview, float velocity,
                          unsigned host_sr) {
         if (!preview || !preview->ok()) return;
         VoiceParams params = voice;
-        params.amp_mode = AmpEnvMode::Adsr;
-        params.amp_sustain = 0.f;
-        params.amp_decay_ms = std::max(params.amp_decay_ms, 120.f);
         params.loop_mode = LoopMode::OneShot;
+        params.amp_mode = AmpEnvMode::Adsr;
+        params.amp_attack_ms = 1.f;
+        params.amp_decay_ms = 180.f;
+        params.amp_sustain = 0.f; // preview-only local copy
+        params.amp_release_ms = 40.f;
         for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
         voices[k_clip_voices].note_on(std::move(preview), params, velocity, host_sr);
     }

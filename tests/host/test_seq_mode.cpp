@@ -331,8 +331,83 @@ int main() {
         }
         br.browser_activate(); // queue load → leaves browser into Trim
         assert(sg::PadPage(br.page.load()) == sg::PadPage::Trim);
+
+        // Re-enter: scroll only (no pending preview), ".." back-out, independence.
+        br.open_browser();
+        br.browser_cursor.store(kicks_idx >= 0 ? kicks_idx : 0);
+        // Re-find Kicks after reopen (cursor 0 at root; no ".." at root).
+        {
+            std::lock_guard<std::mutex> guard(br.browser_lock);
+            kicks_idx = -1;
+            for (int i = 0; i < int(br.browser_entries.size()); ++i) {
+                if (br.browser_entries[size_t(i)].is_folder
+                    && br.browser_entries[size_t(i)].name == "Kicks")
+                    kicks_idx = i;
+            }
+        }
+        assert(kicks_idx >= 0);
+        br.browser_cursor.store(kicks_idx);
+        br.browser_activate();
+        {
+            std::lock_guard<std::mutex> guard(br.browser_lock);
+            assert(!br.browser_entries.empty());
+            assert(br.browser_entries.front().name == "..");
+        }
+        br.browser_move(1);
+        {
+            std::lock_guard<std::mutex> guard(br.load_lock);
+            assert(br.pending_load.kind != sg::LoadRequestKind::Preview);
+        }
+        br.browser_cursor.store(0); // ".."
+        br.browser_activate();
+        assert(br.browser_folder == br.browser_root);
         unsetenv("SAMPLE_GLITCH_CARD");
         fs::remove_all(root);
+    }
+
+    // Sample loop / launch / env loop must stay independent (no cross-latch).
+    {
+        Engine ind;
+        ind.audio_opened(44100);
+        ind.service_loads();
+        auto& p = ind.pads[0];
+        p.voice.loop_mode = sg::LoopMode::Forward;
+        p.voice.amp_mode = sg::AmpEnvMode::LoopFull;
+        p.voice.amp_sustain = 0.6f;
+        p.sample_note_on = false; // ONE SHOT launch
+        const auto loop_before = p.voice.loop_mode;
+        const auto amp_before = p.voice.amp_mode;
+        const float sus_before = p.voice.amp_sustain;
+        ind.pad_press_sample(0, 1.f);
+        assert(p.voice.loop_mode == loop_before);
+        assert(p.voice.amp_mode == amp_before);
+        assert(std::fabs(p.voice.amp_sustain - sus_before) < 1e-6f);
+        assert(!p.sample_note_on);
+
+        // Loop button cycles sample mode only.
+        ind.cycle_sample_loop(0);
+        assert(p.voice.loop_mode == sg::LoopMode::PingPong);
+        assert(p.voice.amp_mode == sg::AmpEnvMode::LoopFull);
+        assert(!p.sample_note_on);
+
+        // Forward keeps sounding under sustain (not a one-shot stop).
+        p.voice.loop_mode = sg::LoopMode::Forward;
+        p.voice.amp_mode = sg::AmpEnvMode::Adsr;
+        p.voice.amp_attack_ms = 1.f;
+        p.voice.amp_decay_ms = 20.f;
+        p.voice.amp_sustain = 0.8f;
+        p.voice.amp_release_ms = 40.f;
+        p.voice.start = 0.f;
+        p.voice.end = 1.f;
+        p.sync_edit_to_voice();
+        ind.pad_press_sample(0, 1.f);
+        assert(p.voices[sg::k_clip_voices].active());
+        // Past attack+decay (~20ms) into sustain — still active if Forward loops.
+        float mid = render_peak(ind, 44100 / 10); // 100ms
+        assert(std::isfinite(mid));
+        assert(p.voices[sg::k_clip_voices].active());
+        float later = render_peak(ind, 44100 / 5); // another 200ms
+        assert(later > 1e-4f); // still audible under sustain + Forward
     }
 
     std::cout << "OK test_seq_mode\n";
