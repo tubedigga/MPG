@@ -16,25 +16,32 @@ Engine::Engine() {
         pads[i].index = i;
         pads[i].name = "Pad " + std::to_string(i + 1);
         pads[i].clip.ensure_length(16);
-        // Seed a simple 4-on-the-floor-ish lane on pad 1; offbeat chatter on pad 2.
+        // Both pads start as audible micro-sound cells (Ash testable slice).
+        pads[i].voice.amp_mode = AmpEnvMode::LoopAd;
+        pads[i].voice.filter_mode = FilterEnvMode::LoopAd;
+        pads[i].voice.filter_amount = 0.75f;
         if (i == 0) {
             for (unsigned s = 0; s < 16; s += 4) pads[i].clip.steps[s].on = true;
             pads[i].launch_mode = LaunchMode::Toggle;
+            pads[i].voice.loop_mode = LoopMode::Forward;
+            pads[i].voice.amp_loop_ms = 35.f;       // snappy pump
+            pads[i].voice.filter_base = 0.55f;
+            pads[i].voice.filter_loop_ms = 55.f;
+            pads[i].voice.start = 0.f;
+            pads[i].voice.end = 0.45f;
         } else {
             pads[i].clip.steps[2].on = true;
             pads[i].clip.steps[6].on = true;
             pads[i].clip.steps[10].on = true;
             pads[i].clip.steps[14].on = true;
-            pads[i].launch_mode = LaunchMode::OneShot;
-            pads[i].voice.loop_mode = LoopMode::Forward;
-            pads[i].voice.amp_mode = AmpEnvMode::LoopAd;
-            pads[i].voice.amp_loop_ms = 45.f;
-            pads[i].voice.filter_mode = FilterEnvMode::LoopAd;
-            pads[i].voice.filter_base = 0.35f;
-            pads[i].voice.filter_amount = 0.8f;
-            pads[i].voice.filter_loop_ms = 70.f;
-            pads[i].voice.start = 0.05f;
-            pads[i].voice.end = 0.55f;
+            pads[i].launch_mode = LaunchMode::Toggle;
+            pads[i].voice.loop_mode = LoopMode::PingPong;
+            pads[i].voice.amp_loop_ms = 18.f;       // snappier
+            pads[i].voice.filter_base = 0.28f;
+            pads[i].voice.filter_loop_ms = 90.f;
+            pads[i].voice.start = 0.08f;
+            pads[i].voice.end = 0.42f;
+            pads[i].voice.transpose_semitones = 12.f;
         }
     }
     refresh_card();
@@ -297,16 +304,15 @@ std::string Engine::status_text() const {
 }
 
 void Engine::enter_sequencer_page() {
+    // Never stop transport or clip playback on mode change — edit notes live.
     page.store(uint8_t(PadPage::Sequencer));
-    // Stop clip sequencers so wheel/draw are not racing audio step triggers.
-    for (auto& p : pads) {
-        p.clip.playing = false;
-        p.clip.last_tick_step = -1;
-        p.clip_want_on = false;
-        p.release_all();
-    }
     clamp_seq_cursor();
-    set_status("seq — wheel moves step");
+    set_status("SEQ — clip keeps playing");
+}
+
+void Engine::enter_edit_page() {
+    page.store(uint8_t(PadPage::SampleEdit));
+    set_status("EDIT/CHOP — LOOP=sample loop · knobs labeled");
 }
 
 void Engine::half_length() {
@@ -321,7 +327,17 @@ void Engine::double_length() {
 void Engine::cycle_launch_mode(int pad_index) {
     auto& p = pad(pad_index);
     p.launch_mode = LaunchMode((uint8_t(p.launch_mode) + 1) % 3);
-    set_status(p.name + " " + launch_name(p.launch_mode));
+    set_status(std::string("LAUNCH ") + launch_name(p.launch_mode));
+}
+
+void Engine::cycle_sample_loop(int pad_index) {
+    auto& p = pad(pad_index);
+    auto& v = p.voice;
+    v.loop_mode = LoopMode((uint8_t(v.loop_mode) + 1) % 5);
+    if (v.loop_mode == LoopMode::Scrub && v.loop_length_ms <= 0.f)
+        v.loop_length_ms = 40.f;
+    p.sync_edit_to_voice();
+    set_status(std::string("SAMPLE LOOP ") + loop_mode_name(v.loop_mode));
 }
 
 void Engine::clamp_seq_cursor() {
@@ -381,7 +397,18 @@ void Engine::nudge_edit(int which, float delta) {
     if (which == 0) v.start = std::clamp(v.start + delta, 0.f, 1.f);
     else if (which == 1) v.end = std::clamp(v.end + delta, 0.f, 1.f);
     else if (which == 2) v.transpose_semitones = std::clamp(v.transpose_semitones + delta, -72.f, 72.f);
-    else if (which == 3) v.amp_loop_ms = std::clamp(v.amp_loop_ms + delta, 5.f, 2000.f);
+    else if (which == 3) {
+        v.amp_mode = AmpEnvMode::LoopAd;
+        v.amp_loop_ms = std::clamp(v.amp_loop_ms + delta, 5.f, 2000.f);
+    } else if (which == 4) {
+        v.filter_mode = FilterEnvMode::LoopAd;
+        v.filter_base = std::clamp(v.filter_base + delta, 0.f, 1.f);
+        if (v.filter_amount < 0.25f) v.filter_amount = 0.7f;
+    } else if (which == 5) {
+        v.filter_mode = FilterEnvMode::LoopAd;
+        v.filter_loop_ms = std::clamp(v.filter_loop_ms + delta, 5.f, 2000.f);
+        if (v.filter_amount < 0.25f) v.filter_amount = 0.7f;
+    }
     focus().sync_edit_to_voice();
 }
 

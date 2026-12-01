@@ -157,6 +157,64 @@ int main() {
         audio.join();
     }
 
+    // Ash UX: mode change never stops clip; extreme pitch; loop modes; env/filter.
+    {
+        Engine ux;
+        ux.audio_opened(44100);
+        ux.service_loads();
+        ux.clock.set_running(true);
+        ux.pads[0].clip.playing = true;
+        ux.pads[0].clip.step_index = 4;
+        const bool was_playing = ux.pads[0].clip.playing;
+        ux.enter_sequencer_page();
+        assert(PadPage(ux.page.load()) == PadPage::Sequencer);
+        assert(ux.pads[0].clip.playing == was_playing);
+        ux.enter_edit_page();
+        assert(PadPage(ux.page.load()) == PadPage::SampleEdit);
+        assert(ux.pads[0].clip.playing == was_playing);
+
+        assert(std::string(sg::page_label(PadPage::Perform)) == "PERFORM");
+        assert(std::string(sg::page_label(PadPage::Sequencer)) == "SEQ");
+        assert(std::string(sg::page_label(PadPage::SampleEdit)) == "EDIT");
+
+        // Extreme pitch ±72 via nudge (knob maps the same range).
+        ux.pads[0].voice.transpose_semitones = 0.f;
+        ux.focused.store(0);
+        for (int i = 0; i < 80; ++i) ux.nudge_edit(2, 1.f);
+        assert(ux.pads[0].voice.transpose_semitones >= 71.f);
+        for (int i = 0; i < 160; ++i) ux.nudge_edit(2, -1.f);
+        assert(ux.pads[0].voice.transpose_semitones <= -71.f);
+
+        // Env + filter knobs (nudge indices 3/4/5) engage looping modes.
+        ux.nudge_edit(3, 50.f);
+        assert(ux.pads[0].voice.amp_mode == sg::AmpEnvMode::LoopAd);
+        assert(ux.pads[0].voice.amp_loop_ms >= 50.f);
+        ux.nudge_edit(4, -0.2f);
+        assert(ux.pads[0].voice.filter_mode == sg::FilterEnvMode::LoopAd);
+        ux.nudge_edit(5, 20.f);
+        assert(ux.pads[0].voice.filter_loop_ms >= 20.f);
+
+        // Sample loop cycle covers fwd / ping-pong / wrap / scrub.
+        ux.pads[0].voice.loop_mode = sg::LoopMode::OneShot;
+        ux.cycle_sample_loop(0);
+        assert(ux.pads[0].voice.loop_mode == sg::LoopMode::Forward);
+        ux.cycle_sample_loop(0);
+        assert(ux.pads[0].voice.loop_mode == sg::LoopMode::PingPong);
+        ux.cycle_sample_loop(0);
+        assert(ux.pads[0].voice.loop_mode == sg::LoopMode::Wrap);
+        ux.cycle_sample_loop(0);
+        assert(ux.pads[0].voice.loop_mode == sg::LoopMode::Scrub);
+        assert(ux.pads[0].voice.loop_length_ms > 0.f);
+        assert(std::string(sg::loop_mode_name(sg::LoopMode::PingPong)) == "ping-pong");
+
+        // Audible render after extreme pitch + loopAD env.
+        ux.pads[0].clip.playing = true;
+        ux.pads[0].voice.transpose_semitones = 36.f;
+        float p = render_peak(ux, 8192);
+        assert(std::isfinite(p));
+        assert(p > 0.0001f);
+    }
+
     std::cout << "OK test_seq_mode\n";
     return 0;
 }

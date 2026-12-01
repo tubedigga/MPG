@@ -14,6 +14,36 @@ enum class LoopMode : uint8_t { OneShot, Forward, PingPong, Wrap, Scrub };
 enum class AmpEnvMode : uint8_t { Adsr, LoopAd, LoopFull };
 enum class FilterEnvMode : uint8_t { Off, Adsr, LoopAd, LoopFull };
 
+inline const char* loop_mode_name(LoopMode m) {
+    switch (m) {
+    case LoopMode::OneShot: return "one-shot";
+    case LoopMode::Forward: return "forward";
+    case LoopMode::PingPong: return "ping-pong";
+    case LoopMode::Wrap: return "wrap";
+    case LoopMode::Scrub: return "scrub";
+    }
+    return "?";
+}
+
+inline const char* amp_mode_name(AmpEnvMode m) {
+    switch (m) {
+    case AmpEnvMode::Adsr: return "ADSR";
+    case AmpEnvMode::LoopAd: return "loopAD";
+    case AmpEnvMode::LoopFull: return "loopFull";
+    }
+    return "?";
+}
+
+inline const char* filter_mode_name(FilterEnvMode m) {
+    switch (m) {
+    case FilterEnvMode::Off: return "off";
+    case FilterEnvMode::Adsr: return "ADSR";
+    case FilterEnvMode::LoopAd: return "loopAD";
+    case FilterEnvMode::LoopFull: return "loopFull";
+    }
+    return "?";
+}
+
 struct VoiceParams {
     float start = 0.f; // unit interval
     float end = 1.f;

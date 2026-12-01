@@ -27,6 +27,18 @@ inline const char* launch_name(LaunchMode m) {
     return "?";
 }
 
+// Large on-screen mode label (Ash: Shift+pad cycle was unclear).
+inline const char* page_label(PadPage page) {
+    switch (page) {
+    case PadPage::Perform: return "PERFORM";
+    case PadPage::SampleEdit: return "EDIT";
+    case PadPage::Sequencer: return "SEQ";
+    case PadPage::Browser: return "BROWSER";
+    case PadPage::Global: return "GLOBAL";
+    }
+    return "?";
+}
+
 struct SeqStep {
     bool on = false;
     float velocity = 1.f;

@@ -74,15 +74,19 @@ public:
     void half_length();
     void double_length();
     void cycle_launch_mode(int pad);
+    // Sample playback loop (OneShot→Forward→PingPong→Wrap→Scrub). Audible; not a stub.
+    void cycle_sample_loop(int pad);
+    void enter_edit_page(); // CHOP / Shift-cycle → Edit; never stops clips
     void toggle_step_at_cursor();
-    void nudge_edit(int which, float delta); // 0 start, 1 end, 2 pitch
+    // 0 start, 1 end, 2 pitch, 3 amp_loop_ms, 4 filter_base, 5 filter_loop_ms
+    void nudge_edit(int which, float delta);
     void move_seq_cursor(int delta);
     void set_seq_cursor(int index);
     void clamp_seq_cursor();
     int seq_cursor_clamped() const;
     void set_status(std::string_view text);
     std::string status_text() const;
-    // Pause clip sequencers when entering Seq note-entry (stops audio/MIDI races).
+    // Switch to Seq note-entry WITHOUT stopping clips/transport (Ash UX).
     void enter_sequencer_page();
 
     // MIDI + draw share this without locks — aligned atomic only.
