@@ -38,6 +38,8 @@ Expect **Sample Glitch** (not Hello). **Sample Select** browses `Samples/`. Whee
 
 Hello-only fallback: `./scripts/mac-rebuild-sample-base.sh starter`
 
+If link fails with **file format not recognized**, wipe `build/obj` (and the binary) then rebuild — mixed Mac Mach-O / Docker ELF objects; `mac-rebuild-sample-base.sh` now cleans these first.
+
 Redeploy without rebuild (if `packaging/sd-root` already packed):
 
 ```sh

@@ -17,6 +17,19 @@ command -v python3 >/dev/null
 git -C "$ROOT" submodule update --init --recursive
 python3 "$ROOT/scripts/gen-demo-wavs.py"
 
+# Wipe host/Docker-mixed objects before aarch64 link. Accidental native Mac
+# g++/cc into build/obj leaves Mach-O .o files; Docker then fails with
+# "file format not recognized" at collect2/ld.
+wipe_stale_build() {
+  local dir="$1"
+  shift
+  echo "=== Cleaning stale build artifacts in $dir ==="
+  (
+    cd "$dir"
+    rm -rf build/obj "$@"
+  )
+}
+
 if [[ "$MODE" == "starter" ]]; then
   WORK="${SAMPLE_BASE_BUILD_DIR:-$HOME/sample-base-build}"
   echo "=== Starter Hello fallback via upstream sample-base ==="
@@ -27,6 +40,7 @@ if [[ "$MODE" == "starter" ]]; then
     git -C "$WORK" checkout main
     git -C "$WORK" pull --ff-only origin main
   fi
+  wipe_stale_build "$WORK" build/sample-base build/sample-base.release
   (
     cd "$WORK"
     ./build.sh
@@ -41,6 +55,7 @@ if [[ "$MODE" == "starter" ]]; then
     --version "sample-base-$(git -C "$WORK" rev-parse --short=12 HEAD)-1.4"
 else
   echo "=== Sample Glitch 2-pad app (sample-base submodule) ==="
+  wipe_stale_build "$ROOT" build/sample-glitch
   chmod +x "$ROOT/scripts/build-sample-glitch.sh"
   "$ROOT/scripts/build-sample-glitch.sh"
   test -x "$ROOT/build/sample-glitch"
