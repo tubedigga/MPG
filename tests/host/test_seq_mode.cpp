@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Host tests: SAMPLE/SEQ, wheel notes, Erase+SEQ clear, copy/paste, keep-playing.
+// Host tests: SAMPLE/SEQ, wheel notes, Erase+SEQ clear, keep-playing.
 #include "sample_glitch/engine.h"
 #include <atomic>
 #include <cassert>
@@ -38,7 +38,7 @@ int main() {
     engine.enter_seq_mode();
     assert(engine.in_seq_mode());
 
-    // Wheel press path: toggle note at cursor (pads never enter notes — engine API only).
+    // Wheel press path: toggle note at cursor.
     engine.seq_cursor.store(2);
     engine.focus().clip.ensure_length(16);
     engine.focus().clip.steps[2] = {};
@@ -47,7 +47,7 @@ int main() {
     engine.toggle_step_at_cursor();
     assert(!engine.focus().clip.steps[2].on);
 
-    // Erase+Seq clear lane (Erase alone must NOT clear a step — no erase_step API).
+    // Erase+Seq clear lane (Erase alone must not clear steps — no erase-step API).
     engine.focus().clip.steps[0].on = true;
     engine.focus().clip.steps[2].on = true;
     engine.focus().clip.steps[5].on = true;
@@ -55,40 +55,6 @@ int main() {
     assert(!engine.focus().clip.steps[0].on);
     assert(!engine.focus().clip.steps[2].on);
     assert(!engine.focus().clip.steps[5].on);
-
-    // Multi-select + copy + paste.
-    {
-        Engine ux;
-        ux.audio_opened(44100);
-        ux.service_loads();
-        ux.enter_seq_mode();
-        ux.focus().clip.ensure_length(16);
-        ux.seq_cursor.store(1);
-        ux.focus().clip.steps[1].on = true;
-        ux.focus().clip.steps[1].velocity = 0.7f;
-        ux.focus().clip.steps[2].on = true;
-        ux.focus().clip.steps[2].velocity = 0.9f;
-        ux.begin_seq_multiselect();
-        ux.move_seq_cursor_selecting(1); // select 1-2
-        assert(ux.seq_selection_active());
-        assert(ux.seq_sel_lo() == 1);
-        assert(ux.seq_sel_hi() == 2);
-        ux.copy_seq_selection();
-        ux.seq_cursor.store(8);
-        ux.paste_seq_at_cursor();
-        assert(ux.focus().clip.steps[8].on);
-        assert(ux.focus().clip.steps[9].on);
-        assert(std::fabs(ux.focus().clip.steps[8].velocity - 0.7f) < 0.01f);
-        assert(std::fabs(ux.focus().clip.steps[9].velocity - 0.9f) < 0.01f);
-        // Copy single hover when no selection.
-        ux.clear_seq_selection();
-        ux.seq_cursor.store(1);
-        ux.copy_seq_selection();
-        ux.seq_cursor.store(12);
-        ux.focus().clip.steps[12] = {};
-        ux.paste_seq_at_cursor();
-        assert(ux.focus().clip.steps[12].on);
-    }
 
     // Soft B3 LOCK does not toggle notes.
     {
@@ -117,7 +83,7 @@ int main() {
         assert(active == 0);
     }
 
-    // Keep-playing across mode changes + stock length/speed.
+    // Keep-playing across mode changes.
     {
         Engine ux;
         ux.audio_opened(44100);
@@ -155,11 +121,8 @@ int main() {
         });
         for (int i = 0; i < 2000; ++i) {
             race.move_seq_cursor((i % 2) ? 1 : -1);
-            if (i % 80 == 0) race.begin_seq_multiselect();
-            if (i % 90 == 0) race.move_seq_cursor_selecting(1);
             if (i % 100 == 0) race.toggle_step_at_cursor();
-            if (i % 110 == 0) race.copy_seq_selection();
-            if (i % 120 == 0) race.paste_seq_at_cursor();
+            if (i % 250 == 0) race.clear_focused_lane();
         }
         go.store(false);
         audio.join();

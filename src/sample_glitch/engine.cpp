@@ -526,84 +526,8 @@ void Engine::clear_focused_lane() {
     auto& c = focus().clip;
     c.ensure_length(c.safe_length());
     for (unsigned i = 0; i < c.safe_length(); ++i) c.steps[i] = {};
-    clear_seq_selection();
     clamp_seq_cursor();
     set_status(focus().name + " lane cleared");
-}
-
-void Engine::clear_seq_selection() {
-    seq_sel_anchor.store(-1, std::memory_order_relaxed);
-    seq_sel_end.store(-1, std::memory_order_relaxed);
-}
-
-void Engine::begin_seq_multiselect() {
-    clamp_seq_cursor();
-    const int cur = seq_cursor_clamped();
-    seq_sel_anchor.store(cur, std::memory_order_relaxed);
-    seq_sel_end.store(cur, std::memory_order_relaxed);
-    set_status("multi-select from step " + std::to_string(cur + 1) + " · wheel extends");
-}
-
-void Engine::move_seq_cursor_selecting(int delta) {
-    if (delta == 0) return;
-    if (seq_sel_anchor.load(std::memory_order_relaxed) < 0)
-        begin_seq_multiselect();
-    move_seq_cursor(delta);
-    seq_sel_end.store(seq_cursor_clamped(), std::memory_order_relaxed);
-    set_status("select " + std::to_string(seq_sel_lo() + 1) + "-"
-               + std::to_string(seq_sel_hi() + 1));
-}
-
-bool Engine::seq_selection_active() const {
-    return seq_sel_anchor.load(std::memory_order_relaxed) >= 0
-        && seq_sel_end.load(std::memory_order_relaxed) >= 0;
-}
-
-int Engine::seq_sel_lo() const {
-    const int a = seq_sel_anchor.load(std::memory_order_relaxed);
-    const int b = seq_sel_end.load(std::memory_order_relaxed);
-    if (a < 0 || b < 0) return seq_cursor_clamped();
-    return std::min(a, b);
-}
-
-int Engine::seq_sel_hi() const {
-    const int a = seq_sel_anchor.load(std::memory_order_relaxed);
-    const int b = seq_sel_end.load(std::memory_order_relaxed);
-    if (a < 0 || b < 0) return seq_cursor_clamped();
-    return std::max(a, b);
-}
-
-void Engine::copy_seq_selection() {
-    auto& c = focus().clip;
-    c.ensure_length(c.safe_length());
-    const int lo = seq_selection_active() ? seq_sel_lo() : seq_cursor_clamped();
-    const int hi = seq_selection_active() ? seq_sel_hi() : seq_cursor_clamped();
-    const int len = int(c.safe_length());
-    seq_clip_len_ = 0;
-    for (int i = lo; i <= hi && i < len && seq_clip_len_ < k_max_steps; ++i)
-        seq_clip_[seq_clip_len_++] = c.steps[size_t(i)];
-    set_status("copied " + std::to_string(seq_clip_len_) + " step(s) · Shift+wheel-press paste");
-}
-
-void Engine::paste_seq_at_cursor() {
-    if (seq_clip_len_ == 0) {
-        set_status("clipboard empty — Shift+Erase to copy");
-        return;
-    }
-    auto& c = focus().clip;
-    c.ensure_length(c.safe_length());
-    clamp_seq_cursor();
-    const unsigned start = unsigned(seq_cursor_clamped());
-    const unsigned need = start + seq_clip_len_;
-    if (need > c.safe_length())
-        c.ensure_length(std::min(k_max_steps, need));
-    for (unsigned i = 0; i < seq_clip_len_; ++i) {
-        const unsigned dst = start + i;
-        if (dst >= c.safe_length()) break;
-        c.steps[dst] = seq_clip_[i];
-    }
-    set_status("pasted " + std::to_string(seq_clip_len_) + " at step "
-               + std::to_string(start + 1));
 }
 
 void Engine::set_loop_brace_start(unsigned step) {

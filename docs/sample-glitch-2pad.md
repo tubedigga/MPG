@@ -14,8 +14,7 @@ Stock map reference: Akai *MPC Sample User Guide v1.4.0 (RevA)* (Project store P
 | Wheel hover + press = toggle note (**pads never enter notes**) | **Real** |
 | **Erase alone = reserved** (does not erase step) | **Real** |
 | **Erase+SEQ** = clear entire focused lane | **Real** |
-| **Shift+Erase** = copy selection/hover · **Shift+wheel-press** = paste | **Real** |
-| **Seq-hold + wheel** = multi-select | **Real** |
+| Multi-select / copy / paste | **Deferred** |
 | Zoom/scroll (Shift+wheel / 16 LVL+wheel / K3) | **Real** |
 | Sample mode: pad selects without triggering (Sample lit) | **Real** |
 | Seq pads: launch only (never note entry) | **Real** |
@@ -32,15 +31,13 @@ Stock map reference: Akai *MPC Sample User Guide v1.4.0 (RevA)* (Project store P
 | Control | Action |
 | --- | --- |
 | **SAMPLE** | Primary Sample mode (lit). Re-press flips soft bank. Pad = select only. |
-| **SEQ** | Primary Seq mode (lit). Hold + wheel = multi-select. |
+| **SEQ** | Primary Seq mode (lit). |
 | **B1 / B2 / B3** | Sample: TRIM\|ENV\|PITCH or FILT\|CHOP\|LAUNCH · Seq: BRACE\|ZOOM\|LOCK |
 | Pad 1–2 | Sample: select · Seq: **launch only** (never notes) · Pad Bank: select w/o trigger |
-| Wheel | Seq: hover step · Seq-hold+wheel: multi-select · Shift/16LVL+wheel: zoom |
-| Wheel press | Seq: **toggle note** at hover |
-| **Shift + wheel press** | **Paste** clipboard at hover (cleaner than Shift+Erase+press) |
+| Wheel | Seq: hover step · Shift/16LVL+wheel: zoom |
+| Wheel press | Seq: **toggle note** at hover · Shift+press: arm step locks |
 | **Erase** | **Reserved** alone — does **not** erase hovered step |
-| **Erase + SEQ** | Clear **all** notes on focused pad lane |
-| **Shift + Erase** | **Copy** selection (or hovered step if no range) |
+| **Erase + SEQ** | Clear **all** notes on focused pad lane (only Erase use for now) |
 | Shift+Pad2 / 3 | Half / double focused clip length (**only**) |
 | Shift+Pad6 / 7 | Half / double focused clip speed (**only**) |
 | Shift+Pad16 / Pad FX | PROJECT |
@@ -49,6 +46,7 @@ Stock map reference: Akai *MPC Sample User Guide v1.4.0 (RevA)* (Project store P
 | LOOP | Launch mode (clip/gate/one-shot) · on ENV/CHOP/FILT or Shift: sample loop |
 
 ### Pending Ash
+- Multi-select / copy / paste (deferred)
 - Confirm step locks vs pad defaults (**assumed step-only overrides**)
 
 Host tests: `make -C tests/host`
