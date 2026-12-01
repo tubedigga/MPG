@@ -454,22 +454,36 @@ int main() {
         Engine aut;
         aut.audio_opened(44100);
         aut.service_loads();
-        aut.enter_seq_mode();
+        // RECORD must not force SAMPLE→SEQ.
+        aut.enter_sample_mode();
+        assert(!aut.in_seq_mode());
         aut.clock.set_running(true);
         aut.pads[0].clip.playing = true;
         aut.pads[0].clip.step_index = 3;
         aut.toggle_auto_record();
         assert(aut.auto_record.load());
+        assert(!aut.in_seq_mode());
         aut.record_auto(sg::AutoStart, 0.25f);
         assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoStart));
         assert(std::fabs(aut.pads[0].clip.steps[3].start - 0.25f) < 1e-4f);
         aut.record_auto(sg::AutoLoop, 0.33f);
         assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoLoop));
+        // Erase+knob clears immediately + sets brief top flash banner.
         aut.request_erase_auto(sg::AutoStart);
-        assert(aut.erase_auto_param.load() == int(sg::AutoStart));
-        aut.confirm_erase_auto();
+        assert(aut.erase_auto_param.load() < 0);
+        assert(aut.auto_cleared_banner.load() == int(sg::AutoStart));
         assert(!aut.pads[0].clip.steps[3].has_auto(sg::AutoStart));
         assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoLoop));
+
+        // SEQ Shift+/- cycles lock params; Shift+wheel writes empty steps.
+        aut.enter_seq_mode();
+        aut.lock_param.store(uint8_t(sg::AutoStart));
+        aut.cycle_lock_param(1);
+        assert(aut.current_lock_param() == sg::AutoEnd);
+        aut.seq_cursor.store(5);
+        assert(!aut.pads[0].clip.steps[5].on);
+        aut.nudge_lock_param_value(1);
+        assert(aut.pads[0].clip.steps[5].has_auto(sg::AutoEnd));
     }
 
     std::cout << "OK test_seq_mode\n";

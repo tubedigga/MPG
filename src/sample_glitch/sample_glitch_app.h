@@ -39,6 +39,8 @@ private:
     void draw_mid_status(juce::Graphics& g, const sg::PadCell& pad, sg::PadPage page);
     void draw_adsr_graph(juce::Graphics& g, int x, int y, int w, int h,
                          float a_ms, float d_ms, float sustain, float r_ms);
+    void draw_mixer_vu(juce::Graphics& g, int x, int y, int w, int h);
+    void draw_cleared_banner(juce::Graphics& g);
     void draw_browser(juce::Graphics& g);
     void draw_global(juce::Graphics& g);
     void draw_project(juce::Graphics& g);

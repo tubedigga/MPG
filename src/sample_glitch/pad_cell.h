@@ -223,6 +223,23 @@ inline const char* auto_param_name(AutoParam p) {
     }
 }
 
+// Color-code lock params to SAMPLE pages: Trim=orange, Amp=yellow, Pitch=blue, Filter=cyan/green.
+inline uint32_t auto_param_argb(AutoParam p) {
+    switch (p) {
+    case AutoStart: case AutoEnd: case AutoLoop:
+        return 0xffff8c28; // Trim orange
+    case AutoAmpAtk: case AutoAmpDec: case AutoAmpSus: case AutoAmpRel:
+        return 0xfff5d000; // Amp yellow
+    case AutoPitch: case AutoFine: case AutoOct:
+        return 0xff3b82f6; // Pitch blue
+    case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
+    case AutoFiltAtk: case AutoFiltDec: case AutoFiltSus:
+        return 0xff22c55e; // Filter green
+    default:
+        return 0xffe8eef8;
+    }
+}
+
 struct SeqStep {
     bool on = false;
     float velocity = 1.f;

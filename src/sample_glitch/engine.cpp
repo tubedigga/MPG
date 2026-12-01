@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "sample_glitch/engine.h"
 #include "sample_glitch/sample_io.h"
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -354,7 +355,15 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
         }
 
         float mix = 0.f;
-        for (auto& p : pads) mix += p.render_voices();
+        for (size_t pi = 0; pi < pads.size(); ++pi) {
+            const float s = pads[pi].render_voices();
+            mix += s;
+            // Peak hold with fast decay for Mix VU meters.
+            const float abs_s = std::fabs(s);
+            float pk = pad_peak[pi].load(std::memory_order_relaxed);
+            pk = abs_s > pk ? abs_s : pk * 0.995f;
+            pad_peak[pi].store(pk, std::memory_order_relaxed);
+        }
         float g = main_volume_gain_local(main_volume.load());
         mix = std::clamp(mix * g, -0.95f, 0.95f);
         interleaved_stereo[2 * i] = mix;
@@ -665,15 +674,13 @@ void Engine::cycle_sample_loop(int pad_index) {
 }
 
 void Engine::toggle_auto_record() {
+    // Stay on whatever page we're on — never SAMPLE↔SEQ flip.
     const bool on = !auto_record.load();
     auto_record.store(on);
     erase_auto_param.store(-1);
-    if (on) {
-        enter_seq_mode();
-        set_status("REC AUTO — turn knobs while clip plays");
-    } else {
-        set_status("REC AUTO off");
-    }
+    auto_cleared_banner.store(-1);
+    set_status(on ? "REC AUTO on — knobs write while clip plays"
+                  : "REC AUTO off");
 }
 
 void Engine::record_auto(AutoParam param, float value) {
@@ -688,8 +695,14 @@ void Engine::record_auto(AutoParam param, float value) {
 }
 
 void Engine::request_erase_auto(AutoParam param) {
-    erase_auto_param.store(int(param));
-    set_status(std::string("Erase ") + auto_param_name(param) + " auto? B2=YES B3=NO");
+    // Immediate clear + brief white flash at top of graphic (Ash — not a blocking overlay).
+    clear_auto_param(focused.load(), param);
+    erase_auto_param.store(-1);
+    auto_cleared_banner.store(int(param));
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    auto_cleared_ns.store(uint64_t(ns));
+    set_status(std::string("automation cleared for ") + auto_param_name(param));
 }
 
 void Engine::confirm_erase_auto() {
@@ -698,15 +711,75 @@ void Engine::confirm_erase_auto() {
         erase_auto_param.store(-1);
         return;
     }
-    clear_auto_param(focused.load(), AutoParam(p));
-    erase_auto_param.store(-1);
-    set_status(std::string("Erased ") + auto_param_name(AutoParam(p)) + " automation");
+    request_erase_auto(AutoParam(p));
 }
 
 void Engine::cancel_erase_auto() {
     if (erase_auto_param.load() < 0) return;
     erase_auto_param.store(-1);
     set_status("Erase cancelled");
+}
+
+AutoParam Engine::current_lock_param() const {
+    return AutoParam(std::min(uint8_t(AutoCount - 1), lock_param.load()));
+}
+
+void Engine::cycle_lock_param(int direction) {
+    int cur = int(lock_param.load());
+    cur = (cur + direction) % int(AutoCount);
+    if (cur < 0) cur += int(AutoCount);
+    lock_param.store(uint8_t(cur));
+    set_status(std::string("LOCK ") + auto_param_name(AutoParam(cur)));
+}
+
+void Engine::nudge_lock_param_value(int wheel_delta) {
+    // Shift+wheel: edit current lock param on hover step — works on empty steps too.
+    if (wheel_delta == 0) return;
+    auto& p = focus();
+    clamp_seq_cursor();
+    const int cur = seq_cursor_clamped();
+    if (cur < 0 || cur >= int(p.clip.safe_length())) return;
+    auto& st = p.clip.steps[size_t(cur)];
+    const AutoParam ap = current_lock_param();
+    // Seed from pad defaults if step has no lock yet.
+    VoiceParams base = apply_step_locks(p.voice, st);
+    float v = 0.f;
+    float step = 0.02f;
+    switch (ap) {
+    case AutoStart: v = base.start; break;
+    case AutoEnd: v = base.end; break;
+    case AutoLoop: v = base.loop_point; break;
+    case AutoAmpAtk: v = base.amp_attack_ms; step = 8.f; break;
+    case AutoAmpDec: v = base.amp_decay_ms; step = 10.f; break;
+    case AutoAmpSus: v = base.amp_sustain; break;
+    case AutoAmpRel: v = base.amp_release_ms; step = 10.f; break;
+    case AutoPitch: v = base.transpose_semitones; step = 1.f; break;
+    case AutoFine: v = base.fine_cents; step = 5.f; break;
+    case AutoOct: v = base.octave; step = 1.f; break;
+    case AutoFiltCut: v = base.filter_base; break;
+    case AutoFiltReso: v = base.filter_reso; break;
+    case AutoFiltAmt: v = base.filter_amount; break;
+    case AutoFiltAtk: v = base.filter_attack_ms; step = 5.f; break;
+    case AutoFiltDec: v = base.filter_decay_ms; step = 8.f; break;
+    case AutoFiltSus: v = base.filter_sustain; break;
+    default: break;
+    }
+    v += float(wheel_delta) * step;
+    switch (ap) {
+    case AutoStart: case AutoEnd: case AutoLoop:
+    case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+        v = std::clamp(v, 0.f, 1.f); break;
+    case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
+    case AutoFiltAtk: case AutoFiltDec:
+        v = std::clamp(v, 0.2f, 900.f); break;
+    case AutoPitch: v = std::clamp(v, -72.f, 72.f); break;
+    case AutoFine: v = std::clamp(v, -100.f, 100.f); break;
+    case AutoOct: v = std::clamp(std::round(v), -6.f, 6.f); break;
+    default: break;
+    }
+    st.set_auto(ap, v);
+    apply_playhead_automation(p);
+    set_status(std::string("LOCK ") + auto_param_name(ap) + " @" + std::to_string(cur + 1));
 }
 
 void Engine::clear_auto_param(int pad_index, AutoParam param) {

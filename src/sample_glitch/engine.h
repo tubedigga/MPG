@@ -47,9 +47,16 @@ public:
     // Wheel-press arms this step for per-step param locks (-1 = pad defaults).
     std::atomic<int> lock_step {-1};
     // Stock SEQ RECORD: while armed + clip playing, knob moves write automation.
+    // Does NOT switch SAMPLE↔SEQ — stays on the current page.
     std::atomic<bool> auto_record {false};
-    // Erase+knob prompt: which AutoParam pending (-1 = none).
+    // Erase+knob prompt pending (-1 = none). Cleared notice = brief white top flash.
     std::atomic<int> erase_auto_param {-1};
+    std::atomic<int> auto_cleared_banner {-1}; // AutoParam index while flashing
+    std::atomic<uint64_t> auto_cleared_ns {0}; // steady_clock ns when erase fired
+    // SEQ Shift+/- cycles which AutoParam Shift+wheel edits on the hover step.
+    std::atomic<uint8_t> lock_param {uint8_t(AutoStart)};
+    // Per-pad peak for Mix VU (0..1), updated on audio thread.
+    std::array<std::atomic<float>, k_num_pads> pad_peak {};
 
     // Browser (service + MIDI + screen). Guard with browser_lock for vectors.
     // Sample Select stays inside stock Samples/ (asterisk folder) — no card dump.
@@ -131,13 +138,16 @@ public:
     void arm_lock_step_at_cursor();
     void toggle_step_at_cursor(); // wheel press ONLY: add/toggle note at hover
     void clear_focused_lane();    // Erase+Seq ONLY: clear all notes on focused pad lane
-    void toggle_auto_record();    // SEQ RECORD — stock knob automation arm
+    void toggle_auto_record();    // SEQ RECORD — arm only; never flips SAMPLE/SEQ
     void record_auto(AutoParam param, float value); // write to playhead step if recording
-    void request_erase_auto(AutoParam param);       // Erase+knob → prompt
-    void confirm_erase_auto();                      // B2 yes
+    void request_erase_auto(AutoParam param);       // Erase+knob → clear + brief top flash
+    void confirm_erase_auto();                      // B2 yes (if prompt path used)
     void cancel_erase_auto();                       // B3 no
     void clear_auto_param(int pad, AutoParam param); // wipe that param across lane
     void apply_playhead_automation(PadCell& p);      // live-push locks without retrigger
+    void cycle_lock_param(int direction);            // Shift+/- on SEQ
+    void nudge_lock_param_value(int wheel_delta);    // Shift+wheel on hover step (empty OK)
+    AutoParam current_lock_param() const;
     // Copy/paste + multi-select deferred (Ash).
     // 0 start, 1 end, 2 pitch, 3 amp_loop_ms, 4 filter_base, 5 filter_loop_ms
     void nudge_edit(int which, float delta);

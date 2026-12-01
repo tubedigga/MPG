@@ -5,6 +5,7 @@
 #include "surface/controls.h"
 #include "surface/leds.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <exception>
@@ -37,10 +38,14 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
         engine_.browser_move(delta);
         return;
     }
-    // Seq: wheel = hover step. Shift/16LVL+wheel = zoom. (Multi-select deferred.)
+    // Seq: wheel = hover. Shift+wheel = lock value. 16LVL+wheel = zoom (knobs stay brace/zoom).
     if (page == sg::PadPage::Sequencer || engine_.in_seq_mode()) {
-        if (engine_.shift.load() || sixteen_levels_held_) {
+        if (sixteen_levels_held_) {
             engine_.nudge_seq_zoom(delta > 0 ? 1 : -1);
+            return;
+        }
+        if (engine_.shift.load()) {
+            engine_.nudge_lock_param_value(delta);
             return;
         }
         engine_.move_seq_cursor(delta);
@@ -232,7 +237,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     case B::Plus:
         if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(1.f);
         else if (engine_.in_seq_mode()) {
-            if (shift) engine_.double_length();
+            // Shift+/- cycles SEQ lock params; bare +/- moves hover.
+            if (shift) engine_.cycle_lock_param(1);
             else engine_.move_seq_cursor(1);
         } else if (page == sg::PadPage::Browser) engine_.browser_move(1);
         else engine_.clock.cycle_global_quant(1);
@@ -240,7 +246,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     case B::Minus:
         if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(-1.f);
         else if (engine_.in_seq_mode()) {
-            if (shift) engine_.half_length();
+            if (shift) engine_.cycle_lock_param(-1);
             else engine_.move_seq_cursor(-1);
         } else if (page == sg::PadPage::Browser) engine_.browser_move(-1);
         else engine_.clock.cycle_global_quant(-1);
@@ -775,10 +781,10 @@ std::string SampleGlitchApp::command(const std::string& action, const std::strin
 }
 
 void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int h) {
-    // Warm charcoal well — not turquoise mush.
-    g.setColour(juce::Colour(0xff1c1612));
+    // Cool charcoal well — clear blues/greens, no brown/pink.
+    g.setColour(juce::Colour(0xff0c121c));
     g.fillRect(x, y, w, h);
-    g.setColour(juce::Colour(0xff3a2e24));
+    g.setColour(juce::Colour(0xff2a3648));
     g.drawRect(x, y, w, h, 1);
     const auto& pad = engine_.focus();
     auto sample = pad.sample_ptr();
@@ -792,7 +798,7 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
     float view0 = std::clamp(center - span * 0.5f, 0.f, 1.f - span);
     float view1 = view0 + span;
     const int mid = y + h / 2;
-    g.setColour(juce::Colour(0xffd9b48a));
+    g.setColour(juce::Colour(0xff38bdf8)); // cyan-blue wave
     for (int col = 0; col < w; ++col) {
         float u0 = view0 + (view1 - view0) * (float(col) / float(w));
         float u1 = view0 + (view1 - view0) * (float(col + 1) / float(w));
@@ -814,11 +820,11 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
         float t = (u - view0) / std::max(1e-4f, view1 - view0);
         return x + int(std::clamp(t, 0.f, 1.f) * float(w - 1));
     };
-    g.setColour(juce::Colour(0xfff0a030));
+    g.setColour(juce::Colour(0xffff8c28)); // start orange
     g.drawVerticalLine(x_at(pad.voice.start), float(y), float(y + h));
-    g.setColour(juce::Colour(0xffe85d4c));
+    g.setColour(juce::Colour(0xffef4444)); // end red
     g.drawVerticalLine(x_at(pad.voice.end), float(y), float(y + h));
-    g.setColour(juce::Colour(0xff6ec1ff));
+    g.setColour(juce::Colour(0xff3b82f6)); // loop blue
     g.drawVerticalLine(x_at(pad.voice.loop_point), float(y + 2), float(y + h - 2));
 }
 
@@ -834,13 +840,13 @@ void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const 
     for (int i = 0; i < 3; ++i) {
         const float x = 8.f + float(i) * 104.f;
         const bool on = active_col == i;
-        g.setColour(on ? juce::Colour(0xff3a2418) : juce::Colour(0xff241c18));
+        g.setColour(on ? juce::Colour(0xff1e2a3c) : juce::Colour(0xff141c28));
         g.fillRoundedRectangle(x, float(soft_y), 96.f, 28.f, 3.f);
         if (on) {
-            g.setColour(juce::Colour(0xfff0a030));
+            g.setColour(juce::Colour(0xffff8c28));
             g.fillRect(x + 8.f, float(soft_y + 25), 80.f, 2.f);
         }
-        g.setColour(on ? juce::Colour(0xfffff6ea) : juce::Colour(0xffcbbba8));
+        g.setColour(on ? juce::Colour(0xffe8eef8) : juce::Colour(0xff8aa0b8));
         g.setFont(on ? 11.0f : 10.0f);
         g.drawFittedText(labels[i], int(x) + 2, soft_y + 1, 92, 26,
                          juce::Justification::centred, 2);
@@ -874,11 +880,11 @@ void SampleGlitchApp::draw_knob_strip(juce::Graphics& g, const char* k1, const c
     const char* vals[3] = {k1, k2, k3};
     for (int i = 0; i < 3; ++i) {
         const float x = 6.f + float(i) * 106.f;
-        g.setColour(juce::Colour(0xff1e1814));
+        g.setColour(juce::Colour(0xff141c28));
         g.fillRoundedRectangle(x, float(y), 100.f, 36.f, 3.f);
-        g.setColour(juce::Colour(0xfff0a030));
+        g.setColour(juce::Colour(0xffff8c28));
         g.fillRect(x, float(y), 100.f, 2.f);
-        g.setColour(juce::Colour(0xfffff6ea));
+        g.setColour(juce::Colour(0xffe8eef8));
         g.setFont(13.0f);
         g.drawFittedText(vals[i], int(x) + 2, y + 3, 96, 30,
                          juce::Justification::centred, 2);
@@ -887,9 +893,9 @@ void SampleGlitchApp::draw_knob_strip(juce::Graphics& g, const char* k1, const c
 
 void SampleGlitchApp::draw_adsr_graph(juce::Graphics& g, int x, int y, int w, int h,
                                       float a_ms, float d_ms, float sustain, float r_ms) {
-    g.setColour(juce::Colour(0xff1a1410));
+    g.setColour(juce::Colour(0xff0c121c));
     g.fillRect(x, y, w, h);
-    g.setColour(juce::Colour(0xff3a2e24));
+    g.setColour(juce::Colour(0xff2a3648));
     g.drawRect(x, y, w, h, 1);
     a_ms = std::max(1.f, a_ms);
     d_ms = std::max(1.f, d_ms);
@@ -905,9 +911,9 @@ void SampleGlitchApp::draw_adsr_graph(juce::Graphics& g, int x, int y, int w, in
     path.lineTo(X(a_ms + d_ms), Y(sustain));
     path.lineTo(X(a_ms + d_ms + sustain_ms), Y(sustain));
     path.lineTo(X(total), Y(0.f));
-    g.setColour(juce::Colour(0xfff0a030));
+    g.setColour(juce::Colour(0xfff5d000)); // amp yellow
     g.strokePath(path, juce::PathStrokeType(2.2f));
-    g.setColour(juce::Colour(0xffcbbba8));
+    g.setColour(juce::Colour(0xff8aa0b8));
     g.setFont(11.0f);
     g.drawText("A", int(X(a_ms * 0.5f)) - 5, y + h - 14, 12, 12, juce::Justification::centred, false);
     g.drawText("D", int(X(a_ms + d_ms * 0.5f)) - 5, y + h - 14, 12, 12, juce::Justification::centred, false);
@@ -916,20 +922,108 @@ void SampleGlitchApp::draw_adsr_graph(juce::Graphics& g, int x, int y, int w, in
                juce::Justification::centred, false);
 }
 
+void SampleGlitchApp::draw_mixer_vu(juce::Graphics& g, int x, int y, int w, int h) {
+    g.setColour(juce::Colour(0xff141c28));
+    g.fillRoundedRectangle(float(x), float(y), float(w), float(h), 4.f);
+    g.setColour(juce::Colour(0xff22c55e));
+    g.fillRect(x, y, 4, h);
+    const int focus = std::clamp(engine_.focused.load(), 0, int(sg::k_num_pads) - 1);
+    const int meter_w = (w - 36) / int(sg::k_num_pads);
+    for (int i = 0; i < int(sg::k_num_pads); ++i) {
+        const float lvl = std::clamp(engine_.pads[size_t(i)].level, 0.f, 1.f);
+        const float peak = std::clamp(engine_.pad_peak[size_t(i)].load(), 0.f, 1.f);
+        const int mx = x + 16 + i * (meter_w + 8);
+        g.setColour(i == focus ? juce::Colour(0xffe8eef8) : juce::Colour(0xff8aa0b8));
+        g.setFont(12.0f);
+        char lab[8];
+        std::snprintf(lab, sizeof(lab), "P%d", i + 1);
+        g.drawText(lab, mx, y + 4, meter_w, 14, juce::Justification::centred, false);
+        // Level fader track
+        g.setColour(juce::Colour(0xff0c121c));
+        g.fillRect(mx + meter_w / 2 - 6, y + 22, 12, h - 44);
+        g.setColour(juce::Colour(0xffff8c28));
+        const int fh = int(float(h - 44) * lvl);
+        g.fillRect(mx + meter_w / 2 - 6, y + 22 + (h - 44) - fh, 12, fh);
+        // VU peak
+        g.setColour(juce::Colour(0xff0c121c));
+        g.fillRect(mx + meter_w / 2 + 10, y + 22, 8, h - 44);
+        const int ph = int(float(h - 44) * peak);
+        g.setColour(peak > 0.85f ? juce::Colour(0xffef4444)
+                    : peak > 0.6f ? juce::Colour(0xfff5d000)
+                                  : juce::Colour(0xff22c55e));
+        g.fillRect(mx + meter_w / 2 + 10, y + 22 + (h - 44) - ph, 8, ph);
+        g.setColour(juce::Colour(0xff8aa0b8));
+        g.setFont(10.0f);
+        char pct[16];
+        std::snprintf(pct, sizeof(pct), "%.0f%%", double(lvl * 100.f));
+        g.drawText(pct, mx, y + h - 18, meter_w, 14, juce::Justification::centred, false);
+    }
+}
+
+void SampleGlitchApp::draw_cleared_banner(juce::Graphics& g) {
+    // Ash: white text along the top of the graphic — brief flash, never obscures view.
+    const int p = engine_.auto_cleared_banner.load();
+    if (p < 0 || p >= int(sg::AutoCount)) return;
+    const uint64_t set_ns = engine_.auto_cleared_ns.load();
+    const auto now_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    constexpr uint64_t k_flash_ns = 450ull * 1000ull * 1000ull; // ~½s
+    if (now_ns < set_ns || now_ns - set_ns > k_flash_ns) {
+        engine_.auto_cleared_banner.store(-1);
+        return;
+    }
+    char line[64];
+    std::snprintf(line, sizeof(line), "automation cleared for %s",
+                  sg::auto_param_name(sg::AutoParam(p)));
+    g.setColour(juce::Colours::white);
+    g.setFont(12.0f);
+    g.drawText(line, 8, 0, 304, 14, juce::Justification::centred, false);
+}
+
 void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad, sg::PadPage page) {
-    // Mid = large status / graph only — never a duplicate knob-value dump.
+    // Mid = status / graph only — never a duplicate knob dump. No brown/pink wells.
     const auto& voice = pad.voice;
-    g.setColour(juce::Colour(0xff2a2018));
+
+    if (page == sg::PadPage::Mix) {
+        draw_mixer_vu(g, 8, 78, 304, 110);
+        if (engine_.auto_record.load()) {
+            g.setColour(juce::Colour(0xffef4444));
+            g.setFont(11.0f);
+            g.drawText("REC", 270, 80, 38, 12, juce::Justification::centredRight, false);
+        }
+        return;
+    }
+
+    if (page == sg::PadPage::Trim) {
+        // Small single current loop mode — no giant ONE SHOT bar (wave expands above).
+        g.setColour(juce::Colour(0xff141c28));
+        g.fillRoundedRectangle(8.f, 148.f, 304.f, 40.f, 4.f);
+        g.setColour(juce::Colour(0xffff8c28));
+        g.setFont(16.0f);
+        g.drawText(sg::loop_mode_name(voice.loop_mode), 16, 150, 200, 20,
+                   juce::Justification::centredLeft, false);
+        g.setColour(pad.sample_note_on ? juce::Colour(0xff3b82f6) : juce::Colour(0xfff5d000));
+        g.setFont(12.0f);
+        g.drawText(pad.sample_note_on ? "NOTE ON" : "ONE SHOT", 16, 170, 200, 14,
+                   juce::Justification::centredLeft, false);
+        if (engine_.auto_record.load()) {
+            g.setColour(juce::Colour(0xffef4444));
+            g.setFont(12.0f);
+            g.drawText("REC AUTO", 210, 156, 90, 24, juce::Justification::centredRight, false);
+        }
+        return;
+    }
+
+    g.setColour(juce::Colour(0xff141c28));
     g.fillRoundedRectangle(8.f, 100.f, 304.f, 90.f, 4.f);
-    g.setColour(juce::Colour(0xfff0a030));
+    g.setColour(juce::Colour(0xffff8c28));
     g.fillRect(8, 100, 4, 90);
 
     if (page == sg::PadPage::Envs) {
-        // Large ADSR graph fills mid. Env-loop shape is a single label (not launch/sample loop).
         draw_adsr_graph(g, 16, 106, 292, 62,
                         voice.amp_attack_ms, voice.amp_decay_ms,
                         voice.amp_sustain, voice.amp_release_ms);
-        g.setColour(juce::Colour(0xfffff6ea));
+        g.setColour(juce::Colour(0xffe8eef8));
         g.setFont(14.0f);
         g.drawText(sg::amp_mode_name(voice.amp_mode), 16, 170, 292, 16,
                    juce::Justification::centred, false);
@@ -940,7 +1034,7 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
         draw_adsr_graph(g, 16, 106, 292, 62,
                         voice.filter_attack_ms, voice.filter_decay_ms,
                         voice.filter_sustain, voice.filter_release_ms);
-        g.setColour(juce::Colour(0xfffff6ea));
+        g.setColour(juce::Colour(0xffe8eef8));
         g.setFont(14.0f);
         g.drawText(sg::filter_mode_name(voice.filter_mode), 16, 170, 292, 16,
                    juce::Justification::centred, false);
@@ -952,16 +1046,16 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
         for (const auto& v : pad.voices) {
             if (v.active()) { cutoff_viz = v.live_cutoff01(); break; }
         }
-        g.setColour(juce::Colour(0xfffff6ea));
+        g.setColour(juce::Colour(0xffe8eef8));
         g.setFont(18.0f);
         g.drawText("LP FILTER", 18, 108, 280, 22, juce::Justification::centredLeft, false);
-        g.setColour(juce::Colour(0xff1a1410));
+        g.setColour(juce::Colour(0xff0c121c));
         g.fillRect(18, 136, 280, 36);
-        g.setColour(juce::Colour(0xff3d7cc8));
+        g.setColour(juce::Colour(0xff22c55e));
         g.fillRect(18, 136, int(280.f * std::clamp(cutoff_viz, 0.f, 1.f)), 36);
-        g.setColour(juce::Colour(0xfff0a030));
+        g.setColour(juce::Colour(0xff3b82f6));
         g.drawRect(18, 136, 280, 36, 1);
-        g.setColour(juce::Colour(0xfffff6ea));
+        g.setColour(juce::Colour(0xffe8eef8));
         g.setFont(16.0f);
         char pct[40];
         std::snprintf(pct, sizeof(pct), "%.0f%%", double(cutoff_viz * 100.f));
@@ -970,14 +1064,12 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
     }
 
     if (page == sg::PadPage::Launch || page == sg::PadPage::Chop) {
-        // One highlighted sample-loop mode — never “loop one shot”.
-        g.setColour(juce::Colour(0xfff0a030));
-        g.fillRoundedRectangle(18.f, 112.f, 284.f, 36.f, 4.f);
-        g.setColour(juce::Colour(0xff1a1410));
-        g.setFont(20.0f);
-        g.drawText(sg::loop_mode_name(voice.loop_mode), 18, 112, 284, 36,
+        // Compact loop + launch labels — no huge yellow ONE SHOT slab.
+        g.setColour(juce::Colour(0xffff8c28));
+        g.setFont(22.0f);
+        g.drawText(sg::loop_mode_name(voice.loop_mode), 18, 118, 284, 28,
                    juce::Justification::centred, false);
-        g.setColour(juce::Colour(0xffa8c4e8));
+        g.setColour(pad.sample_note_on ? juce::Colour(0xff3b82f6) : juce::Colour(0xfff5d000));
         g.setFont(14.0f);
         g.drawText(pad.sample_note_on ? "LAUNCH  NOTE ON" : "LAUNCH  ONE SHOT",
                    18, 158, 284, 20, juce::Justification::centred, false);
@@ -985,34 +1077,31 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
     }
 
     if (page == sg::PadPage::Pitch) {
-        g.setColour(juce::Colour(0xfffff6ea));
+        g.setColour(juce::Colour(0xffe8eef8));
         g.setFont(20.0f);
         char pitch_line[48];
         std::snprintf(pitch_line, sizeof(pitch_line), "%+.0f oct   %+.0f st   %+.0f c",
                       double(voice.octave), double(voice.transpose_semitones),
                       double(voice.fine_cents));
         g.drawText(pitch_line, 18, 120, 280, 28, juce::Justification::centred, false);
-        g.setColour(juce::Colour(0xffa8c4e8));
+        g.setColour(juce::Colour(0xff3b82f6));
         g.setFont(14.0f);
         g.drawText(sg::pitch_env_name(voice.pitch_env_mode), 18, 158, 280, 18,
                    juce::Justification::centred, false);
         return;
     }
 
-    // Default mid: single launch state OR single loop mode — never both dual-lit.
-    // Prefer launch (Shift+Chop) as the big badge; loop mode is secondary text.
-    const char* play_mode = pad.sample_note_on ? "NOTE ON" : "ONE SHOT";
-    juce::Colour play_col = pad.sample_note_on ? juce::Colour(0xff6ec1ff) : juce::Colour(0xfff0a030);
-    g.setColour(play_col);
-    g.fillRoundedRectangle(18.f, 112.f, 284.f, 40.f, 4.f);
-    g.setColour(juce::Colour(0xff1a1410));
-    g.setFont(22.0f);
-    g.drawText(play_mode, 18, 112, 284, 40, juce::Justification::centred, false);
-    g.setColour(juce::Colour(0xffcbbba8));
-    g.setFont(14.0f);
-    g.drawText(sg::loop_mode_name(voice.loop_mode), 18, 160, 284, 18, juce::Justification::centred, false);
+    // Fallback pages: small mode text only.
+    g.setColour(juce::Colour(0xffff8c28));
+    g.setFont(18.0f);
+    g.drawText(sg::loop_mode_name(voice.loop_mode), 18, 122, 280, 24,
+               juce::Justification::centred, false);
+    g.setColour(pad.sample_note_on ? juce::Colour(0xff3b82f6) : juce::Colour(0xfff5d000));
+    g.setFont(13.0f);
+    g.drawText(pad.sample_note_on ? "NOTE ON" : "ONE SHOT", 18, 154, 280, 18,
+               juce::Justification::centred, false);
     if (engine_.auto_record.load()) {
-        g.setColour(juce::Colour(0xffe85d4c));
+        g.setColour(juce::Colour(0xffef4444));
         g.setFont(12.0f);
         g.drawText("REC AUTO", 230, 104, 78, 14, juce::Justification::centredRight, false);
     }
@@ -1026,6 +1115,8 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     const int active_col = tool == sg::SeqSub::Brace ? 0
         : tool == sg::SeqSub::Zoom ? 1
         : tool == sg::SeqSub::Lock ? 2 : -1;
+    const auto lock_ap = engine_.current_lock_param();
+    const juce::Colour lock_col(sg::auto_param_argb(lock_ap));
 
     // SEQ soft chips: labeled tools (dots mark the active tool).
     draw_soft_labels(g,
@@ -1034,9 +1125,9 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
                      active_col == 2 ? "LOCK\n..*" : "LOCK\n...",
                      active_col);
 
-    g.setColour(juce::Colour(0xffe06b4c));
+    g.setColour(juce::Colour(0xffef4444));
     g.fillRoundedRectangle(8.f, 34.f, 52.f, 14.f, 3.f);
-    g.setColour(juce::Colour(0xfff2ebe0));
+    g.setColour(juce::Colour(0xffe8eef8));
     g.setFont(11.0f);
     g.drawText("SEQ", 8, 34, 52, 14, juce::Justification::centred, false);
 
@@ -1046,9 +1137,14 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
                   engine_.pads[0].clip.playing ? ">" : ".",
                   engine_.pads[1].clip.playing ? ">" : ".",
                   int(engine_.clock.tempo()));
-    g.setColour(juce::Colour(0xffa8b4c8));
+    g.setColour(juce::Colour(0xff8aa0b8));
     g.setFont(10.0f);
-    g.drawText(pads_run, 66, 34, 246, 14, juce::Justification::centredRight, false);
+    g.drawText(pads_run, 66, 34, 180, 14, juce::Justification::centredRight, false);
+
+    // Current lock param color-coded to SAMPLE pages (Trim/Amp/Pitch/Filt).
+    g.setColour(lock_col);
+    g.setFont(11.0f);
+    g.drawText(sg::auto_param_name(lock_ap), 250, 34, 62, 14, juce::Justification::centredRight, false);
 
     const unsigned raw_len = pad.clip.length;
     const unsigned len = (raw_len == 0 || raw_len > sg::k_max_steps) ? 32u : raw_len;
@@ -1060,9 +1156,10 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     const unsigned brace_a = pad.clip.safe_loop_start();
     const unsigned brace_b = pad.clip.safe_loop_end();
 
+    // Kill tiny white help between knobs and grid — expand lane into that space.
     const int lane_y = 52;
-    const int lane_h = 118;
-    g.setColour(juce::Colour(0xff161822));
+    const int lane_h = 138;
+    g.setColour(juce::Colour(0xff0c121c));
     g.fillRect(8, lane_y, 304, lane_h);
     const float step_w = 304.f / float(std::max(1u, show));
     for (unsigned i = 0; i < show; ++i) {
@@ -1073,43 +1170,41 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
         const bool cur = int(abs) == cursor;
         const bool play = pad.clip.playing && play_step == abs;
         const bool is_armed = armed >= 0 && abs == unsigned(armed);
-        juce::Colour fill = juce::Colour(0xff2a2e3c);
-        if (!in_br) fill = juce::Colour(0xff1a1c24);
-        if (on) fill = juce::Colour(0xffd45d7a);
-        if (play) fill = juce::Colour(0xffffbf3f);
+        const bool has_lock = pad.clip.steps[abs].auto_mask != 0
+            || pad.clip.steps[abs].lock_start || pad.clip.steps[abs].lock_end
+            || pad.clip.steps[abs].lock_pitch || pad.clip.steps[abs].lock_amp
+            || pad.clip.steps[abs].lock_filt;
+        juce::Colour fill = juce::Colour(0xff1a2230);
+        if (!in_br) fill = juce::Colour(0xff10161e);
+        if (on) fill = juce::Colour(0xffef4444);          // note = red
+        else if (has_lock) fill = lock_col.withMultipliedAlpha(0.55f);
+        if (play) fill = juce::Colour(0xfff5d000);        // playhead yellow
         g.setColour(fill);
         g.fillRect(8 + int(i * step_w) + 1, lane_y + 6, std::max(2, int(step_w) - 2), lane_h - 12);
         if (is_armed) {
-            g.setColour(juce::Colour(0xffc45cff));
+            g.setColour(juce::Colour(0xff3b82f6));
             g.drawRect(8 + int(i * step_w), lane_y + 2, std::max(3, int(step_w)), lane_h - 4, 2);
         } else if (cur) {
-            g.setColour(juce::Colour(0xffa8d4ff));
+            g.setColour(juce::Colour(0xff38bdf8));
             g.drawRect(8 + int(i * step_w), lane_y + 3, std::max(3, int(step_w)), lane_h - 6, 2);
         }
     }
     if (brace_a >= unsigned(view) && brace_a < unsigned(view) + show) {
         int x = 8 + int(float(brace_a - unsigned(view)) * step_w);
-        g.setColour(juce::Colour(0xffc45cff));
+        g.setColour(juce::Colour(0xff3b82f6));
         g.drawVerticalLine(x, float(lane_y), float(lane_y + lane_h));
     }
     if (brace_b >= unsigned(view) && brace_b < unsigned(view) + show) {
         int x = 8 + int(float(brace_b - unsigned(view) + 1) * step_w) - 1;
-        g.setColour(juce::Colour(0xffc45cff));
+        g.setColour(juce::Colour(0xff3b82f6));
         g.drawVerticalLine(x, float(lane_y), float(lane_y + lane_h));
     }
 
-    g.setColour(juce::Colour(0xffa8b4c8));
-    g.setFont(10.0f);
-    char lane[112];
-    std::snprintf(lane, sizeof(lane),
-                  "hover %d  %s  LAUNCH %s  wheel=note",
-                  cursor + 1, pad.clip.playing ? "PLAY" : "stop",
-                  sg::launch_name(pad.launch_mode));
-    g.drawText(lane, 8, lane_y + lane_h + 2, 304, 12, juce::Justification::centredLeft, false);
-
-    g.setColour(juce::Colour(0xff7a8498));
-    g.setFont(9.0f);
-    g.drawText(engine_.status_text(), 8, 182, 304, 12, juce::Justification::centredLeft, false);
+    if (engine_.auto_record.load()) {
+        g.setColour(juce::Colour(0xffef4444));
+        g.setFont(11.0f);
+        g.drawText("REC", 280, 52, 32, 12, juce::Justification::centredRight, false);
+    }
 
     char k1[40], k2[40], k3[40];
     std::snprintf(k1, sizeof(k1), "BraceStart %u", brace_a + 1);
@@ -1127,13 +1222,20 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
 
     draw_sample_column_chips(g);
 
-    g.setColour(juce::Colour(0xfffff1e2));
+    g.setColour(juce::Colour(0xffe8eef8));
     g.setFont(12.0f);
     char pads_run[48];
     std::snprintf(pads_run, sizeof(pads_run), "P%d  %d bpm", focus + 1, int(engine_.clock.tempo()));
     g.drawText(pads_run, 8, 32, 304, 14, juce::Justification::centredLeft, false);
 
-    draw_waveform(g, 8, 48, 304, 48);
+    // Trim: expand waveform into cleared mid. Mix: shrink wave for mixer/VU.
+    if (page == sg::PadPage::Trim) {
+        draw_waveform(g, 8, 48, 304, 96);
+    } else if (page == sg::PadPage::Mix) {
+        draw_waveform(g, 8, 48, 304, 26);
+    } else {
+        draw_waveform(g, 8, 48, 304, 48);
+    }
     draw_mid_status(g, pad, page);
 
     // Knob strip = large abbreviated labels + values (once; not also in mid).
@@ -1245,7 +1347,7 @@ void SampleGlitchApp::draw_browser(juce::Graphics& g) {
         && folder.size() > engine_.browser_root.size())
         shown = std::string("Samples/") + folder.substr(engine_.browser_root.size() + 1);
 
-    g.setColour(juce::Colour(0xfffff1e2));
+    g.setColour(juce::Colour(0xffe8eef8));
     g.setFont(16.0f);
     char title[96];
     std::snprintf(title, sizeof(title), "%s  ·  Pad %d",
@@ -1265,11 +1367,11 @@ void SampleGlitchApp::draw_browser(juce::Graphics& g) {
         const bool sel = idx == cursor;
         const int y = top + row * row_h;
         if (sel) {
-            g.setColour(juce::Colour(0xfff0a030));
+            g.setColour(juce::Colour(0xffff8c28));
             g.fillRect(4, y, 312, row_h);
-            g.setColour(juce::Colour(0xff1a1410));
+            g.setColour(juce::Colour(0xff0a0e14));
         } else {
-            g.setColour(e.is_folder ? juce::Colour(0xffd8c8b0) : juce::Colour(0xffa89888));
+            g.setColour(e.is_folder ? juce::Colour(0xff38bdf8) : juce::Colour(0xff8aa0b8));
         }
         g.setFont(sel ? 16.0f : 15.0f);
         juce::String label = (e.is_folder ? (e.name == ".." ? ".." : std::string("/ ") + e.name)
@@ -1277,7 +1379,7 @@ void SampleGlitchApp::draw_browser(juce::Graphics& g) {
         g.drawText(label, 10, y, 300, row_h, juce::Justification::centredLeft, false);
     }
     if (entries.empty()) {
-        g.setColour(juce::Colour(0xffcbbba8));
+        g.setColour(juce::Colour(0xff8aa0b8));
         g.setFont(14.0f);
         g.drawText("Empty — drop WAV/AIFF in Samples/", 10, 100, 300, 40,
                    juce::Justification::centredLeft, true);
@@ -1310,19 +1412,21 @@ void SampleGlitchApp::draw_global(juce::Graphics& g) {
 void SampleGlitchApp::draw(juce::Graphics& g) {
     try {
         if (!font_) font_ = load_typeface();
-        // Warm charcoal base — clearer than stock turquoise-black.
-        g.fillAll(juce::Colour(0xff14110e));
+        // Cool charcoal — clear reds/greens/oranges/yellows/blues (no brown/pink).
+        g.fillAll(juce::Colour(0xff0a0e14));
         auto page = sg::PadPage(engine_.page.load());
         if (page == sg::PadPage::Browser) draw_browser(g);
         else if (page == sg::PadPage::Global) draw_global(g);
         else if (page == sg::PadPage::Project) draw_project(g);
         else if (engine_.in_seq_mode() || page == sg::PadPage::Sequencer) draw_seq_mode(g);
         else draw_sample_mode(g);
+        // Top flash last so it sits above the graphic without covering mid content.
+        draw_cleared_banner(g);
     } catch (const std::exception& e) {
-        g.fillAll(juce::Colour(0xff14110e));
-        g.setColour(juce::Colour(0xffff6666));
+        g.fillAll(juce::Colour(0xff0a0e14));
+        g.setColour(juce::Colour(0xffef4444));
         g.drawSingleLineText(juce::String("draw err: ") + e.what(), 8, 24);
     } catch (...) {
-        g.fillAll(juce::Colour(0xff14110e));
+        g.fillAll(juce::Colour(0xff0a0e14));
     }
 }

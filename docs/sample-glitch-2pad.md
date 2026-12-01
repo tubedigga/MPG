@@ -33,10 +33,19 @@ Host tests: `make -C tests/host`
 
 | Gesture | Behaviour |
 | --- | --- |
-| **SEQ RECORD** (above Play) | Arm/disarm REC AUTO. While clip plays, K1–K3 writes automation on the playhead step. |
+| **RECORD** (above Play) | Arm/disarm REC AUTO **without** switching SAMPLE↔SEQ — stays on the current page. While clip plays, K1–K3 writes automation on the playhead step. |
 | Params | Start / end / loop point, amp A/D/S/R, semi/fine/oct, filter cut/reso/depth, filt env A/D/S. |
-| **Erase + turn knob** | Prompt `Erase [param] auto?` → **B2=YES** / **B3=NO**. Clears that param across the focused pad lane. |
+| **Erase + turn knob** | Clears that param across the focused pad lane. Brief white flash at the top of the graphic: `automation cleared for <param>` (~½s, does not obscure the view). |
 | Playback | Step locks push live into sounding voices — no retrigger/choke. |
+
+## SEQ per-step locks
+
+| Gesture | Behaviour |
+| --- | --- |
+| **Wheel** | Move hover / press toggles note (empty or occupied). |
+| **Shift + ±** | Cycle lock param (Trim/Amp/Pitch/Filter colors match SAMPLE pages). |
+| **Shift + wheel** | Nudge current lock param on hover step (works on empty steps too). |
+| **K1–K3** | Brace start / brace end / zoom (unchanged). |
 
 ## Sample Select
 
@@ -44,4 +53,4 @@ Opens stock `Samples/` full-screen. Wheel scroll = list; wheel click = enter / `
 
 ## Layout (~2″)
 
-Soft chips → waveform → mid status/graph → large knob values (SEM/FIN/OCT …).
+Soft chips → waveform → mid status/graph → large knob values (SEM/FIN/OCT …). Palette: reds/greens/oranges/yellows/blues on cool charcoal (no brown/pink). **Trim**: larger wave + small current loop/launch labels (no giant ONE SHOT bar). **Mix**: shrunk wave + mixer/VU meters.
