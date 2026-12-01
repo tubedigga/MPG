@@ -486,6 +486,53 @@ int main() {
         assert(aut.pads[0].clip.steps[5].has_auto(sg::AutoEnd));
     }
 
+    // Automation lanes: one knob = one param — no cutoff bleed from siblings.
+    {
+        sg::VoiceParams base {};
+        base.filter_base = 0.42f;
+        base.filter_reso = 0.2f;
+        base.filter_amount = 0.1f;
+        base.filter_mode = sg::FilterEnvMode::Off;
+        base.transpose_semitones = 7.f;
+        base.fine_cents = 0.f;
+        base.start = 0.1f;
+
+        sg::SeqStep reso {};
+        reso.set_auto(sg::AutoFiltReso, 0.9f);
+        assert(!reso.lock_filt);
+        assert(!reso.has_auto(sg::AutoFiltCut));
+        auto out = sg::apply_step_locks(base, reso);
+        assert(std::fabs(out.filter_reso - 0.9f) < 1e-4f);
+        assert(std::fabs(out.filter_base - 0.42f) < 1e-4f); // cutoff untouched
+        assert(out.filter_mode == sg::FilterEnvMode::Off);
+        assert(std::fabs(out.filter_amount - 0.1f) < 1e-4f);
+
+        sg::SeqStep env {};
+        env.set_auto(sg::AutoFiltAtk, 40.f);
+        out = sg::apply_step_locks(base, env);
+        assert(std::fabs(out.filter_attack_ms - 40.f) < 1e-4f);
+        assert(std::fabs(out.filter_base - 0.42f) < 1e-4f);
+        assert(out.filter_mode == sg::FilterEnvMode::Off);
+
+        sg::SeqStep start {};
+        start.set_auto(sg::AutoStart, 0.3f);
+        out = sg::apply_step_locks(base, start);
+        assert(std::fabs(out.start - 0.3f) < 1e-4f);
+        assert(std::fabs(out.filter_base - 0.42f) < 1e-4f);
+
+        sg::SeqStep fine {};
+        fine.set_auto(sg::AutoFine, 25.f);
+        out = sg::apply_step_locks(base, fine);
+        assert(std::fabs(out.fine_cents - 25.f) < 1e-4f);
+        assert(std::fabs(out.transpose_semitones - 7.f) < 1e-4f); // no pitch latch
+
+        sg::SeqStep cut {};
+        cut.set_auto(sg::AutoFiltCut, 0.2f);
+        out = sg::apply_step_locks(base, cut);
+        assert(std::fabs(out.filter_base - 0.2f) < 1e-4f);
+        assert(std::fabs(out.filter_reso - 0.2f) < 1e-4f); // reso not written
+    }
+
     std::cout << "OK test_seq_mode\n";
     return 0;
 }

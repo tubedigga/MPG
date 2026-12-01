@@ -270,47 +270,60 @@ struct SeqStep {
     float filter_sustain = 0.5f;
 
     bool has_auto(AutoParam p) const { return (auto_mask & (1u << unsigned(p))) != 0; }
+    bool has_any_filter_auto() const {
+        return has_auto(AutoFiltCut) || has_auto(AutoFiltReso) || has_auto(AutoFiltAmt)
+            || has_auto(AutoFiltAtk) || has_auto(AutoFiltDec) || has_auto(AutoFiltSus);
+    }
+    bool has_any_amp_auto() const {
+        return has_auto(AutoAmpAtk) || has_auto(AutoAmpDec)
+            || has_auto(AutoAmpSus) || has_auto(AutoAmpRel);
+    }
+    bool has_any_pitch_auto() const {
+        return has_auto(AutoPitch) || has_auto(AutoFine) || has_auto(AutoOct);
+    }
     void set_auto(AutoParam p, float v) {
+        // Modern lanes: auto_mask bit only. Never raise legacy lock_* — that caused
+        // crosstalk (e.g. recording reso latched cutoff via lock_filt).
         auto_mask |= (1u << unsigned(p));
         switch (p) {
-        case AutoStart: start = v; lock_start = true; break;
-        case AutoEnd: end = v; lock_end = true; break;
+        case AutoStart: start = v; break;
+        case AutoEnd: end = v; break;
         case AutoLoop: loop_point = v; break;
-        case AutoAmpAtk: amp_attack_ms = v; lock_amp = true; break;
-        case AutoAmpDec: amp_decay_ms = v; lock_amp = true; break;
-        case AutoAmpSus: amp_sustain = v; lock_amp = true; break;
-        case AutoAmpRel: amp_release_ms = v; lock_amp = true; break;
-        case AutoPitch: pitch = v; lock_pitch = true; break;
-        case AutoFine: fine_cents = v; lock_pitch = true; break;
-        case AutoOct: octave = v; lock_pitch = true; break;
-        case AutoFiltCut: filter_base = v; lock_filt = true; break;
-        case AutoFiltReso: filter_reso = v; lock_filt = true; break;
-        case AutoFiltAmt: filter_amount = v; lock_filt = true; break;
-        case AutoFiltAtk: filter_attack_ms = v; lock_filt = true; break;
-        case AutoFiltDec: filter_decay_ms = v; lock_filt = true; break;
-        case AutoFiltSus: filter_sustain = v; lock_filt = true; break;
+        case AutoAmpAtk: amp_attack_ms = v; break;
+        case AutoAmpDec: amp_decay_ms = v; break;
+        case AutoAmpSus: amp_sustain = v; break;
+        case AutoAmpRel: amp_release_ms = v; break;
+        case AutoPitch: pitch = v; break;
+        case AutoFine: fine_cents = v; break;
+        case AutoOct: octave = v; break;
+        case AutoFiltCut: filter_base = v; break;
+        case AutoFiltReso: filter_reso = v; break;
+        case AutoFiltAmt: filter_amount = v; break;
+        case AutoFiltAtk: filter_attack_ms = v; break;
+        case AutoFiltDec: filter_decay_ms = v; break;
+        case AutoFiltSus: filter_sustain = v; break;
         default: break;
         }
     }
     void clear_auto(AutoParam p) {
         auto_mask &= ~(1u << unsigned(p));
+        // Legacy lock_* only cleared when that family has no modern bits left.
         switch (p) {
-        case AutoStart: lock_start = false; break;
-        case AutoEnd: lock_end = false; break;
+        case AutoStart:
+            if (!has_auto(AutoStart)) lock_start = false;
+            break;
+        case AutoEnd:
+            if (!has_auto(AutoEnd)) lock_end = false;
+            break;
         case AutoPitch: case AutoFine: case AutoOct:
-            if (!has_auto(AutoPitch) && !has_auto(AutoFine) && !has_auto(AutoOct))
-                lock_pitch = false;
+            if (!has_any_pitch_auto()) lock_pitch = false;
             break;
         case AutoAmpAtk: case AutoAmpDec: case AutoAmpSus: case AutoAmpRel:
-            if (!has_auto(AutoAmpAtk) && !has_auto(AutoAmpDec)
-                && !has_auto(AutoAmpSus) && !has_auto(AutoAmpRel))
-                lock_amp = false;
+            if (!has_any_amp_auto()) lock_amp = false;
             break;
         case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
         case AutoFiltAtk: case AutoFiltDec: case AutoFiltSus:
-            if (!has_auto(AutoFiltCut) && !has_auto(AutoFiltReso) && !has_auto(AutoFiltAmt)
-                && !has_auto(AutoFiltAtk) && !has_auto(AutoFiltDec) && !has_auto(AutoFiltSus))
-                lock_filt = false;
+            if (!has_any_filter_auto()) lock_filt = false;
             break;
         default: break;
         }
@@ -425,34 +438,44 @@ inline PadPage cycle_focus_page(PadPage page) {
 }
 
 inline VoiceParams apply_step_locks(VoiceParams base, const SeqStep& st) {
-    // Prefer explicit auto_mask; fall back to legacy lock_* flags.
-    if (st.has_auto(AutoStart) || st.lock_start) base.start = st.start;
-    if (st.has_auto(AutoEnd) || st.lock_end) base.end = st.end;
+    // One recorded knob = one param only. Never latch siblings (Ash: cutoff
+    // must not move when another filter/amp/pitch/trim lane is written).
+    if (st.has_auto(AutoStart)) base.start = st.start;
+    else if (st.lock_start) base.start = st.start;
+
+    if (st.has_auto(AutoEnd)) base.end = st.end;
+    else if (st.lock_end) base.end = st.end;
+
     if (st.has_auto(AutoLoop)) base.loop_point = st.loop_point;
-    if (st.has_auto(AutoPitch) || st.lock_pitch) base.transpose_semitones = st.pitch;
+
+    if (st.has_auto(AutoPitch)) base.transpose_semitones = st.pitch;
+    else if (st.lock_pitch && !st.has_any_pitch_auto())
+        base.transpose_semitones = st.pitch;
+
     if (st.has_auto(AutoFine)) base.fine_cents = st.fine_cents;
     if (st.has_auto(AutoOct)) base.octave = st.octave;
+
     if (st.has_auto(AutoAmpAtk)) base.amp_attack_ms = st.amp_attack_ms;
     if (st.has_auto(AutoAmpDec)) base.amp_decay_ms = st.amp_decay_ms;
     if (st.has_auto(AutoAmpSus)) base.amp_sustain = st.amp_sustain;
     if (st.has_auto(AutoAmpRel)) base.amp_release_ms = st.amp_release_ms;
-    if (st.lock_amp && !st.has_auto(AutoAmpAtk) && !st.has_auto(AutoAmpDec)
-        && !st.has_auto(AutoAmpSus) && !st.has_auto(AutoAmpRel)) {
-        // Legacy LOCK soft-tool: only amp_loop_ms.
+    if (st.lock_amp && !st.has_any_amp_auto()) {
+        // Legacy LOCK soft-tool only (no modern amp autos on this step).
         base.amp_mode = AmpEnvMode::LoopAd;
         base.amp_loop_ms = st.amp_loop_ms;
     }
-    if (st.has_auto(AutoFiltCut) || st.lock_filt) base.filter_base = st.filter_base;
+
+    if (st.has_auto(AutoFiltCut)) base.filter_base = st.filter_base;
+    else if (st.lock_filt && !st.has_any_filter_auto())
+        base.filter_base = st.filter_base;
+
     if (st.has_auto(AutoFiltReso)) base.filter_reso = st.filter_reso;
     if (st.has_auto(AutoFiltAmt)) base.filter_amount = st.filter_amount;
     if (st.has_auto(AutoFiltAtk)) base.filter_attack_ms = st.filter_attack_ms;
     if (st.has_auto(AutoFiltDec)) base.filter_decay_ms = st.filter_decay_ms;
     if (st.has_auto(AutoFiltSus)) base.filter_sustain = st.filter_sustain;
-    if (st.lock_filt && !st.has_auto(AutoFiltCut) && base.filter_amount < 0.25f)
-        base.filter_amount = 0.7f;
-    if ((st.lock_filt || st.has_auto(AutoFiltCut) || st.has_auto(AutoFiltAmt))
-        && base.filter_mode == FilterEnvMode::Off)
-        base.filter_mode = FilterEnvMode::Adsr;
+    // No forced filter_amount / filter_mode side-effects — those made cutoff
+    // appear to move when only reso/env lanes were recorded.
     return base;
 }
 

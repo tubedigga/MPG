@@ -37,6 +37,7 @@ Host tests: `make -C tests/host`
 | Params | Start / end / loop point, amp A/D/S/R, semi/fine/oct, filter cut/reso/depth, filt env A/D/S. |
 | **Erase + turn knob** | Clears that param across the focused pad lane. Brief white flash at the top of the graphic: `automation cleared for <param>` (~½s, does not obscure the view). |
 | Playback | Step locks push live into sounding voices — no retrigger/choke. |
+| Isolation | One recorded knob = one param only. Sibling lanes never latch cutoff (or other params). |
 
 ## SEQ per-step locks
 
