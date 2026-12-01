@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <string>
 
 namespace sg {
 namespace {
@@ -24,8 +25,13 @@ Engine::Engine() {
         pads[i].clip.loop_end = 15;
         pads[i].clip.clamp_brace();
         // Both pads start as audible micro-sound cells (Ash testable slice).
-        pads[i].voice.amp_mode = AmpEnvMode::LoopAd;
-        pads[i].voice.filter_mode = FilterEnvMode::LoopAd;
+        // Amp = full ADSR by default (loop shapes via Shift+K1 on Amp page).
+        pads[i].voice.amp_mode = AmpEnvMode::Adsr;
+        pads[i].voice.amp_attack_ms = 2.f;
+        pads[i].voice.amp_decay_ms = 80.f;
+        pads[i].voice.amp_sustain = 0.75f;
+        pads[i].voice.amp_release_ms = 60.f;
+        pads[i].voice.filter_mode = FilterEnvMode::Adsr;
         pads[i].voice.filter_amount = 0.75f;
         if (i == 0) {
             for (unsigned s = 0; s < 16; s += 4) pads[i].clip.steps[s].on = true;
@@ -68,9 +74,20 @@ Engine::Engine() {
 void Engine::refresh_card() {
     std::lock_guard<std::mutex> guard(browser_lock);
     card = discover_card();
-    if (browser_folder.empty()) browser_folder = card.default_folder;
-    browser_entries = list_browser_folder(browser_folder, card, true);
-    browser_cursor.store(0);
+    if (browser_root.empty())
+        browser_root = card.default_folder.empty() ? card.card_top : card.default_folder;
+    if (browser_folder.empty()) browser_folder = browser_root;
+    // Prefer staying under Samples/; if current folder vanished, snap back to root.
+    if (!browser_root.empty() && !browser_folder.empty()
+        && browser_folder.rfind(browser_root, 0) != 0)
+        browser_folder = browser_root;
+    const int old_cur = browser_cursor.load();
+    // Never inject card-top root dump — Sample Select is Samples/-only.
+    browser_entries = list_browser_folder(browser_folder, card, false);
+    if (old_cur < 0 || old_cur >= int(browser_entries.size()))
+        browser_cursor.store(0);
+    else
+        browser_cursor.store(old_cur);
     browser_dirty.store(false);
     if (!card.card_top.empty())
         set_status("card " + card.card_top);
@@ -79,59 +96,125 @@ void Engine::refresh_card() {
 }
 
 void Engine::open_browser() {
-    // Sample Select (above wheel): always open stock Samples/ onto focused-pad load path.
+    // Sample Select: straight into stock Samples/ (asterisk folder) — no soft-button hop.
     {
         std::lock_guard<std::mutex> guard(browser_lock);
         card = discover_card();
-        browser_folder = card.default_folder.empty() ? card.card_top : card.default_folder;
-        browser_entries = list_browser_folder(browser_folder, card, true);
+        browser_root = card.default_folder.empty() ? card.card_top : card.default_folder;
+        browser_folder = browser_root;
+        browser_entries = list_browser_folder(browser_folder, card, false);
         browser_cursor.store(0);
         browser_dirty.store(false);
     }
     page.store(uint8_t(PadPage::Browser));
     const int focus = focused.load();
-    std::string where = card.default_folder;
-    if (!card.card_top.empty() && where.rfind(card.card_top, 0) == 0 && where.size() > card.card_top.size())
-        where = where.substr(card.card_top.size() + 1);
-    if (where.empty()) where = "CARD";
-    set_status("Sample Select → " + where + " → Pad " + std::to_string(focus + 1));
+    std::string where = browser_root;
+    std::string first_audio;
+    {
+        std::lock_guard<std::mutex> guard(browser_lock);
+        if (!card.card_top.empty() && where.rfind(card.card_top, 0) == 0
+            && where.size() > card.card_top.size())
+            where = where.substr(card.card_top.size() + 1);
+        // Cursor may land on a folder first (folders sort before files).
+        for (const auto& e : browser_entries) {
+            if (!e.is_folder) { first_audio = e.path; break; }
+        }
+    }
+    if (where.empty()) where = "Samples";
+    set_status("Sample Select → " + where + " → Pad " + std::to_string(focus + 1)
+               + " · wheel click = enter/load");
+    if (!first_audio.empty())
+        queue_preview_file(focus, first_audio);
 }
 
 void Engine::browser_up() {
-    std::lock_guard<std::mutex> guard(browser_lock);
-    if (browser_folder.empty()) return;
-    auto parent = std::filesystem::path(browser_folder).parent_path().string();
-    if (!card.card_top.empty() && browser_folder == card.card_top) return;
-    if (!card.card_top.empty() && parent.size() < card.card_top.size()) parent = card.card_top;
-    browser_folder = parent.empty() ? card.card_top : parent;
-    browser_entries = list_browser_folder(browser_folder, card, true);
-    browser_cursor.store(0);
+    std::string preview_path;
+    {
+        std::lock_guard<std::mutex> guard(browser_lock);
+        if (browser_folder.empty()) return;
+        // Stay inside Samples/ — never climb to card top / projects dump.
+        if (!browser_root.empty() && browser_folder == browser_root) {
+            set_status("Samples/ root");
+            return;
+        }
+        auto parent = std::filesystem::path(browser_folder).parent_path().string();
+        if (!browser_root.empty()) {
+            if (parent.size() < browser_root.size()
+                || parent.rfind(browser_root, 0) != 0)
+                parent = browser_root;
+        }
+        browser_folder = parent.empty() ? browser_root : parent;
+        browser_entries = list_browser_folder(browser_folder, card, false);
+        browser_cursor.store(0);
+        set_status("up → " + std::filesystem::path(browser_folder).filename().string());
+        if (!browser_entries.empty() && !browser_entries.front().is_folder)
+            preview_path = browser_entries.front().path;
+    }
+    if (!preview_path.empty())
+        queue_preview_file(focused.load(), preview_path);
 }
 
 void Engine::browser_move(int delta) {
-    std::lock_guard<std::mutex> guard(browser_lock);
-    if (browser_entries.empty()) return;
-    int n = int(browser_entries.size());
-    int cur = browser_cursor.load();
-    cur = (cur + delta) % n;
-    if (cur < 0) cur += n;
-    browser_cursor.store(cur);
+    std::string preview_path;
+    {
+        std::lock_guard<std::mutex> guard(browser_lock);
+        if (browser_entries.empty()) return;
+        int n = int(browser_entries.size());
+        int cur = browser_cursor.load();
+        cur = (cur + delta) % n;
+        if (cur < 0) cur += n;
+        browser_cursor.store(cur);
+        if (cur >= 0 && cur < n && !browser_entries[size_t(cur)].is_folder)
+            preview_path = browser_entries[size_t(cur)].path;
+        else if (cur >= 0 && cur < n)
+            set_status(std::string("folder ") + browser_entries[size_t(cur)].name
+                       + " · wheel click to enter");
+    }
+    if (!preview_path.empty())
+        queue_preview_file(focused.load(), preview_path);
 }
 
 void Engine::browser_activate() {
+    // Wheel click / soft LOAD: enter folder OR commit WAV/AIFF onto focused pad.
     BrowserEntry chosen;
+    std::string preview_path;
+    bool entered_folder = false;
     {
         std::lock_guard<std::mutex> guard(browser_lock);
         int cur = browser_cursor.load();
-        if (cur < 0 || cur >= int(browser_entries.size())) return;
-        chosen = browser_entries[size_t(cur)];
-        if (chosen.is_folder) {
-            browser_folder = chosen.path;
-            browser_entries = list_browser_folder(browser_folder, card, true);
-            browser_cursor.store(0);
-            set_status(chosen.name);
+        if (browser_entries.empty()) {
+            set_status("Samples/ empty — drop WAV/AIFF");
             return;
         }
+        if (cur < 0 || cur >= int(browser_entries.size())) {
+            browser_cursor.store(0);
+            cur = 0;
+        }
+        chosen = browser_entries[size_t(cur)];
+        // Treat path as folder if flagged OR if it exists as a directory on disk
+        // (FAT mounts sometimes report oddly; never leave Ash stuck on a folder row).
+        std::error_code ec;
+        const bool dir_on_disk = std::filesystem::is_directory(chosen.path, ec);
+        if (chosen.is_folder || dir_on_disk) {
+            browser_folder = chosen.path;
+            browser_entries = list_browser_folder(browser_folder, card, false);
+            browser_cursor.store(0);
+            entered_folder = true;
+            set_status(std::string("entered ") + chosen.name + " ("
+                       + std::to_string(browser_entries.size()) + ")");
+            for (const auto& e : browser_entries) {
+                if (!e.is_folder) { preview_path = e.path; break; }
+            }
+        }
+    }
+    if (entered_folder) {
+        if (!preview_path.empty())
+            queue_preview_file(focused.load(), preview_path);
+        return;
+    }
+    if (chosen.path.empty() || chosen.is_folder) {
+        set_status("cannot open selection");
+        return;
     }
     queue_load_file(focused.load(), chosen.path);
     set_sample_sub(SampleSub::Trim); // stock: load → SAMPLE trim
@@ -143,6 +226,15 @@ void Engine::queue_load_file(int pad_index, const std::string& path) {
     pending_load.pad = std::clamp(pad_index, 0, int(k_num_pads) - 1);
     pending_load.path = path;
     set_status("load " + std::filesystem::path(path).filename().string());
+}
+
+void Engine::queue_preview_file(int pad_index, const std::string& path) {
+    std::lock_guard<std::mutex> guard(load_lock);
+    // Coalesce: a newer scroll preview replaces a pending one (or pending File stays).
+    if (pending_load.kind == LoadRequestKind::File) return;
+    pending_load.kind = LoadRequestKind::Preview;
+    pending_load.pad = std::clamp(pad_index, 0, int(k_num_pads) - 1);
+    pending_load.path = path;
 }
 
 void Engine::queue_demo_if_empty() {
@@ -202,6 +294,13 @@ bool Engine::service_loads() {
     auto loaded = std::make_shared<LoadedSample>(load_audio_file(req.path));
     if (!loaded->ok()) {
         set_status("fail " + loaded->error);
+        return true;
+    }
+    if (req.kind == LoadRequestKind::Preview) {
+        if (req.pad >= 0 && req.pad < int(k_num_pads))
+            pads[size_t(req.pad)].trigger_preview(loaded, 0.85f, clock.sample_rate());
+        set_status("preview " + loaded->name + " · wheel click = load Pad "
+                   + std::to_string(req.pad + 1));
         return true;
     }
     assign(req.pad, loaded);
@@ -291,8 +390,8 @@ void Engine::pad_press(int pad_index, float velocity) {
 }
 
 void Engine::pad_press_sample(int pad_index, float velocity) {
-    // SAMPLE: audition sample (one-shot / NOTE ON) even while that pad's clip runs.
-    // Polyphonic on the audit pool; never starts/stops the sequencer.
+    // SAMPLE: mono-choke audition (one-shot / NOTE ON). Never starts/stops the sequencer.
+    // Polyphony deferred — fast hits must not stack/double.
     if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
     focused.store(pad_index);
     auto& p = pads[size_t(pad_index)];
@@ -303,22 +402,18 @@ void Engine::pad_press_sample(int pad_index, float velocity) {
         return;
     }
     if (p.sample_note_on) {
-        // Gate: choke prior audit hits only — clip pool keeps playing underneath.
         p.trigger_audition(velocity, sr, true);
         set_status(p.name + " NOTE ON");
         return;
     }
-    // One-shot poly audition over clip (steal oldest audit voice if pool full).
+    // One-shot: snap amp for the sounding voice, then restore pad edit params.
     VoiceParams saved = p.voice;
     p.voice.amp_mode = AmpEnvMode::Adsr;
     p.voice.amp_sustain = 0.f;
     p.voice.amp_decay_ms = std::max(p.voice.amp_decay_ms, 120.f);
-    p.trigger_audition(velocity, sr, false);
-    p.voice = saved; // restore pad edit params; sounding voice already snapped
-    // Re-push live pad params onto clip voices only (audition keeps one-shot snap).
-    for (unsigned i = 0; i < k_clip_voices; ++i)
-        if (p.voices[i].active()) p.voices[i].live_params(p.voice);
-    set_status(p.name + (p.clip.playing ? " ONE SHOT (clip under)" : " ONE SHOT"));
+    p.trigger_audition(velocity, sr, true);
+    p.voice = saved;
+    set_status(p.name + " ONE SHOT");
 }
 
 void Engine::pad_release(int pad_index) {
@@ -762,9 +857,9 @@ void Engine::nudge_edit(int which, float delta) {
 }
 
 void Engine::enter_project_page() {
-    // Stock: Shift+Pad16 PROJECT. 2-pad app: Pad FX opens Project. Never stops clips.
+    // Stock: Shift+Pad16 PROJECT only. Pad FX stays unassigned. Never stops clips.
     page.store(uint8_t(PadPage::Project));
-    set_status("PROJECT — B1 save · B2 load · B3 new");
+    set_status("PROJECT — B1 save · B2 load · B3 new · Shift+Pad16");
 }
 
 bool Engine::save_focused_sample() {
@@ -835,10 +930,16 @@ bool Engine::save_project() {
         out << "launch " << int(p.launch_mode) << "\n";
         out << "loop " << int(p.voice.loop_mode) << "\n";
         out << "start " << p.voice.start << " end " << p.voice.end << "\n";
-        out << "pitch " << p.voice.transpose_semitones << "\n";
-        out << "amp " << int(p.voice.amp_mode) << " " << p.voice.amp_loop_ms << "\n";
+        out << "pitch " << p.voice.transpose_semitones << " " << p.voice.fine_cents << " "
+            << p.voice.octave << "\n";
+        out << "penv " << int(p.voice.pitch_env_mode) << " " << p.voice.pitch_env_amount << " "
+            << p.voice.pitch_env_decay_ms << " " << p.voice.pitch_env_loop_ms << "\n";
+        out << "amp " << int(p.voice.amp_mode) << " " << p.voice.amp_loop_ms << " "
+            << p.voice.amp_attack_ms << " " << p.voice.amp_decay_ms << " "
+            << p.voice.amp_sustain << " " << p.voice.amp_release_ms << "\n";
         out << "filt " << int(p.voice.filter_mode) << " " << p.voice.filter_base << " "
-            << p.voice.filter_amount << " " << p.voice.filter_loop_ms << "\n";
+            << p.voice.filter_amount << " " << p.voice.filter_loop_ms << " "
+            << p.voice.filter_reso << "\n";
         out << "level " << p.level << "\n";
         out << "len " << p.clip.safe_length() << " brace " << p.clip.safe_loop_start() << " "
             << p.clip.safe_loop_end() << "\n";
@@ -910,13 +1011,37 @@ bool Engine::load_project() {
             pads[size_t(cur)].voice.start = s;
             pads[size_t(cur)].voice.end = e;
         } else if (key == "pitch") {
-            in >> pads[size_t(cur)].voice.transpose_semitones;
+            auto& v = pads[size_t(cur)].voice;
+            std::string rest;
+            std::getline(in, rest);
+            std::istringstream iss(rest);
+            iss >> v.transpose_semitones;
+            float fine = 0.f, oct = 0.f;
+            if (iss >> fine) {
+                v.fine_cents = fine;
+                if (iss >> oct) v.octave = oct;
+            }
+        } else if (key == "penv") {
+            int mode = 0;
+            float amt = 0, dec = 45, loop = 80;
+            in >> mode >> amt >> dec >> loop;
+            pads[size_t(cur)].voice.pitch_env_mode = PitchEnvMode(std::clamp(mode, 0, 2));
+            pads[size_t(cur)].voice.pitch_env_amount = amt;
+            pads[size_t(cur)].voice.pitch_env_decay_ms = dec;
+            pads[size_t(cur)].voice.pitch_env_loop_ms = loop;
         } else if (key == "amp") {
             int mode = 0;
             float ms = 60.f;
             in >> mode >> ms;
             pads[size_t(cur)].voice.amp_mode = AmpEnvMode(std::clamp(mode, 0, 2));
             pads[size_t(cur)].voice.amp_loop_ms = ms;
+            float atk = 0, dec = 0, sus = 0, rel = 0;
+            if (in >> atk >> dec >> sus >> rel) {
+                pads[size_t(cur)].voice.amp_attack_ms = atk;
+                pads[size_t(cur)].voice.amp_decay_ms = dec;
+                pads[size_t(cur)].voice.amp_sustain = sus;
+                pads[size_t(cur)].voice.amp_release_ms = rel;
+            }
         } else if (key == "filt") {
             int mode = 0;
             float base = 1, amt = 0, ms = 90;
@@ -964,7 +1089,11 @@ void Engine::new_project() {
             for (unsigned s = 2; s < 32; s += 4) pads[i].clip.steps[s].on = true;
         }
         pads[i].voice = VoiceParams {};
-        pads[i].voice.amp_mode = AmpEnvMode::LoopAd;
+        pads[i].voice.amp_mode = AmpEnvMode::Adsr;
+        pads[i].voice.amp_attack_ms = 2.f;
+        pads[i].voice.amp_decay_ms = 80.f;
+        pads[i].voice.amp_sustain = 0.75f;
+        pads[i].voice.amp_release_ms = 60.f;
         pads[i].voice.filter_mode = FilterEnvMode::LoopAd;
         pads[i].voice.filter_amount = 0.75f;
         pads[i].voice.amp_loop_ms = (i == 0) ? 35.f : 18.f;
