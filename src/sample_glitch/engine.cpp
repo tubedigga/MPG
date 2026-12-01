@@ -78,12 +78,12 @@ void Engine::refresh_card() {
     if (browser_root.empty())
         browser_root = card.default_folder.empty() ? card.card_top : card.default_folder;
     if (browser_folder.empty()) browser_folder = browser_root;
-    // Prefer staying under Samples/; if current folder vanished, snap back to root.
+    // Prefer staying under Sample Library/; if current folder vanished, snap back.
     if (!browser_root.empty() && !browser_folder.empty()
         && browser_folder.rfind(browser_root, 0) != 0)
         browser_folder = browser_root;
     const int old_cur = browser_cursor.load();
-    // Never inject card-top root dump — Sample Select is Samples/-only.
+    // Never inject card-top root dump — Sample Select stays under library root.
     browser_entries = list_browser_folder(browser_folder, card, false);
     inject_browser_parent_row();
     if (old_cur < 0 || old_cur >= int(browser_entries.size()))
@@ -98,7 +98,11 @@ void Engine::refresh_card() {
 }
 
 void Engine::open_browser() {
-    // Sample Select: straight into stock Samples/. Wheel does nav — no soft chrome.
+    // Remember prior screen so Soft B1 Back can restore SAMPLE/SEQ.
+    browser_return_primary.store(primary.load());
+    browser_return_page.store(page.load());
+    browser_return_sample_sub.store(sample_sub.load());
+    // Sample Select: SD "Sample Library" (nested folders). Wheel previews files.
     {
         std::lock_guard<std::mutex> guard(browser_lock);
         card = discover_card();
@@ -111,12 +115,23 @@ void Engine::open_browser() {
     }
     page.store(uint8_t(PadPage::Browser));
     const int focus = focused.load();
-    set_status("Samples/ → Pad " + std::to_string(focus + 1)
-               + " · scroll list · click enter/load");
+    set_status("Sample Library → Pad " + std::to_string(focus + 1)
+               + " · scroll=preview · click=enter/load · B1=Back");
+    maybe_preview_cursor();
+}
+
+void Engine::browser_back() {
+    const auto pri = PrimaryMode(browser_return_primary.load());
+    if (pri == PrimaryMode::Seq) {
+        enter_seq_mode();
+        return;
+    }
+    // Restore SAMPLE soft page that was active before browse.
+    set_sample_sub(SampleSub(browser_return_sample_sub.load()));
 }
 
 void Engine::inject_browser_parent_row() {
-    // Caller holds browser_lock. ".." for back-out when below Samples/ root.
+    // Caller holds browser_lock. ".." for back-out when below library root.
     if (browser_root.empty() || browser_folder.empty()) return;
     if (browser_folder == browser_root) return;
     BrowserEntry up;
@@ -132,7 +147,7 @@ void Engine::browser_up() {
     std::lock_guard<std::mutex> guard(browser_lock);
     if (browser_folder.empty()) return;
     if (!browser_root.empty() && browser_folder == browser_root) {
-        set_status("Samples/");
+        set_status("Sample Library/");
         return;
     }
     auto parent = std::filesystem::path(browser_folder).parent_path().string();
@@ -145,30 +160,52 @@ void Engine::browser_up() {
     inject_browser_parent_row();
     browser_cursor.store(0);
     set_status(browser_folder == browser_root
-                   ? "Samples/"
-                   : ("Samples/" + std::filesystem::path(browser_folder).filename().string()));
+                   ? "Sample Library/"
+                   : ("Sample Library/" + std::filesystem::path(browser_folder).filename().string()));
 }
 
 void Engine::browser_move(int delta) {
-    // Wheel scroll = list only. No preview/load (that was freezing nav on hardware).
-    std::lock_guard<std::mutex> guard(browser_lock);
-    if (browser_entries.empty()) return;
-    int n = int(browser_entries.size());
-    int cur = browser_cursor.load();
-    cur = (cur + delta) % n;
-    if (cur < 0) cur += n;
-    browser_cursor.store(cur);
+    // Wheel scroll = list + preview focused WAV/AIFF (Ash).
+    {
+        std::lock_guard<std::mutex> guard(browser_lock);
+        if (browser_entries.empty()) return;
+        int n = int(browser_entries.size());
+        int cur = browser_cursor.load();
+        cur = (cur + delta) % n;
+        if (cur < 0) cur += n;
+        browser_cursor.store(cur);
+    }
+    maybe_preview_cursor();
+}
+
+void Engine::maybe_preview_cursor() {
+    BrowserEntry chosen;
+    {
+        std::lock_guard<std::mutex> guard(browser_lock);
+        const int cur = browser_cursor.load();
+        if (cur < 0 || cur >= int(browser_entries.size())) return;
+        chosen = browser_entries[size_t(cur)];
+    }
+    if (chosen.is_folder || chosen.path.empty() || chosen.name == "..") return;
+    if (!is_audio_filename(chosen.name)) return;
+    queue_preview_file(focused.load(), chosen.path);
+}
+
+void Engine::nudge_preview_volume(float delta01) {
+    float v = std::clamp(preview_volume.load() + delta01, 0.05f, 1.f);
+    preview_volume.store(v);
+    set_status("preview vol " + std::to_string(int(v * 100.f)) + "%");
 }
 
 void Engine::browser_activate() {
-    // Wheel click: ".." / folder → enter; WAV/AIFF → preview+assign to focused pad.
+    // Wheel click: ".." / folder → enter; WAV/AIFF → assign to focused pad (stay in browser).
     BrowserEntry chosen;
     bool entered_folder = false;
     {
         std::lock_guard<std::mutex> guard(browser_lock);
         int cur = browser_cursor.load();
         if (browser_entries.empty()) {
-            set_status("Samples/ empty — drop WAV/AIFF");
+            set_status("Sample Library empty — add WAV/AIFF");
             return;
         }
         if (cur < 0 || cur >= int(browser_entries.size())) {
@@ -180,7 +217,7 @@ void Engine::browser_activate() {
         const bool dir_on_disk = !chosen.path.empty()
             && std::filesystem::is_directory(chosen.path, ec);
         if (chosen.is_folder || dir_on_disk) {
-            // Parent ".." or subfolder.
+            // Parent ".." or nested subfolder.
             std::string next = chosen.path;
             if (chosen.name == "..") {
                 next = std::filesystem::path(browser_folder).parent_path().string();
@@ -194,18 +231,21 @@ void Engine::browser_activate() {
             browser_cursor.store(0);
             entered_folder = true;
             set_status(chosen.name == ".."
-                           ? "Samples/"
+                           ? "Sample Library/"
                            : (std::string("entered ") + chosen.name));
         }
     }
-    if (entered_folder) return;
+    if (entered_folder) {
+        maybe_preview_cursor();
+        return;
+    }
     if (chosen.path.empty() || chosen.is_folder) {
         set_status("cannot open selection");
         return;
     }
-    // Commit + short preview of the assigned file.
+    // Commit assign; stay in browser — Soft B1 Back returns to prior screen.
     queue_load_file(focused.load(), chosen.path);
-    set_sample_sub(SampleSub::Trim);
+    page.store(uint8_t(PadPage::Browser));
 }
 
 void Engine::queue_load_file(int pad_index, const std::string& path) {
@@ -270,12 +310,12 @@ bool Engine::service_loads() {
             } else if (a->ok()) {
                 assign(1, a);
             }
-            set_status("loaded from Samples/");
+            set_status("loaded from Sample Library/");
             return true;
         }
         assign(0, std::make_shared<LoadedSample>(synth_demo("kick")));
         assign(1, std::make_shared<LoadedSample>(synth_demo("glitch")));
-        set_status("no Samples/ audio — use Sample Select on SD");
+        set_status("no Sample Library audio — use Sample Select on SD");
         return true;
     }
 
@@ -286,9 +326,9 @@ bool Engine::service_loads() {
     }
     if (req.kind == LoadRequestKind::Preview) {
         if (req.pad >= 0 && req.pad < int(k_num_pads))
-            pads[size_t(req.pad)].trigger_preview(loaded, 0.85f, clock.sample_rate());
-        set_status("preview " + loaded->name + " · wheel click = load Pad "
-                   + std::to_string(req.pad + 1));
+            pads[size_t(req.pad)].trigger_preview(
+                loaded, preview_volume.load(), clock.sample_rate());
+        set_status("preview " + loaded->name + " · click=load · Shift+knob=vol");
         return true;
     }
     assign(req.pad, loaded);
@@ -594,6 +634,26 @@ void Engine::apply_seq_soft(unsigned soft_index) {
     }
 }
 
+void Engine::apply_seq_shift_soft(unsigned soft_index) {
+    // Shift shows SEQ secondaries. Trim = delete outside brace / condense.
+    // Brace start/end + zoom stay on non-Shift softs / knobs.
+    switch (soft_index) {
+    case 0:
+        trim_seq_to_brace();
+        break;
+    case 1:
+        set_seq_sub(SeqSub::Zoom);
+        set_status("SEQ Shift · ZOOM (knobs)");
+        break;
+    case 2:
+        set_seq_sub(SeqSub::Lock);
+        arm_lock_step_at_cursor();
+        break;
+    default:
+        break;
+    }
+}
+
 void Engine::enter_sequencer_page() {
     enter_seq_mode();
 }
@@ -637,10 +697,17 @@ void Engine::half_length() {
     set_status(focus().name + " HALF SEQ len " + std::to_string(focus().clip.safe_length()));
 }
 void Engine::double_length() {
-    focus().clip.double_length();
+    // Stock Shift+DOUBLE: duplicate brace contents; push later steps; expand brace.
+    focus().clip.double_brace();
     clamp_seq_cursor();
     follow_seq_view();
-    set_status(focus().name + " DOUBLE SEQ len " + std::to_string(focus().clip.safe_length()));
+    set_status(focus().name + " DOUBLE brace → len " + std::to_string(focus().clip.safe_length()));
+}
+void Engine::trim_seq_to_brace() {
+    focus().clip.trim_to_brace();
+    clamp_seq_cursor();
+    follow_seq_view();
+    set_status(focus().name + " TRIM to brace len " + std::to_string(focus().clip.safe_length()));
 }
 void Engine::half_speed() {
     focus().clip.half_speed();

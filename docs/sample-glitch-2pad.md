@@ -39,7 +39,7 @@ Host tests: `make -C tests/host`
 | Playback | Step locks push live into sounding voices — no retrigger/choke. |
 | Isolation | One recorded knob = one param only. Sibling lanes never latch cutoff (or other params). |
 
-## SEQ per-step locks
+## SEQ
 
 | Gesture | Behaviour |
 | --- | --- |
@@ -47,10 +47,12 @@ Host tests: `make -C tests/host`
 | **Shift + ±** | Cycle lock param (Trim/Amp/Pitch/Filter colors match SAMPLE pages). |
 | **Shift + wheel** | Nudge current lock param on hover step (works on empty steps too). |
 | **K1–K3** | Brace start / brace end / zoom (unchanged). |
+| Softs | Brace / Zoom / Lock. **Shift** shows secondaries; **Shift+B1 Trim** deletes outside brace and condenses the groove to the brace range. |
+| **Shift+DOUBLE** (Pad3) | Duplicate content inside the current brace; push following steps later; brace expands to both copies. Re-brace and double again as needed. |
 
 ## Sample Select
 
-Opens stock `Samples/` full-screen. Wheel scroll = list; wheel click = enter / `..` / load WAV. Softs exit (no Up/Enter/Load chrome).
+Root = SD **`Sample Library`** (capital S, space, Library) — not empty `Samples/`. Nested folders supported. Wheel scroll previews the focused file; wheel click enters folder / `..` / assigns WAV. **Shift+knob** or **Shift+wheel** = preview volume. Soft **B1 Back** returns to the previous SAMPLE/SEQ screen after browse/assign.
 
 ## Layout (~2″)
 

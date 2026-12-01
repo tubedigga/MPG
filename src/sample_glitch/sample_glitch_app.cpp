@@ -35,6 +35,10 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
     auto page = sg::PadPage(engine_.page.load());
     // Browser first — never fall through to pitch nudge.
     if (page == sg::PadPage::Browser) {
+        if (engine_.shift.load()) {
+            engine_.nudge_preview_volume(float(delta) * 0.05f);
+            return;
+        }
         engine_.browser_move(delta);
         return;
     }
@@ -263,28 +267,34 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         break;
     }
     case B::TopLeft: // B1
-        // Browser: no Up/Enter/Load soft chrome — softs exit back to SAMPLE.
-        if (page == sg::PadPage::Browser) engine_.enter_sample_mode();
+        // Browser: Soft B1 = Back to the mode/screen before Sample Select.
+        if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
         else if (page == sg::PadPage::Project) engine_.save_project();
-        else if (engine_.in_seq_mode()) engine_.apply_seq_soft(0);
-        else if (shift) engine_.apply_sample_shift_soft(0);
+        else if (engine_.in_seq_mode()) {
+            if (shift) engine_.apply_seq_shift_soft(0);
+            else engine_.apply_seq_soft(0);
+        } else if (shift) engine_.apply_sample_shift_soft(0);
         else engine_.apply_sample_soft(0);
         break;
     case B::TopMiddle: // B2
-        if (page == sg::PadPage::Browser) engine_.enter_sample_mode();
+        if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.confirm_erase_auto();
         else if (page == sg::PadPage::Project) engine_.load_project();
-        else if (engine_.in_seq_mode()) engine_.apply_seq_soft(1);
-        else if (shift) engine_.apply_sample_shift_soft(1);
+        else if (engine_.in_seq_mode()) {
+            if (shift) engine_.apply_seq_shift_soft(1);
+            else engine_.apply_seq_soft(1);
+        } else if (shift) engine_.apply_sample_shift_soft(1);
         else engine_.apply_sample_soft(1);
         break;
     case B::TopRight: // B3
         if (page == sg::PadPage::Project) engine_.new_project();
-        else if (page == sg::PadPage::Browser) engine_.enter_sample_mode();
+        else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
-        else if (engine_.in_seq_mode()) engine_.apply_seq_soft(2);
-        else if (shift) engine_.apply_sample_shift_soft(2);
+        else if (engine_.in_seq_mode()) {
+            if (shift) engine_.apply_seq_shift_soft(2);
+            else engine_.apply_seq_soft(2);
+        } else if (shift) engine_.apply_sample_shift_soft(2);
         else engine_.apply_sample_soft(2);
         break;
     case B::PadBank:
@@ -337,6 +347,18 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         return;
     }
     knobs_synced_ = true;
+
+    // Browser: Shift+knob = preview volume (Ash).
+    if (page == sg::PadPage::Browser
+        && (control == SurfaceControl::K1 || control == SurfaceControl::K2
+            || control == SurfaceControl::K3)) {
+        if (engine_.shift.load()) {
+            engine_.preview_volume.store(std::clamp(input.value / 127.f, 0.05f, 1.f));
+            engine_.set_status("preview vol "
+                               + std::to_string(int(engine_.preview_volume.load() * 100.f)) + "%");
+        }
+        return;
+    }
 
     auto& pad = engine_.focus();
     auto& voice = pad.voice;
@@ -1118,12 +1140,16 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     const auto lock_ap = engine_.current_lock_param();
     const juce::Colour lock_col(sg::auto_param_argb(lock_ap));
 
-    // SEQ soft chips: labeled tools (dots mark the active tool).
-    draw_soft_labels(g,
-                     active_col == 0 ? "BRACE\n*.." : "BRACE\n...",
-                     active_col == 1 ? "ZOOM\n.*." : "ZOOM\n...",
-                     active_col == 2 ? "LOCK\n..*" : "LOCK\n...",
-                     active_col);
+    // SEQ soft chips: Brace/Zoom/Lock. Shift shows secondaries (Trim = condense).
+    if (engine_.shift.load()) {
+        draw_soft_labels(g, "TRIM\n*.*", "ZOOM\n*.*", "LOCK\n*.*", -1);
+    } else {
+        draw_soft_labels(g,
+                         active_col == 0 ? "BRACE\n*.." : "BRACE\n...",
+                         active_col == 1 ? "ZOOM\n.*." : "ZOOM\n...",
+                         active_col == 2 ? "LOCK\n..*" : "LOCK\n...",
+                         active_col);
+    }
 
     g.setColour(juce::Colour(0xffef4444));
     g.fillRoundedRectangle(8.f, 34.f, 52.f, 14.f, 3.f);
@@ -1342,21 +1368,24 @@ void SampleGlitchApp::draw_browser(juce::Graphics& g) {
         entries = engine_.browser_entries;
         cursor = engine_.browser_cursor.load();
     }
-    std::string shown = "Samples";
+    // Soft B1 Back chip + path under Sample Library.
+    draw_soft_labels(g, "BACK", "", "", 0);
+    std::string shown = "Sample Library";
     if (!engine_.browser_root.empty() && folder.rfind(engine_.browser_root, 0) == 0
         && folder.size() > engine_.browser_root.size())
-        shown = std::string("Samples/") + folder.substr(engine_.browser_root.size() + 1);
+        shown = std::string("Sample Library/") + folder.substr(engine_.browser_root.size() + 1);
 
     g.setColour(juce::Colour(0xffe8eef8));
-    g.setFont(16.0f);
+    g.setFont(14.0f);
     char title[96];
-    std::snprintf(title, sizeof(title), "%s  ·  Pad %d",
-                  shown.c_str(), engine_.focused.load() + 1);
-    g.drawText(title, 8, 6, 304, 22, juce::Justification::centredLeft, false);
+    std::snprintf(title, sizeof(title), "%s  ·  Pad %d  ·  vol %d%%",
+                  shown.c_str(), engine_.focused.load() + 1,
+                  int(engine_.preview_volume.load() * 100.f));
+    g.drawText(title, 8, 32, 304, 18, juce::Justification::centredLeft, false);
 
     const int row_h = 22;
-    const int top = 32;
-    const int visible = 9;
+    const int top = 52;
+    const int visible = 8;
     int start = std::max(0, cursor - visible / 2);
     if (start + visible > int(entries.size()))
         start = std::max(0, int(entries.size()) - visible);
@@ -1381,7 +1410,7 @@ void SampleGlitchApp::draw_browser(juce::Graphics& g) {
     if (entries.empty()) {
         g.setColour(juce::Colour(0xff8aa0b8));
         g.setFont(14.0f);
-        g.drawText("Empty — drop WAV/AIFF in Samples/", 10, 100, 300, 40,
+        g.drawText("Empty — add WAV/AIFF under Sample Library/", 10, 100, 300, 40,
                    juce::Justification::centredLeft, true);
     }
 }

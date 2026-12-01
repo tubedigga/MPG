@@ -279,26 +279,27 @@ int main() {
         assert(std::fabs(sg::playback_rate(p, 24.f) - std::exp2((13.f + 24.f) / 12.f)) < 1e-3f);
     }
 
-    // Browser enter-folder + commit path with a fake Samples/ tree.
+    // Browser: Sample Library root, nested enter, assign stays, B1 Back restores.
     {
         namespace fs = std::filesystem;
         const fs::path root = fs::temp_directory_path() / "sg-browser-enter-test";
         fs::remove_all(root);
-        fs::create_directories(root / "Samples" / "Kicks");
+        fs::create_directories(root / "Sample Library" / "Kicks");
         {
-            // Minimal valid-enough path listing (load may fail; enter must work).
-            std::ofstream(root / "Samples" / "Kicks" / "a.wav") << "x";
-            std::ofstream(root / "Samples" / "top.wav") << "x";
+            std::ofstream(root / "Sample Library" / "Kicks" / "a.wav") << "x";
+            std::ofstream(root / "Sample Library" / "top.wav") << "x";
         }
         setenv("SAMPLE_GLITCH_CARD", root.string().c_str(), 1);
         Engine br;
         br.audio_opened(44100);
         br.refresh_card();
         br.select_pad(0);
+        br.set_sample_sub(SampleSub::Filter);
         br.open_browser();
         assert(sg::PadPage(br.page.load()) == sg::PadPage::Browser);
         assert(!br.browser_root.empty());
         assert(br.browser_folder == br.browser_root);
+        assert(br.browser_root.find("Sample Library") != std::string::npos);
         // Find Kicks folder and enter via browser_activate (wheel-click path).
         int kicks_idx = -1;
         {
@@ -329,13 +330,14 @@ int main() {
                 }
             }
         }
-        br.browser_activate(); // queue load → leaves browser into Trim
-        assert(sg::PadPage(br.page.load()) == sg::PadPage::Trim);
+        br.browser_activate(); // queue load — stay in browser; B1 Back exits
+        assert(sg::PadPage(br.page.load()) == sg::PadPage::Browser);
+        br.service_loads(); // clear pending File so later previews can queue
+        br.browser_back();
+        assert(sg::PadPage(br.page.load()) == sg::PadPage::Filter);
 
-        // Re-enter: scroll only (no pending preview), ".." back-out, independence.
+        // Re-enter: wheel preview on files; ".." back-out.
         br.open_browser();
-        br.browser_cursor.store(kicks_idx >= 0 ? kicks_idx : 0);
-        // Re-find Kicks after reopen (cursor 0 at root; no ".." at root).
         {
             std::lock_guard<std::mutex> guard(br.browser_lock);
             kicks_idx = -1;
@@ -353,10 +355,10 @@ int main() {
             assert(!br.browser_entries.empty());
             assert(br.browser_entries.front().name == "..");
         }
-        br.browser_move(1);
+        br.browser_move(1); // onto a.wav → preview queued
         {
             std::lock_guard<std::mutex> guard(br.load_lock);
-            assert(br.pending_load.kind != sg::LoadRequestKind::Preview);
+            assert(br.pending_load.kind == sg::LoadRequestKind::Preview);
         }
         br.browser_cursor.store(0); // ".."
         br.browser_activate();
@@ -484,6 +486,39 @@ int main() {
         assert(!aut.pads[0].clip.steps[5].on);
         aut.nudge_lock_param_value(1);
         assert(aut.pads[0].clip.steps[5].has_auto(sg::AutoEnd));
+    }
+
+    // Brace double duplicates inside brace and pushes later steps; trim condenses.
+    {
+        sg::ClipLane lane;
+        lane.ensure_length(8);
+        lane.loop_start = 1;
+        lane.loop_end = 2;
+        lane.steps[1].on = true;
+        lane.steps[1].velocity = 0.7f;
+        lane.steps[2].on = true;
+        lane.steps[5].on = true; // after brace — must shift later
+        lane.double_brace();
+        assert(lane.safe_length() == 10); // 1 before + 4 brace + 5 after
+        assert(lane.safe_loop_start() == 1);
+        assert(lane.safe_loop_end() == 4); // doubled brace
+        assert(lane.steps[1].on && lane.steps[2].on);
+        assert(lane.steps[3].on && lane.steps[4].on); // copy
+        assert(lane.steps[7].on); // former step 5 pushed to index 7
+        assert(!lane.steps[5].on);
+
+        lane.trim_to_brace();
+        assert(lane.safe_length() == 4);
+        assert(lane.safe_loop_start() == 0);
+        assert(lane.safe_loop_end() == 3);
+        assert(lane.steps[0].on && lane.steps[1].on && lane.steps[2].on && lane.steps[3].on);
+
+        // Re-brace subset and double again.
+        lane.loop_start = 0;
+        lane.loop_end = 1;
+        lane.double_brace();
+        assert(lane.safe_loop_end() == 3);
+        assert(lane.safe_length() >= 4);
     }
 
     // Automation lanes: one knob = one param — no cutoff bleed from siblings.

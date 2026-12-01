@@ -59,14 +59,19 @@ public:
     std::array<std::atomic<float>, k_num_pads> pad_peak {};
 
     // Browser (service + MIDI + screen). Guard with browser_lock for vectors.
-    // Sample Select stays inside stock Samples/ (asterisk folder) — no card dump.
+    // Sample Select root = SD "Sample Library" (nested folders OK).
     std::mutex browser_lock;
     CardDiscovery card {};
-    std::string browser_root;   // Samples/ (or fallback); browser_up cannot leave this
+    std::string browser_root;   // Sample Library (or fallback); browser_up cannot leave this
     std::string browser_folder;
     std::vector<BrowserEntry> browser_entries;
     std::atomic<int> browser_cursor {0};
     std::atomic<bool> browser_dirty {true};
+    // Soft B1 Back restores the mode/screen that was active before Sample Select.
+    std::atomic<uint8_t> browser_return_primary {uint8_t(PrimaryMode::Sample)};
+    std::atomic<uint8_t> browser_return_page {uint8_t(PadPage::Trim)};
+    std::atomic<uint8_t> browser_return_sample_sub {uint8_t(SampleSub::Trim)};
+    std::atomic<float> preview_volume {0.85f}; // Shift+knob/wheel in browser
 
     // Load queue: MIDI asks, service fulfills, audio swaps shared_ptr.
     std::mutex load_lock;
@@ -78,13 +83,16 @@ public:
 
     void refresh_card();
     void open_browser();
+    void browser_back(); // Soft B1 — return to previous SAMPLE/SEQ screen
     void browser_up();
-    void browser_move(int delta); // scroll list only (no preview/load)
+    void browser_move(int delta); // scroll + wheel preview of focused file
     void browser_activate(); // wheel click: enter folder / .. OR load WAV onto pad
+    void nudge_preview_volume(float delta01); // Shift+knob/wheel in browser
     void queue_load_file(int pad, const std::string& path);
     void queue_preview_file(int pad, const std::string& path);
     void queue_demo_if_empty();
     bool service_loads(); // service thread: perform pending load; true if work done
+    void maybe_preview_cursor(); // queue preview for current browser file row
 
     // Stock SAMPLE SELECT / SAVE SAMPLE / PROJECT (manual v1.4.0). Service-thread OK.
     void enter_project_page(); // Shift+Pad16 only — Pad FX stays unassigned
@@ -111,7 +119,8 @@ public:
 
     // Transport / edit helpers
     void half_length();
-    void double_length();
+    void double_length(); // Shift+DOUBLE: duplicate brace contents, push later steps
+    void trim_seq_to_brace(); // Shift+SEQ secondary Trim: delete outside brace
     void half_speed();   // Shift+Pad6 → focused clip
     void double_speed(); // Shift+Pad7 → focused clip
     void cycle_launch_mode(int pad);
@@ -126,7 +135,8 @@ public:
     void flip_sample_soft_bank(); // no-op legacy; SAMPLE re-press just re-enters
     void apply_sample_soft(unsigned soft_index); // B1=0 B2=1 B3=2 cycle column
     void apply_sample_shift_soft(unsigned soft_index); // Shift+B1/B2/B3 secondaries
-    void apply_seq_soft(unsigned soft_index);
+    void apply_seq_soft(unsigned soft_index); // Brace / Zoom / Lock
+    void apply_seq_shift_soft(unsigned soft_index); // Shift secondaries (Trim=condense)
     SampleSub soft_column_current(unsigned soft_index) const;
     void sync_page_from_soft_columns();
 

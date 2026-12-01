@@ -375,11 +375,51 @@ struct ClipLane {
 
     void half() { ensure_length(std::max(1u, safe_length() / 2)); }
     void double_length() {
+        // Legacy whole-lane copy (tests / fallback). Prefer double_brace().
         unsigned old = safe_length();
         ensure_length(std::min(k_max_steps, old * 2));
         if (length == old * 2) {
             for (unsigned i = 0; i < old; ++i) steps[old + i] = steps[i];
         }
+    }
+    // Stock Shift+DOUBLE: duplicate steps inside the brace; push later steps out.
+    // Brace expands to cover both copies so it can be re-braced and doubled again.
+    void double_brace() {
+        clamp_brace();
+        const unsigned ls = safe_loop_start();
+        const unsigned le = safe_loop_end();
+        const unsigned blen = le - ls + 1u;
+        const unsigned old_len = safe_length();
+        if (blen == 0 || ls + blen * 2u > k_max_steps) return;
+        const unsigned after_count = old_len > le + 1u ? old_len - (le + 1u) : 0u;
+        const unsigned new_len = std::min(k_max_steps, ls + blen * 2u + after_count);
+        std::array<SeqStep, k_max_steps> next {};
+        for (unsigned i = 0; i < ls; ++i) next[i] = steps[i];
+        for (unsigned i = 0; i < blen; ++i) {
+            next[ls + i] = steps[ls + i];
+            next[ls + blen + i] = steps[ls + i];
+        }
+        for (unsigned i = 0; i < after_count && ls + blen * 2u + i < k_max_steps; ++i)
+            next[ls + blen * 2u + i] = steps[le + 1u + i];
+        steps = next;
+        ensure_length(new_len);
+        loop_start = ls;
+        loop_end = std::min(ls + blen * 2u - 1u, length - 1);
+        clamp_brace();
+    }
+    // Shift+TRIM secondary: delete outside brace; condense groove to brace range.
+    void trim_to_brace() {
+        clamp_brace();
+        const unsigned ls = safe_loop_start();
+        const unsigned le = safe_loop_end();
+        const unsigned blen = le - ls + 1u;
+        std::array<SeqStep, k_max_steps> next {};
+        for (unsigned i = 0; i < blen; ++i) next[i] = steps[ls + i];
+        steps = next;
+        ensure_length(blen);
+        loop_start = 0;
+        loop_end = blen - 1;
+        clamp_brace();
     }
     void half_speed() {
         const unsigned old = safe_length();

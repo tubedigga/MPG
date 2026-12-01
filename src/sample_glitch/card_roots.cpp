@@ -70,22 +70,30 @@ CardDiscovery discover_card(const std::vector<std::string>& mount_tops) {
         if (!dir_exists(top)) continue;
         if (out.card_top.empty()) out.card_top = top.string();
 
-        // Stock-first roots under this card. Only capital Samples/ is preferred start.
+        // Ash: prefer SD "Sample Library" (capital S, space, Library) — not empty Samples/.
         for (const char* rel : k_stock_sample_dirs) {
             fs::path p = top / rel;
             add_root(out, p.string(), label_for(out.card_top, p.string()),
-                     std::string(rel) == "Samples");
+                     std::string(rel) == "Sample Library");
         }
         // Card top itself — browse anything already on the card.
         add_root(out, top.string(), "CARD TOP", false);
     }
 
     for (const char* internal : k_internal_sample_dirs)
-        add_root(out, internal, label_for({}, internal), false);
+        add_root(out, internal, label_for({}, internal),
+                 std::string(internal).find("Sample Library") != std::string::npos);
 
-    // Default browse: stock Samples/ when present, else samples/, else first root.
+    // Default browse: Sample Library when present, else Samples/, else first root.
     for (const auto& r : out.roots)
         if (r.preferred) { out.default_folder = r.path; break; }
+    if (out.default_folder.empty()) {
+        for (const auto& r : out.roots)
+            if (r.label == "Samples" || r.label.rfind("Samples", 0) == 0) {
+                out.default_folder = r.path;
+                break;
+            }
+    }
     if (out.default_folder.empty()) {
         for (const auto& r : out.roots)
             if (r.label == "samples" || r.label.find("samples") != std::string::npos) {
