@@ -116,20 +116,54 @@ int main() {
         assert(ux.pads[0].clip.playing);
         ux.enter_envs_page();
         assert(ux.pads[0].clip.playing);
-        ux.half_length(); // Shift+Pad2 on focused (pad2) — pad1 still runs
+        // Soft-button preferred nav (B1 EDIT / B2 CHOP / B3 SEQ) — never stops pad1.
+        ux.enter_envs_page();
         assert(ux.pads[0].clip.playing);
+        ux.enter_chop_page();
+        assert(ux.pads[0].clip.playing);
+        ux.enter_sequencer_page();
+        assert(ux.pads[0].clip.playing);
+        ux.half_length(); // Shift+Pad2 length-only — must not imply page cycle
+        assert(ux.pads[0].clip.playing);
+        assert(sg::PadPage(ux.page.load()) == PadPage::Sequencer);
         ux.double_length();
         assert(ux.pads[0].clip.playing);
         ux.half_speed();
         assert(ux.pads[0].clip.playing);
         ux.double_speed();
         assert(ux.pads[0].clip.playing);
+        assert(sg::PadPage(ux.page.load()) == PadPage::Sequencer);
         ux.cycle_launch_mode(1);
         ux.cycle_sample_loop(1);
         assert(ux.pads[0].clip.playing);
         float p = render_peak(ux, 8192);
         assert(std::isfinite(p));
         assert(ux.pads[0].clip.playing);
+    }
+
+    // Note-doubling harden: seq note entry while clip playing must not audition-stack.
+    {
+        Engine ux;
+        ux.audio_opened(44100);
+        ux.service_loads();
+        ux.pads[0].clip.playing = true;
+        ux.pads[0].clip.ensure_length(16);
+        ux.seq_cursor.store(4);
+        ux.pads[0].clip.steps[4] = {};
+        ux.seq_pad_note_entry(0, 1.f);
+        assert(ux.pads[0].clip.steps[4].on);
+        // No active voice from audition while playing (choke path skipped audition).
+        int active = 0;
+        for (auto& v : ux.pads[0].voices) if (v.active()) ++active;
+        assert(active == 0);
+        ux.pads[0].clip.playing = false;
+        ux.seq_pad_note_entry(0, 1.f); // toggle off
+        assert(!ux.pads[0].clip.steps[4].on);
+        ux.seq_pad_note_entry(0, 1.f); // on + idle → audition allowed
+        assert(ux.pads[0].clip.steps[4].on);
+        active = 0;
+        for (auto& v : ux.pads[0].voices) if (v.active()) ++active;
+        assert(active >= 1);
     }
 
     // Brace loop + zoom + step locks + extreme pitch.

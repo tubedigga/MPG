@@ -220,12 +220,19 @@ struct PadCell {
         sync_edit_to_voice();
     }
 
-    void trigger(float velocity, unsigned host_sr, bool /*gate_on*/, const SeqStep* step_locks = nullptr) {
+    // choke=true: kill other voices first (seq / re-hit) so notes don't stack-double.
+    void trigger(float velocity, unsigned host_sr, bool /*gate_on*/,
+                 const SeqStep* step_locks = nullptr, bool choke = false) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
         sync_edit_to_voice();
         VoiceParams params = voice;
         if (step_locks) params = apply_step_locks(params, *step_locks);
+        if (choke) {
+            for (auto& v : voices) v.note_off();
+            voices[0].note_on(std::move(keep), params, velocity, host_sr);
+            return;
+        }
         Voice* slot = &voices[0];
         for (auto& v : voices) {
             if (!v.active()) { slot = &v; break; }

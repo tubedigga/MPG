@@ -232,7 +232,8 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
                     p.clip.step_index = step;
                     // Const access only — never ensure_length on the audio thread.
                     const auto& st = lane.step_at(step);
-                    if (st.on) p.trigger(st.velocity, sr, false, &st);
+                    // Choke prior voices — overlapping envs were stacking as doubles.
+                    if (st.on) p.trigger(st.velocity, sr, false, &st, true);
                 }
             }
         }
@@ -256,9 +257,12 @@ void Engine::pad_press(int pad_index, float velocity) {
 
     switch (p.launch_mode) {
     case LaunchMode::Gate:
-        p.trigger(velocity, sr, true);
+        // Don't layer a live Gate hit on top of an already-running clip lane.
+        if (p.clip.playing) break;
+        p.trigger(velocity, sr, true, nullptr, true);
         break;
     case LaunchMode::OneShot: {
+        if (p.clip.playing) break; // clip owns the hits — no stacked one-shot
         // Gate stays on with sustain 0 so attack→decay speaks once.
         VoiceParams snap = p.voice;
         snap.amp_mode = AmpEnvMode::Adsr;
@@ -266,18 +270,17 @@ void Engine::pad_press(int pad_index, float velocity) {
         snap.amp_decay_ms = std::max(snap.amp_decay_ms, 120.f);
         auto keep = p.sample_ptr();
         if (!keep || !keep->ok()) break;
-        Voice* slot = &p.voices[0];
-        for (auto& v : p.voices) {
-            if (!v.active()) { slot = &v; break; }
-        }
-        slot->note_on(std::move(keep), snap, velocity, sr);
+        for (auto& v : p.voices) v.note_off();
+        p.voices[0].note_on(std::move(keep), snap, velocity, sr);
         break;
     }
     case LaunchMode::Toggle:
         p.clip_want_on = !p.clip.playing;
         clock.schedule(pad_index, p.clip_want_on, p.launch_quant, p.use_global_quant);
-        if (p.clip_want_on && quant_beats(p.use_global_quant ? clock.global_quant() : p.launch_quant) <= 0.f)
+        if (p.clip_want_on && quant_beats(p.use_global_quant ? clock.global_quant() : p.launch_quant) <= 0.f) {
             p.clip.playing = true;
+            p.clip.last_tick_step = -1; // allow first brace step to fire cleanly
+        }
         if (!p.clip_want_on && quant_beats(p.use_global_quant ? clock.global_quant() : p.launch_quant) <= 0.f) {
             p.clip.playing = false;
             p.clip.last_tick_step = -1;
@@ -303,8 +306,10 @@ void Engine::seq_pad_note_entry(int pad_index, float velocity) {
     const unsigned step = unsigned(seq_cursor_clamped());
     p.clip.toggle_step(step, velocity);
     const bool on = p.clip.step_at(step).on;
-    // Audition when turning a step on — never required for the toggle itself.
-    if (on) p.trigger(velocity, clock.sample_rate(), false);
+    // Audition only when the clip is idle. If the lane is already playing, the
+    // audio-thread step tick owns the hit — auditioning here doubles the note.
+    if (on && !p.clip.playing)
+        p.trigger(velocity, clock.sample_rate(), false, nullptr, true);
     set_status(p.name + (on ? " step on " : " step off ") + std::to_string(step + 1));
 }
 

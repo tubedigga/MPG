@@ -83,39 +83,44 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
 
         unsigned kind = event.midi.status & 0xf0;
         if (kind == 0x90 && event.midi.value) {
+            // Debounce identical pad note-ons (≈35 ms) — stops hardware double-fire.
+            constexpr uint64_t k_pad_debounce_ns = 35ull * 1000ull * 1000ull;
+            if (event.pad >= 0 && event.pad == last_pad_note_
+                && event.timestamp_ns >= last_pad_note_ns_
+                && (event.timestamp_ns - last_pad_note_ns_) < k_pad_debounce_ns) {
+                return;
+            }
+            last_pad_note_ = event.pad;
+            last_pad_note_ns_ = event.timestamp_ns;
+
             if (engine_.shift.load() && event.pad >= 0) {
-                // Stock Shift+pad secondaries (manual v1.4.0) → focused clip lane.
-                // Default: last-focused pad (Ash pending: vs noop). Never stops other clips.
+                // Strict separation (Ash): stock Shift+Pad length/speed NEVER cycles pages.
+                // Mode cycle is Shift+Pad1 only (secondary); prefer B1/B2/B3 soft labels.
                 switch (event.pad) {
-                case 1: // PAD 2 HALF SEQ
+                case 0: // PAD 1 — page cycle only (not length/speed)
+                    engine_.cycle_mode_for_pad(engine_.focused.load());
+                    return;
+                case 1: // PAD 2 HALF SEQ — length only
                     engine_.half_length();
                     return;
-                case 2: // PAD 3 DOUBLE SEQ
+                case 2: // PAD 3 DOUBLE SEQ — length only
                     engine_.double_length();
                     return;
-                case 5: // PAD 6 HALF SPEED
+                case 5: // PAD 6 HALF SPEED — speed only
                     engine_.half_speed();
                     return;
-                case 6: // PAD 7 DOUBLE SPEED
+                case 6: // PAD 7 DOUBLE SPEED — speed only
                     engine_.double_speed();
                     return;
                 case 15: // PAD 16 PROJECT
                     engine_.enter_project_page();
                     return;
-                case 0: // PAD 1: our mode cycle for focused pad (stock FULL LEVEL unused)
-                    engine_.cycle_mode_for_pad(engine_.focused.load());
-                    return;
                 default:
-                    break;
-                }
-                // Shift+pad on clip pad 2 while not caught above: focus+cycle that pad only.
-                if (event.pad < int(sg::k_num_pads)) {
-                    engine_.cycle_mode_for_pad(event.pad);
+                    // No cycle fallback on other pads — avoids dual fire with stock maps.
                     return;
                 }
-                return;
             }
-            // Seq page: pad press = note entry (toggle step at cursor on that pad's lane).
+            // Seq page: pad press = note entry (toggle step). No launch here (avoids double).
             if (sg::PadPage(engine_.page.load()) == sg::PadPage::Sequencer
                 && event.pad < int(sg::k_num_pads)) {
                 engine_.seq_pad_note_entry(event.pad, event.midi.value / 127.0f);
@@ -222,20 +227,21 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             engine_.set_status("lane cleared");
         }
         break;
-    case B::TopLeft: // B1
+    case B::TopLeft: // B1 — soft menu: EDIT (Ash preferred nav; design may refine)
         if (page == sg::PadPage::Browser) engine_.browser_up();
         else if (page == sg::PadPage::Project) engine_.save_project();
-        else engine_.page.store(uint8_t(sg::PadPage::Trim));
+        else engine_.enter_envs_page();
         break;
-    case B::TopMiddle: // B2
+    case B::TopMiddle: // B2 — soft menu: CHOP (on Seq: step toggle stays usable)
         if (page == sg::PadPage::Browser) engine_.browser_activate();
         else if (page == sg::PadPage::Project) engine_.load_project();
         else if (page == sg::PadPage::Sequencer) engine_.toggle_step_at_cursor();
-        else engine_.focus().use_global_quant = !engine_.focus().use_global_quant;
+        else engine_.enter_chop_page();
         break;
-    case B::TopRight: // B3
+    case B::TopRight: // B3 — soft menu: SEQ (Project: new; Browser: still open from Sample Select)
         if (page == sg::PadPage::Project) engine_.new_project();
-        else engine_.open_browser();
+        else if (page == sg::PadPage::Browser) engine_.browser_activate();
+        else engine_.enter_sequencer_page();
         break;
     case B::PadBank:
         engine_.focused.store((engine_.focused.load() + 1) % int(sg::k_num_pads));
@@ -578,14 +584,27 @@ void SampleGlitchApp::draw_pad_page(juce::Graphics& g) {
         g.drawText("armed step " + juce::String(armed + 1) + " — knobs write STEP locks",
                    10, ky + 16, 300, 14, juce::Justification::centredLeft, false);
     else
-        g.drawText("Shift+Pad1: SEQ>TRIM>PITCH>CHOP>ENVS  ·  clips keep playing",
+        g.drawText("clips keep playing · Sh+Pad1 cycles pages (secondary)",
                    10, ky + 16, 300, 14, juce::Justification::centredLeft, false);
+
+    // Soft-button menu labels (Ash preferred Edit/Chop/Seq nav — awaiting final design).
+    const int soft_y = 198;
+    g.setColour(juce::Colour(0xff243044));
+    g.fillRoundedRectangle(8.f, float(soft_y), 96.f, 18.f, 2.f);
+    g.fillRoundedRectangle(112.f, float(soft_y), 96.f, 18.f, 2.f);
+    g.fillRoundedRectangle(216.f, float(soft_y), 96.f, 18.f, 2.f);
+    g.setColour(juce::Colour(0xfff2ebe0));
+    g.setFont(10.0f);
+    g.drawText("B1 EDIT", 8, soft_y, 96, 18, juce::Justification::centred, false);
+    g.drawText(page == sg::PadPage::Sequencer ? "B2 STEP" : "B2 CHOP",
+               112, soft_y, 96, 18, juce::Justification::centred, false);
+    g.drawText("B3 SEQ", 216, soft_y, 96, 18, juce::Justification::centred, false);
 
     g.setColour(juce::Colour(0xff7a8498));
     g.setFont(9.0f);
-    g.drawText(engine_.status_text(), 8, 200, 304, 12, juce::Justification::centredLeft, false);
-    g.drawText("Sh+Pad2/3 half/dbl len · Sh+Pad6/7 speed · SampleSel=SD · Sh+Pad16=Project",
-               8, 214, 304, 12, juce::Justification::centredLeft, false);
+    g.drawText(engine_.status_text(), 8, 218, 304, 12, juce::Justification::centredLeft, false);
+    g.drawText("Sh+Pad2/3 len · Sh+Pad6/7 speed (never cycle) · SampleSel=SD",
+               8, 228, 304, 10, juce::Justification::centredLeft, false);
 }
 
 void SampleGlitchApp::draw_project(juce::Graphics& g) {

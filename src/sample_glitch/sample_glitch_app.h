@@ -39,4 +39,7 @@ private:
     bool knobs_synced_ = false;
     // Stock SAMPLE: hold 16 LEVELS + encoder selects a scale — we use hold + wheel = Seq zoom.
     bool sixteen_levels_held_ = false;
+    // Pad note-on debounce — hardware sometimes double-fires a single hit.
+    int last_pad_note_ = -1;
+    uint64_t last_pad_note_ns_ = 0;
 };
