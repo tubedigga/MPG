@@ -15,7 +15,9 @@ void SampleGlitchApp::audio_opened(const AudioFormat& format) {
     engine_.audio_opened(format.rate ? format.rate : audio_rate);
     // Belt-and-suspenders with claims_wheel_push(): never let runtime treat
     // wheel press as stock-return (Ash reboot on boot + press).
-    session().push_exit.store(false);
+    // session() is const Session&; push_exit is a non-mutable atomic in sample-base,
+    // so clear it via const_cast (atomic store is thread-safe either way).
+    const_cast<Session&>(session()).push_exit.store(false);
 }
 
 void SampleGlitchApp::render(const AudioBlock&, AudioBlock& output) {
