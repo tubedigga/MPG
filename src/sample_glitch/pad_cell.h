@@ -24,8 +24,8 @@ enum class PrimaryMode : uint8_t { Sample, Seq };
 // Sample soft submenu (B1/B2/B3 banks): trim / env / pitch / filter / chop.
 enum class SampleSub : uint8_t { Trim, Env, Pitch, Filter, Chop };
 
-// Seq soft tools (B1/B2/B3): brace · zoom · step-toggle helper.
-enum class SeqSub : uint8_t { Grid, Brace, Zoom };
+// Seq soft tools (B1/B2/B3): brace · zoom · lock (notes = wheel only).
+enum class SeqSub : uint8_t { Grid, Brace, Zoom, Lock };
 
 // Concrete screen page (overlays + sample subs + seq grid).
 enum class PadPage : uint8_t {
@@ -72,6 +72,7 @@ inline const char* seq_sub_label(SeqSub s) {
     case SeqSub::Grid: return "GRID";
     case SeqSub::Brace: return "BRACE";
     case SeqSub::Zoom: return "ZOOM";
+    case SeqSub::Lock: return "LOCK";
     }
     return "?";
 }

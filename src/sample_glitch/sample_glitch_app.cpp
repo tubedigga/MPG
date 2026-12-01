@@ -32,12 +32,17 @@ void SampleGlitchApp::render(const AudioBlock&, AudioBlock& output) {
 void SampleGlitchApp::handle_wheel_scroll(int delta) {
     if (delta == 0) return;
     auto page = sg::PadPage(engine_.page.load());
-    // Seq: wheel = hover step. Shift+wheel or 16 LVL+wheel = zoom (kept).
+    // Seq: wheel = hover step. Seq-hold+wheel = multi-select. Shift/16LVL+wheel = zoom.
     if (page == sg::PadPage::Sequencer || engine_.in_seq_mode()) {
         if (engine_.shift.load() || sixteen_levels_held_) {
             engine_.nudge_seq_zoom(delta > 0 ? 1 : -1);
             return;
         }
+        if (seq_held_) {
+            engine_.move_seq_cursor_selecting(delta);
+            return;
+        }
+        engine_.clear_seq_selection();
         engine_.move_seq_cursor(delta);
         return;
     }
@@ -54,10 +59,10 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
 }
 
 void SampleGlitchApp::handle_wheel_press() {
-    // Ash: wheel hover step + press = add/toggle note. Shift+press arms step locks.
+    // Ash: wheel press toggles note. Shift+wheel press = paste (cleaner than Shift+Erase+press).
     if (engine_.in_seq_mode() || sg::PadPage(engine_.page.load()) == sg::PadPage::Sequencer) {
         if (engine_.shift.load()) {
-            engine_.arm_lock_step_at_cursor();
+            engine_.paste_seq_at_cursor();
             return;
         }
         engine_.toggle_step_at_cursor();
@@ -129,8 +134,7 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 return;
             }
 
-            // Seq mode: pad launches (clip/gate/one-shot). Notes = wheel only for now
-            // (Ash pending: step-record vs wheel-only). Pad Bank selects without trigger.
+            // Seq: pads NEVER enter notes — launch only. Notes = wheel scroll+press only.
             if (engine_.in_seq_mode() && !engine_.is_overlay_page()) {
                 engine_.pad_press(event.pad, event.midi.value / 127.0f);
                 return;
@@ -162,17 +166,20 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     if (button == SurfaceButton::Erase) {
         erase_held_ = pressed;
         if (!pressed) return;
-        // Erase+Seq (hold Seq, press Erase): clear focused lane.
+        // Erase+Seq ONLY clears focused lane.
         if (seq_held_) {
             engine_.clear_focused_lane();
             return;
         }
-        // Erase alone: erase hovered/selected step note.
-        if (engine_.in_seq_mode() || sg::PadPage(engine_.page.load()) == sg::PadPage::Sequencer) {
-            engine_.erase_step_at_cursor();
+        // Shift+Erase = copy selection (or hovered step).
+        if (engine_.shift.load()
+            && (engine_.in_seq_mode()
+                || sg::PadPage(engine_.page.load()) == sg::PadPage::Sequencer)) {
+            engine_.copy_seq_selection();
             return;
         }
-        engine_.set_status("Erase — step on SEQ · Erase+SEQ clears lane");
+        // Erase alone is reserved — must NOT erase hovered step.
+        engine_.set_status("Erase reserved · Erase+SEQ=clear · Shift+Erase=copy");
         return;
     }
     if (button == SurfaceButton::Seq) {
@@ -183,7 +190,13 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             engine_.clear_focused_lane();
             return;
         }
+        if (engine_.in_seq_mode() && !engine_.is_overlay_page()) {
+            // Already in Seq: Seq-hold anchors multi-select for wheel.
+            engine_.begin_seq_multiselect();
+            return;
+        }
         engine_.enter_seq_mode();
+        engine_.begin_seq_multiselect();
         return;
     }
     if (!pressed) return;
@@ -530,6 +543,9 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     const unsigned play_step = pad.clip.step_index;
     const unsigned brace_a = pad.clip.safe_loop_start();
     const unsigned brace_b = pad.clip.safe_loop_end();
+    const bool has_sel = engine_.seq_selection_active();
+    const int sel_lo = engine_.seq_sel_lo();
+    const int sel_hi = engine_.seq_sel_hi();
 
     const int lane_y = 28;
     const int lane_h = 120;
@@ -544,9 +560,11 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
         const bool cur = int(abs) == cursor;
         const bool play = pad.clip.playing && play_step == abs;
         const bool is_armed = armed >= 0 && abs == unsigned(armed);
+        const bool selected = has_sel && int(abs) >= sel_lo && int(abs) <= sel_hi;
         juce::Colour fill = juce::Colour(0xff2a2e3c);
         if (!in_br) fill = juce::Colour(0xff1a1c24);
-        if (on) fill = juce::Colour(0xffd45d7a);
+        if (selected) fill = juce::Colour(0xff3a5080);
+        if (on) fill = selected ? juce::Colour(0xffe08aa8) : juce::Colour(0xffd45d7a);
         if (play) fill = juce::Colour(0xffffbf3f);
         g.setColour(fill);
         g.fillRect(8 + int(i * step_w) + 1, lane_y + 6, std::max(2, int(step_w) - 2), lane_h - 12);
@@ -556,6 +574,9 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
         } else if (cur) {
             g.setColour(juce::Colour(0xffa8d4ff));
             g.drawRect(8 + int(i * step_w), lane_y + 3, std::max(3, int(step_w)), lane_h - 6, 2);
+        } else if (selected) {
+            g.setColour(juce::Colour(0xff6a90d0));
+            g.drawRect(8 + int(i * step_w), lane_y + 4, std::max(3, int(step_w)), lane_h - 8, 1);
         }
     }
     if (brace_a >= unsigned(view) && brace_a < unsigned(view) + show) {
@@ -583,14 +604,14 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     g.fillRect(8, 168, 304, 26);
     g.setColour(juce::Colour(0xfff2ebe0));
     g.setFont(10.0f);
-    g.drawText("wheel=hover  press=toggle note  Erase=step  Erase+SEQ=clear lane",
+    g.drawText("wheel+press=note  Seq+wheel=select  Sh+Erase=copy  Sh+press=paste",
                10, 170, 300, 12, juce::Justification::centredLeft, false);
     g.setColour(juce::Colour(0xffa8b4c8));
     g.drawText(std::string("tool ") + sg::seq_sub_label(tool)
-                   + " · Shift+wheel zoom · clips keep playing",
+                   + " · Erase+SEQ=clear lane · Erase alone reserved",
                10, 182, 300, 12, juce::Justification::centredLeft, false);
 
-    draw_soft_labels(g, "B1 BRACE", "B2 ZOOM", "B3 STEP");
+    draw_soft_labels(g, "B1 BRACE", "B2 ZOOM", "B3 LOCK");
 
     g.setColour(juce::Colour(0xff7a8498));
     g.setFont(9.0f);

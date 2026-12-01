@@ -38,6 +38,9 @@ public:
     std::atomic<bool> shift {false};
     // Wheel-press arms this step for per-step param locks (-1 = pad defaults).
     std::atomic<int> lock_step {-1};
+    // Seq multi-select (Seq-hold + wheel). -1 = no range (cursor only).
+    std::atomic<int> seq_sel_anchor {-1};
+    std::atomic<int> seq_sel_end {-1};
 
     // Browser (service + MIDI + screen). Guard with browser_lock for vectors.
     std::mutex browser_lock;
@@ -109,9 +112,16 @@ public:
     void enter_envs_page();
     void enter_filter_page();
     void arm_lock_step_at_cursor();
-    void toggle_step_at_cursor(); // wheel press: add/toggle note at hovered step
-    void erase_step_at_cursor();  // Erase alone: clear hovered step note
-    void clear_focused_lane();    // Erase+Seq: clear all notes on focused pad lane
+    void toggle_step_at_cursor(); // wheel press ONLY: add/toggle note at hover
+    void clear_focused_lane();    // Erase+Seq ONLY: clear all notes on focused pad lane
+    void begin_seq_multiselect(); // Seq held: anchor at cursor
+    void move_seq_cursor_selecting(int delta); // Seq-hold + wheel extends selection
+    void clear_seq_selection();
+    void copy_seq_selection();    // Shift+Erase
+    void paste_seq_at_cursor();   // Shift+wheel press (cleaner than Shift+Erase+press)
+    bool seq_selection_active() const;
+    int seq_sel_lo() const;
+    int seq_sel_hi() const;
     // 0 start, 1 end, 2 pitch, 3 amp_loop_ms, 4 filter_base, 5 filter_loop_ms
     void nudge_edit(int which, float delta);
     void move_seq_cursor(int delta);
@@ -148,6 +158,9 @@ private:
     std::atomic<unsigned> status_epoch_ {0};
     std::array<char, 96> status_buf0_ {{'S','a','m','p','l','e',' ','G','l','i','t','c','h','\0'}};
     std::array<char, 96> status_buf1_ {{}};
+    // Seq clipboard (MIDI/surface thread only — not shared with audio).
+    std::array<SeqStep, k_max_steps> seq_clip_ {};
+    unsigned seq_clip_len_ = 0;
 };
 
 } // namespace sg
