@@ -49,15 +49,15 @@ void Engine::refresh_card() {
     browser_cursor.store(0);
     browser_dirty.store(false);
     if (!card.card_top.empty())
-        status_line = "card " + card.card_top;
+        set_status("card " + card.card_top);
     else
-        status_line = "no card — demos";
+        set_status("no card — demos");
 }
 
 void Engine::open_browser() {
     refresh_card();
     page.store(uint8_t(PadPage::Browser));
-    status_line = "Browse samples";
+    set_status("Browse samples");
 }
 
 void Engine::browser_up() {
@@ -92,7 +92,7 @@ void Engine::browser_activate() {
             browser_folder = chosen.path;
             browser_entries = list_browser_folder(browser_folder, card, true);
             browser_cursor.store(0);
-            status_line = chosen.name;
+            set_status(chosen.name);
             return;
         }
     }
@@ -105,7 +105,7 @@ void Engine::queue_load_file(int pad_index, const std::string& path) {
     pending_load.kind = LoadRequestKind::File;
     pending_load.pad = std::clamp(pad_index, 0, int(k_num_pads) - 1);
     pending_load.path = path;
-    status_line = "load " + std::filesystem::path(path).filename().string();
+    set_status("load " + std::filesystem::path(path).filename().string());
 }
 
 void Engine::queue_demo_if_empty() {
@@ -129,7 +129,7 @@ bool Engine::service_loads() {
         if (pad < 0 || pad >= int(k_num_pads) || !sample || !sample->ok()) return;
         live_samples[size_t(pad)] = sample;
         pads[size_t(pad)].load(sample);
-        status_line = pads[size_t(pad)].name + " ← " + sample->name;
+        set_status(pads[size_t(pad)].name + " ← " + sample->name);
     };
 
     if (req.kind == LoadRequestKind::Demo) {
@@ -156,7 +156,7 @@ bool Engine::service_loads() {
 
     auto loaded = std::make_shared<LoadedSample>(load_audio_file(req.path));
     if (!loaded->ok()) {
-        status_line = "fail " + loaded->error;
+        set_status("fail " + loaded->error);
         return true;
     }
     assign(req.pad, loaded);
@@ -171,6 +171,7 @@ void Engine::apply_due_launches() {
     PendingLaunch due[4];
     unsigned n = clock.pop_due(due, 4);
     for (unsigned i = 0; i < n; ++i) {
+        if (due[i].pad < 0 || due[i].pad >= int(k_num_pads)) continue;
         auto& p = pads[size_t(due[i].pad)];
         p.clip.playing = due[i].want_on;
         if (!due[i].want_on) {
@@ -191,13 +192,16 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
         if (clock.running() && frames_per_16th > 1.0) {
             const int64_t abs = clock.sample_pos() + i;
             for (auto& p : pads) {
-                if (!p.clip.playing || p.clip.muted || p.clip.length == 0) continue;
+                if (!p.clip.playing || p.clip.muted) continue;
+                const unsigned len = p.clip.safe_length();
+                if (len == 0) continue; // defensive; safe_length never returns 0
                 const double step_f = double(abs) / frames_per_16th;
-                const int step = int(std::floor(step_f)) % int(p.clip.length);
-                if (step != p.clip.last_tick_step) {
-                    p.clip.last_tick_step = step;
-                    p.clip.step_index = unsigned(step);
-                    const auto& st = p.clip.steps[size_t(step)];
+                // Keep step index in unsigned domain — avoid signed overflow on long runs.
+                const unsigned step = unsigned(std::floor(step_f)) % len;
+                if (int(step) != p.clip.last_tick_step) {
+                    p.clip.last_tick_step = int(step);
+                    p.clip.step_index = step;
+                    const auto& st = p.clip.step_at(step);
                     if (st.on) p.trigger(st.velocity, sr, false);
                 }
             }
@@ -230,11 +234,13 @@ void Engine::pad_press(int pad_index, float velocity) {
         snap.amp_mode = AmpEnvMode::Adsr;
         snap.amp_sustain = 0.f;
         snap.amp_decay_ms = std::max(snap.amp_decay_ms, 120.f);
+        auto keep = p.sample;
+        if (!keep || !keep->ok()) break;
         Voice* slot = &p.voices[0];
         for (auto& v : p.voices) {
             if (!v.active()) { slot = &v; break; }
         }
-        if (p.sample) slot->note_on(p.sample.get(), snap, velocity, sr);
+        slot->note_on(std::move(keep), snap, velocity, sr);
         break;
     }
     case LaunchMode::Toggle:
@@ -258,18 +264,83 @@ void Engine::pad_release(int pad_index) {
     if (p.launch_mode == LaunchMode::Gate) p.release_all();
 }
 
-void Engine::half_length() { focus().clip.half(); }
-void Engine::double_length() { focus().clip.double_length(); }
+void Engine::seq_pad_note_entry(int pad_index, float velocity) {
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    focused.store(pad_index);
+    auto& p = pads[size_t(pad_index)];
+    p.clip.ensure_length(p.clip.safe_length());
+    clamp_seq_cursor();
+    const unsigned step = unsigned(seq_cursor_clamped());
+    p.clip.toggle_step(step, velocity);
+    const bool on = p.clip.step_at(step).on;
+    // Audition when turning a step on — never required for the toggle itself.
+    if (on) p.trigger(velocity, clock.sample_rate(), false);
+    set_status(p.name + (on ? " step on " : " step off ") + std::to_string(step + 1));
+}
+
+void Engine::set_status(std::string_view text) {
+    std::lock_guard<std::mutex> guard(status_lock_);
+    const size_t n = std::min(text.size(), status_buf_.size() - 1);
+    if (n) std::memcpy(status_buf_.data(), text.data(), n);
+    status_buf_[n] = '\0';
+}
+
+std::string Engine::status_text() const {
+    std::lock_guard<std::mutex> guard(status_lock_);
+    return std::string(status_buf_.data());
+}
+
+void Engine::half_length() {
+    focus().clip.half();
+    clamp_seq_cursor();
+}
+void Engine::double_length() {
+    focus().clip.double_length();
+    clamp_seq_cursor();
+}
 
 void Engine::cycle_launch_mode(int pad_index) {
     auto& p = pad(pad_index);
     p.launch_mode = LaunchMode((uint8_t(p.launch_mode) + 1) % 3);
-    status_line = p.name + " " + launch_name(p.launch_mode);
+    set_status(p.name + " " + launch_name(p.launch_mode));
+}
+
+void Engine::clamp_seq_cursor() {
+    const int len = int(focus().clip.safe_length());
+    if (len <= 0) { seq_cursor = 0; return; }
+    if (seq_cursor < 0 || seq_cursor >= len) seq_cursor = ((seq_cursor % len) + len) % len;
+}
+
+int Engine::seq_cursor_clamped() const {
+    const int len = int(pads[size_t(std::clamp(focused.load(), 0, int(k_num_pads) - 1))].clip.safe_length());
+    if (len <= 0) return 0;
+    if (seq_cursor < 0 || seq_cursor >= len) return ((seq_cursor % len) + len) % len;
+    return seq_cursor;
+}
+
+void Engine::move_seq_cursor(int delta) {
+    auto& c = focus().clip;
+    c.ensure_length(c.safe_length());
+    const int len = int(c.safe_length());
+    if (len <= 0) { seq_cursor = 0; return; }
+    // Use 64-bit to avoid signed overflow on extreme deltas.
+    int64_t next = int64_t(seq_cursor) + int64_t(delta);
+    next %= len;
+    if (next < 0) next += len;
+    seq_cursor = int(next);
+}
+
+void Engine::set_seq_cursor(int index) {
+    auto& c = focus().clip;
+    c.ensure_length(c.safe_length());
+    const int len = int(c.safe_length());
+    if (len <= 0) { seq_cursor = 0; return; }
+    seq_cursor = ((index % len) + len) % len;
 }
 
 void Engine::toggle_step_at_cursor() {
-    auto& p = focus();
-    p.clip.toggle_step(unsigned(seq_cursor));
+    clamp_seq_cursor();
+    focus().clip.toggle_step(unsigned(seq_cursor_clamped()));
 }
 
 void Engine::nudge_edit(int which, float delta) {

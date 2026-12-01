@@ -8,7 +8,7 @@ Each pad is a clip cell: one sample, waveform edit, one-lane sequencer, launch m
 
 | Control | Action |
 | --- | --- |
-| Pad 1 / 2 | Launch per mode (toggle clip / gate / one-shot) |
+| Pad 1 / 2 | Perform/Edit: launch per mode · **Seq: note entry** (toggle step at wheel cursor on that pad’s lane) |
 | Shift + pad | Focus pad + cycle Perform → Edit → Seq |
 | Sample Select | Browser (stock `Samples/` first) |
 | SAMPLE | Global page (tempo + launch quant) |

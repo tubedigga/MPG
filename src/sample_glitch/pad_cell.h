@@ -43,20 +43,39 @@ struct ClipLane {
     void ensure_length(unsigned n) {
         length = std::clamp(n, 1u, k_max_steps);
     }
-    void half() { ensure_length(std::max(1u, length / 2)); }
+    unsigned safe_length() const { return length == 0 ? 1u : std::min(length, k_max_steps); }
+    unsigned wrap_index(unsigned i) const { return i % safe_length(); }
+    void half() { ensure_length(std::max(1u, safe_length() / 2)); }
     void double_length() {
-        unsigned old = length;
-        ensure_length(std::min(k_max_steps, length * 2));
+        unsigned old = safe_length();
+        ensure_length(std::min(k_max_steps, old * 2));
         if (length == old * 2) {
             for (unsigned i = 0; i < old; ++i) steps[old + i] = steps[i];
         }
     }
+    // Empty / zero-length lanes must not `% 0` (SIGFPE) or index past k_max_steps.
     void toggle_step(unsigned i, float vel = 1.f) {
-        auto& st = steps[i % length];
+        ensure_length(safe_length());
+        auto& st = steps[wrap_index(i)];
         st.on = !st.on;
-        if (st.on) st.velocity = vel;
+        if (st.on) st.velocity = std::clamp(vel, 0.f, 1.f);
+    }
+    SeqStep& step_at(unsigned i) {
+        ensure_length(safe_length());
+        return steps[wrap_index(i)];
+    }
+    const SeqStep& step_at(unsigned i) const {
+        return steps[wrap_index(i)];
     }
 };
+
+// Shift+pad focus cycle: Perform → Edit → Seq → Perform (browser/global snap to Perform first).
+inline PadPage cycle_focus_page(PadPage page) {
+    if (page == PadPage::Browser || page == PadPage::Global) return PadPage::Perform;
+    if (page == PadPage::Perform) return PadPage::SampleEdit;
+    if (page == PadPage::SampleEdit) return PadPage::Sequencer;
+    return PadPage::Perform;
+}
 
 struct PadCell {
     unsigned index = 0;
@@ -83,18 +102,17 @@ struct PadCell {
         sync_edit_to_voice();
     }
 
-    void trigger(float velocity, unsigned host_sr, bool gate_on) {
-        if (!sample) return;
+    void trigger(float velocity, unsigned host_sr, bool /*gate_on*/) {
+        // Pin the shared_ptr before note_on so a concurrent load swap cannot
+        // drop the last ref under the voice (SIGSEGV on device).
+        auto keep = sample;
+        if (!keep || !keep->ok()) return;
         sync_edit_to_voice();
-        // Find free or steal oldest.
         Voice* slot = &voices[0];
         for (auto& v : voices) {
             if (!v.active()) { slot = &v; break; }
         }
-        slot->note_on(sample.get(), voice, velocity, host_sr);
-        if (!gate_on) {
-            // one-shot: start release immediately after attack seed
-        }
+        slot->note_on(std::move(keep), voice, velocity, host_sr);
     }
 
     void release_all() {

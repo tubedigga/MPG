@@ -5,8 +5,10 @@
 #include "sample_glitch/pad_cell.h"
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sg {
@@ -37,7 +39,6 @@ public:
     std::vector<BrowserEntry> browser_entries;
     std::atomic<int> browser_cursor {0};
     std::atomic<bool> browser_dirty {true};
-    std::string status_line {"Sample Glitch"};
 
     // Load queue: MIDI asks, service fulfills, audio swaps shared_ptr.
     std::mutex load_lock;
@@ -65,14 +66,29 @@ public:
     void pad_release(int pad);
     void apply_due_launches();
 
+    // Sequencer note entry: focus pad, toggle step at cursor, optional audition.
+    // Safe with empty sample / zero-length / stale cursor (Ash pad-2 crash path).
+    void seq_pad_note_entry(int pad, float velocity);
+
     // Transport / edit helpers
     void half_length();
     void double_length();
     void cycle_launch_mode(int pad);
     void toggle_step_at_cursor();
     void nudge_edit(int which, float delta); // 0 start, 1 end, 2 pitch
+    void move_seq_cursor(int delta);
+    void set_seq_cursor(int index);
+    void clamp_seq_cursor();
+    int seq_cursor_clamped() const;
+    void set_status(std::string_view text);
+    std::string status_text() const;
 
     int seq_cursor = 0;
+
+private:
+    // Fixed buffer avoids std::string realloc races between MIDI and draw threads.
+    mutable std::mutex status_lock_;
+    std::array<char, 96> status_buf_ {{'S','a','m','p','l','e',' ','G','l','i','t','c','h','\0'}};
 };
 
 } // namespace sg

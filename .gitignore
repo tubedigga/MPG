@@ -11,3 +11,4 @@ base/build/
 
 tests/host/test_card_roots
 tests/host/test_sample_io
+tests/host/test_seq_mode

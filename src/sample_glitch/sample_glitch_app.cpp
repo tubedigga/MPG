@@ -38,18 +38,27 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
         if (engine_.shift.load() && event.pad < int(sg::k_num_pads)) {
             // Shift+pad: focus + cycle page Perform → Edit → Seq
             engine_.focused.store(event.pad);
-            auto page = sg::PadPage(engine_.page.load());
-            if (page == sg::PadPage::Browser || page == sg::PadPage::Global) page = sg::PadPage::Perform;
-            else if (page == sg::PadPage::Perform) page = sg::PadPage::SampleEdit;
-            else if (page == sg::PadPage::SampleEdit) page = sg::PadPage::Sequencer;
-            else page = sg::PadPage::Perform;
+            auto page = sg::cycle_focus_page(sg::PadPage(engine_.page.load()));
             engine_.page.store(uint8_t(page));
-            engine_.status_line = engine_.pad(event.pad).name + " page";
+            engine_.clamp_seq_cursor();
+            const char* label = page == sg::PadPage::SampleEdit ? "edit"
+                : page == sg::PadPage::Sequencer ? "seq"
+                : "perform";
+            engine_.set_status(engine_.pad(event.pad).name + " " + label);
+            return;
+        }
+        // Seq page: pad press = note entry (toggle step at cursor on that pad's lane).
+        // This is the Ash pad-2 crash path when the old code launched OneShot instead.
+        if (sg::PadPage(engine_.page.load()) == sg::PadPage::Sequencer
+            && event.pad < int(sg::k_num_pads)) {
+            engine_.seq_pad_note_entry(event.pad, event.midi.value / 127.0f);
             return;
         }
         engine_.pad_press(event.pad, event.midi.value / 127.0f);
     } else if (kind == 0x80 || kind == 0x90) {
-        engine_.pad_release(event.pad);
+        // Note-entry taps are momentary toggles; ignore release except Gate launch.
+        if (sg::PadPage(engine_.page.load()) != sg::PadPage::Sequencer)
+            engine_.pad_release(event.pad);
     }
 }
 
@@ -72,7 +81,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         break;
     case B::Play:
         engine_.clock.set_running(true);
-        engine_.status_line = "clock run";
+        engine_.set_status("clock run");
         break;
     case B::Stop:
         engine_.clock.set_running(false);
@@ -81,11 +90,11 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             p.clip.last_tick_step = -1;
             p.release_all();
         }
-        engine_.status_line = "clock stop";
+        engine_.set_status("clock stop");
         break;
     case B::TapTempo:
         engine_.clock.nudge_tempo(0); // keep; wheel while holding would be better — nudge via Plus
-        engine_.status_line = "BPM " + std::to_string(int(engine_.clock.tempo()));
+        engine_.set_status("BPM " + std::to_string(int(engine_.clock.tempo())));
         break;
     case B::Plus:
         if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(1.f);
@@ -105,14 +114,16 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     case B::Mute: {
         auto& p = engine_.focus();
         p.clip.muted = !p.clip.muted;
-        engine_.status_line = p.clip.muted ? "muted" : "unmuted";
+        engine_.set_status(p.clip.muted ? "muted" : "unmuted");
         break;
     }
     case B::Erase:
         if (page == sg::PadPage::Sequencer) {
             auto& c = engine_.focus().clip;
-            for (unsigned i = 0; i < c.length; ++i) c.steps[i] = {};
-            engine_.status_line = "lane cleared";
+            c.ensure_length(c.safe_length());
+            for (unsigned i = 0; i < c.safe_length(); ++i) c.steps[i] = {};
+            engine_.clamp_seq_cursor();
+            engine_.set_status("lane cleared");
         }
         break;
     case B::TopLeft: // BACK
@@ -132,6 +143,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         break;
     case B::Seq:
         engine_.page.store(uint8_t(sg::PadPage::Sequencer));
+        engine_.clamp_seq_cursor();
+        engine_.set_status("seq note entry");
         break;
     case B::Chop:
         engine_.page.store(uint8_t(sg::PadPage::SampleEdit));
@@ -142,20 +155,23 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
 }
 
 void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput& input, bool syncing) {
-    knobs_synced_ = true;
     auto page = sg::PadPage(engine_.page.load());
     if (control == SurfaceControl::MainVolume) {
         engine_.main_volume.store(input.value);
+        knobs_synced_ = true;
         return;
     }
+    // Startup absolute CC replies are not user moves — apply volume only.
+    if (syncing) {
+        knobs_synced_ = true;
+        return;
+    }
+    knobs_synced_ = true;
     if (control == SurfaceControl::Wheel) {
-        if (syncing || input.delta == 0) return;
+        if (input.delta == 0) return;
         if (page == sg::PadPage::Browser) engine_.browser_move(input.delta);
-        else if (page == sg::PadPage::Sequencer) {
-            auto& c = engine_.focus().clip;
-            engine_.seq_cursor = (engine_.seq_cursor + input.delta) % int(c.length);
-            if (engine_.seq_cursor < 0) engine_.seq_cursor += int(c.length);
-        } else if (page == sg::PadPage::Global) {
+        else if (page == sg::PadPage::Sequencer) engine_.move_seq_cursor(input.delta);
+        else if (page == sg::PadPage::Global) {
             engine_.clock.nudge_tempo(float(input.delta));
         } else {
             engine_.nudge_edit(2, float(input.delta)); // pitch
@@ -175,9 +191,10 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         float t = input.value / 127.f;
         if (page == sg::PadPage::SampleEdit)
             engine_.focus().voice.transpose_semitones = (t - 0.5f) * 48.f; // ±24 mild default range; wheel for more
-        else if (page == sg::PadPage::Sequencer)
-            engine_.seq_cursor = int(t * float(std::max(1u, engine_.focus().clip.length) - 1));
-        else
+        else if (page == sg::PadPage::Sequencer) {
+            const unsigned len = engine_.focus().clip.safe_length();
+            engine_.set_seq_cursor(int(t * float(std::max(1u, len) - 1)));
+        } else
             engine_.focus().voice.amp_loop_ms = 10.f + t * 390.f;
         engine_.focus().sync_edit_to_voice();
     } else if (control == SurfaceControl::Fader) {
@@ -309,7 +326,7 @@ void SampleGlitchApp::draw_pad_page(juce::Graphics& g) {
     const float step_w = 304.f / float(show);
     for (unsigned i = 0; i < show; ++i) {
         const bool on = pad.clip.steps[i].on;
-        const bool cur = int(i) == engine_.seq_cursor;
+        const bool cur = int(i) == engine_.seq_cursor_clamped();
         const bool play = pad.clip.playing && pad.clip.step_index == i;
         g.setColour(play ? juce::Colour(0xffd4893a)
                          : on ? juce::Colour(0xff2f8f74)
@@ -324,13 +341,15 @@ void SampleGlitchApp::draw_pad_page(juce::Graphics& g) {
     g.setColour(juce::Colour(0xff8fa399));
     g.setFont(juce::Font(juce::FontOptions(font_).withHeight(11)));
     juce::String lane = "lane " + juce::String(int(len))
-        + (page == sg::PadPage::Sequencer ? "  (−/+) half/dbl  wheel step  B2 toggle" : "  SEQ to edit");
+        + (page == sg::PadPage::Sequencer
+               ? "  pad=note  wheel step  B2 toggle  (−/+) len"
+               : "  SEQ / Shift+pad for notes");
     if (pad.clip.playing) lane += "  PLAYING";
     if (pad.clip.muted) lane += "  MUTE";
     g.drawText(lane, 8, 172, 304, 14, juce::Justification::centredLeft, false);
 
     g.setColour(juce::Colour(0xff6f857c));
-    g.drawText(engine_.status_line, 8, 190, 304, 14, juce::Justification::centredLeft, false);
+    g.drawText(engine_.status_text(), 8, 190, 304, 14, juce::Justification::centredLeft, false);
     g.drawText("SampleSelect browse · Shift+pad page · LOOP mode · wheel push stock",
                8, 210, 304, 20, juce::Justification::centredLeft, false);
 }
