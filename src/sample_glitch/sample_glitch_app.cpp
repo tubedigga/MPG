@@ -28,8 +28,13 @@ void SampleGlitchApp::render(const AudioBlock&, AudioBlock& output) {
 void SampleGlitchApp::handle_wheel_scroll(int delta) {
     if (delta == 0) return;
     auto page = sg::PadPage(engine_.page.load());
-    // Seq (and Perform-with-seq-intent after Shift): step cursor — never modulo-by-zero.
+    // Seq: wheel = step cursor (stock encoder). Shift+wheel or hold 16 LVL+wheel = zoom
+    // (stock: Shift+encoder jumps by Q; hold 16 LEVELS+encoder picks scale).
     if (page == sg::PadPage::Sequencer) {
+        if (engine_.shift.load() || sixteen_levels_held_) {
+            engine_.nudge_seq_zoom(delta > 0 ? 1 : -1);
+            return;
+        }
         engine_.move_seq_cursor(delta);
         return;
     }
@@ -46,10 +51,12 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
 }
 
 void SampleGlitchApp::handle_wheel_press() {
-    // TEMP: total no-op aside from a lock-free status toast.
-    // sample-base exits to stock when push is unclaimed; our Seq toggle path
-    // was also unsafe. Re-enable note-enter later once hardware is stable.
-    engine_.set_status("wheel push disabled");
+    // Claimed (no stock exit). Ash: on Seq, press arms step for per-step param locks.
+    if (sg::PadPage(engine_.page.load()) == sg::PadPage::Sequencer) {
+        engine_.arm_lock_step_at_cursor();
+        return;
+    }
+    engine_.set_status("wheel press — arm steps on SEQ");
 }
 
 void SampleGlitchApp::surface(const SurfaceEvent& event) {
@@ -74,18 +81,35 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
 
         unsigned kind = event.midi.status & 0xf0;
         if (kind == 0x90 && event.midi.value) {
-            if (engine_.shift.load() && event.pad >= 0 && event.pad < int(sg::k_num_pads)) {
-                // Shift+pad: focus + cycle Perform → Seq → Edit. Never stops clips.
-                engine_.focused.store(event.pad);
-                auto page = sg::cycle_focus_page(sg::PadPage(engine_.page.load()));
-                if (page == sg::PadPage::Sequencer) {
-                    engine_.enter_sequencer_page();
-                } else if (page == sg::PadPage::SampleEdit) {
-                    engine_.enter_edit_page();
-                } else {
-                    engine_.page.store(uint8_t(page));
-                    engine_.set_status(std::string(engine_.pad(event.pad).name) + " "
-                        + sg::page_label(page));
+            if (engine_.shift.load() && event.pad >= 0) {
+                // Stock Shift+pad secondaries (manual v1.4.0) → focused clip lane.
+                // Default: last-focused pad (Ash pending: vs noop). Never stops other clips.
+                switch (event.pad) {
+                case 1: // PAD 2 HALF SEQ
+                    engine_.half_length();
+                    return;
+                case 2: // PAD 3 DOUBLE SEQ
+                    engine_.double_length();
+                    return;
+                case 5: // PAD 6 HALF SPEED
+                    engine_.half_speed();
+                    return;
+                case 6: // PAD 7 DOUBLE SPEED
+                    engine_.double_speed();
+                    return;
+                case 15: // PAD 16 PROJECT
+                    engine_.enter_project_page();
+                    return;
+                case 0: // PAD 1: our mode cycle for focused pad (stock FULL LEVEL unused)
+                    engine_.cycle_mode_for_pad(engine_.focused.load());
+                    return;
+                default:
+                    break;
+                }
+                // Shift+pad on clip pad 2 while not caught above: focus+cycle that pad only.
+                if (event.pad < int(sg::k_num_pads)) {
+                    engine_.cycle_mode_for_pad(event.pad);
+                    return;
                 }
                 return;
             }
@@ -112,17 +136,33 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         engine_.shift.store(pressed);
         return;
     }
+    // Stock: hold 16 LEVELS + encoder. We hold it for Seq zoom with the wheel.
+    if (button == SurfaceButton::SixteenLevels) {
+        sixteen_levels_held_ = pressed;
+        if (pressed) {
+            auto page = sg::PadPage(engine_.page.load());
+            if (page == sg::PadPage::Sequencer)
+                engine_.set_status("16 LVL+wheel ZOOM · or Shift+wheel");
+            else
+                engine_.set_status("16 LVL: hold+wheel zooms in SEQ");
+        }
+        return;
+    }
     if (!pressed) return;
 
     using B = SurfaceButton;
     auto page = sg::PadPage(engine_.page.load());
+    const bool shift = engine_.shift.load();
 
     switch (button) {
     case B::SampleSelect:
-        engine_.open_browser();
+        // Stock: Sample Select = browser/import; Shift+Sample Select = SAVE SAMPLE.
+        if (shift) engine_.save_focused_sample();
+        else engine_.open_browser();
         break;
     case B::Sample:
-        engine_.page.store(uint8_t(page == sg::PadPage::Global ? sg::PadPage::Perform : sg::PadPage::Global));
+        // Stock SAMPLE = Sample Mode. Ours: Global↔Perform (tempo/quant home).
+        engine_.page.store(uint8_t(page == sg::PadPage::Global ? sg::PadPage::Trim : sg::PadPage::Global));
         break;
     case B::Play:
         engine_.clock.set_running(true);
@@ -138,28 +178,29 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         engine_.set_status("clock stop");
         break;
     case B::TapTempo:
-        engine_.clock.nudge_tempo(0); // keep; wheel while holding would be better — nudge via Plus
+        engine_.clock.nudge_tempo(0);
         engine_.set_status("BPM " + std::to_string(int(engine_.clock.tempo())));
         break;
     case B::Plus:
         if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(1.f);
         else if (page == sg::PadPage::Sequencer) {
-            // Length edit moves to Shift+Plus later; Plus steps the cursor as a wheel backup.
-            engine_.move_seq_cursor(1);
+            // Stock −/+: nudge selected. Shift+Plus = denser lane (double length).
+            if (shift) engine_.double_length();
+            else engine_.move_seq_cursor(1);
         } else if (page == sg::PadPage::Browser) engine_.browser_move(1);
         else engine_.clock.cycle_global_quant(1);
         break;
     case B::Minus:
         if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(-1.f);
         else if (page == sg::PadPage::Sequencer) {
-            engine_.move_seq_cursor(-1);
+            if (shift) engine_.half_length();
+            else engine_.move_seq_cursor(-1);
         } else if (page == sg::PadPage::Browser) engine_.browser_move(-1);
         else engine_.clock.cycle_global_quant(-1);
         break;
     case B::Loop:
-        // Edit (or Shift): sample loop mode. Else: pad launch mode.
-        // Both are real / audible — shown on-screen with labels.
-        if (page == sg::PadPage::SampleEdit || engine_.shift.load())
+        // Stock LOOP = sample loop; SHIFT+LOOP = reverse. Ours: launch vs sample loop.
+        if (page == sg::PadPage::Envs || page == sg::PadPage::Chop || shift)
             engine_.cycle_sample_loop(engine_.focused.load());
         else
             engine_.cycle_launch_mode(engine_.focused.load());
@@ -179,26 +220,53 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             engine_.set_status("lane cleared");
         }
         break;
-    case B::TopLeft: // BACK
+    case B::TopLeft: // B1
         if (page == sg::PadPage::Browser) engine_.browser_up();
-        else engine_.page.store(uint8_t(sg::PadPage::Perform));
+        else if (page == sg::PadPage::Project) engine_.save_project();
+        else engine_.page.store(uint8_t(sg::PadPage::Trim));
         break;
-    case B::TopMiddle:
+    case B::TopMiddle: // B2
         if (page == sg::PadPage::Browser) engine_.browser_activate();
+        else if (page == sg::PadPage::Project) engine_.load_project();
         else if (page == sg::PadPage::Sequencer) engine_.toggle_step_at_cursor();
         else engine_.focus().use_global_quant = !engine_.focus().use_global_quant;
         break;
-    case B::TopRight:
-        engine_.open_browser();
+    case B::TopRight: // B3
+        if (page == sg::PadPage::Project) engine_.new_project();
+        else engine_.open_browser();
         break;
     case B::PadBank:
         engine_.focused.store((engine_.focused.load() + 1) % int(sg::k_num_pads));
+        engine_.set_status("focus Pad " + std::to_string(engine_.focused.load() + 1));
         break;
     case B::Seq:
+        // Stock SEQ; SHIFT+SEQ = Step Edit — both enter our Seq note page.
         engine_.enter_sequencer_page();
+        if (shift) engine_.set_status("STEP EDIT — K1/K2 brace · K3 zoom");
         break;
     case B::Chop:
-        engine_.enter_edit_page();
+        engine_.enter_chop_page();
+        break;
+    case B::PadFx:
+        // 2-pad fallback for stock Shift+Pad16 PROJECT (also Shift+Pad16 directly).
+        engine_.enter_project_page();
+        break;
+    case B::KnobFx:
+        // No FX DSP — jump to Edit sound design (amp/filter/pitch) instead of dead button.
+        engine_.enter_envs_page();
+        engine_.set_status("KNOB FX → EDIT sound (no FX DSP yet)");
+        break;
+    case B::NoteRepeat:
+        // Useful grid helper: double-speed focused clip (denser steps).
+        engine_.double_speed();
+        break;
+    case B::SampleRecord:
+        engine_.open_browser();
+        engine_.set_status("SAMPLE REC → import (record DSP not in slice)");
+        break;
+    case B::SeqRecord:
+        engine_.enter_sequencer_page();
+        engine_.set_status("SEQ REC → SEQ note entry (no record DSP)");
         break;
     default:
         break;
@@ -222,53 +290,66 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         handle_wheel_scroll(input.delta);
         return;
     }
-    auto& voice = engine_.focus().voice;
+    auto& pad = engine_.focus();
+    auto& voice = pad.voice;
+    const int armed = engine_.lock_step.load(std::memory_order_relaxed);
+    sg::SeqStep* lock = nullptr;
+    if (armed >= 0 && armed < int(pad.clip.safe_length()))
+        lock = &pad.clip.steps[size_t(armed)];
+
     if (control == SurfaceControl::K1) {
         float t = input.value / 127.f;
         if (page == sg::PadPage::Global) {
             engine_.clock.set_tempo(40.f + t * 200.f);
-        } else if (page == sg::PadPage::SampleEdit) {
-            // Amp loop env: snappy (~5ms) → slow pump (~400ms). Audible on clip hits.
-            voice.amp_mode = sg::AmpEnvMode::LoopAd;
-            voice.amp_loop_ms = 5.f + t * 395.f;
-            if (voice.filter_mode == sg::FilterEnvMode::Off)
-                voice.filter_mode = sg::FilterEnvMode::LoopAd;
-            voice.filter_loop_ms = voice.amp_loop_ms * 1.4f;
-            engine_.focus().sync_edit_to_voice();
-        } else {
-            // Perform / Seq: micro start chop.
-            voice.start = t;
-            engine_.focus().sync_edit_to_voice();
+        } else if (page == sg::PadPage::Envs) {
+            if (lock) { lock->lock_amp = true; lock->amp_loop_ms = 5.f + t * 395.f; }
+            else {
+                voice.amp_mode = sg::AmpEnvMode::LoopAd;
+                voice.amp_loop_ms = 5.f + t * 395.f;
+                if (voice.filter_mode == sg::FilterEnvMode::Off)
+                    voice.filter_mode = sg::FilterEnvMode::LoopAd;
+                voice.filter_loop_ms = voice.amp_loop_ms * 1.4f;
+                pad.sync_edit_to_voice();
+            }
+        } else if (page == sg::PadPage::Sequencer || page == sg::PadPage::Chop) {
+            const unsigned len = pad.clip.safe_length();
+            engine_.set_loop_brace_start(unsigned(t * float(std::max(1u, len) - 1)));
+        } else { // Trim / Pitch: sample start (or step lock)
+            if (lock) { lock->lock_start = true; lock->start = t; }
+            else { voice.start = t; pad.sync_edit_to_voice(); }
         }
     } else if (control == SurfaceControl::K2) {
         float t = input.value / 127.f;
         if (page == sg::PadPage::Global) {
             engine_.clock.set_global_quant(sg::LaunchQuant(std::min(5, int(t * 6.f))));
-        } else if (page == sg::PadPage::SampleEdit) {
-            // Looping filter: cutoff + strong move (hear while clip plays).
-            voice.filter_mode = sg::FilterEnvMode::LoopAd;
-            voice.filter_base = t;
-            voice.filter_amount = 0.55f + (1.f - std::fabs(t - 0.5f) * 2.f) * 0.4f;
-            if (voice.filter_loop_ms < 5.f) voice.filter_loop_ms = 90.f;
-            engine_.focus().sync_edit_to_voice();
+        } else if (page == sg::PadPage::Envs) {
+            if (lock) { lock->lock_filt = true; lock->filter_base = t; }
+            else {
+                voice.filter_mode = sg::FilterEnvMode::LoopAd;
+                voice.filter_base = t;
+                voice.filter_amount = 0.55f + (1.f - std::fabs(t - 0.5f) * 2.f) * 0.4f;
+                if (voice.filter_loop_ms < 5.f) voice.filter_loop_ms = 90.f;
+                pad.sync_edit_to_voice();
+            }
+        } else if (page == sg::PadPage::Sequencer || page == sg::PadPage::Chop) {
+            const unsigned len = pad.clip.safe_length();
+            engine_.set_loop_brace_end(unsigned(t * float(std::max(1u, len) - 1)));
         } else {
-            // Perform / Seq: micro end chop.
-            voice.end = t;
-            engine_.focus().sync_edit_to_voice();
+            if (lock) { lock->lock_end = true; lock->end = t; }
+            else { voice.end = t; pad.sync_edit_to_voice(); }
         }
     } else if (control == SurfaceControl::K3) {
         float t = input.value / 127.f;
         if (page == sg::PadPage::Sequencer) {
-            const unsigned len = engine_.focus().clip.safe_length();
-            engine_.set_seq_cursor(int(t * float(std::max(1u, len) - 1)));
+            engine_.set_seq_zoom_from_knob(t);
         } else {
-            // Perform + Edit: extreme pitch ±72 st (aliasing intentional).
-            voice.transpose_semitones = (t - 0.5f) * 144.f;
-            engine_.focus().sync_edit_to_voice();
+            const float pitch = (t - 0.5f) * 144.f; // ±72 st
+            if (lock) { lock->lock_pitch = true; lock->pitch = pitch; }
+            else { voice.transpose_semitones = pitch; pad.sync_edit_to_voice(); }
         }
     } else if (control == SurfaceControl::Fader) {
-        engine_.focus().level = input.value / 127.f;
-        engine_.focus().sync_edit_to_voice();
+        pad.level = input.value / 127.f;
+        pad.sync_edit_to_voice();
     }
 }
 
@@ -277,10 +358,10 @@ void SampleGlitchApp::lights(SurfaceLights& lights, Clock::time_point) {
         if (pad >= sg::k_num_pads) { lights.pad(pad, Rgb {}); continue; }
         const auto& p = engine_.pads[pad];
         Rgb c {};
-        if (p.held) c = Rgb {0, 140, 110};
-        else if (p.clip.playing) c = Rgb {180, 90, 20};
-        else if (int(pad) == engine_.focused.load()) c = Rgb {40, 60, 90};
-        else if (p.has_sample()) c = Rgb {20, 35, 40};
+        if (p.held) c = Rgb {220, 70, 90};          // coral hit
+        else if (p.clip.playing) c = Rgb {240, 160, 40}; // amber clip
+        else if (int(pad) == engine_.focused.load()) c = Rgb {70, 120, 200}; // steel focus
+        else if (p.has_sample()) c = Rgb {50, 40, 70};  // muted plum
         lights.pad(pad, c);
     }
 }
@@ -325,7 +406,7 @@ std::string SampleGlitchApp::command(const std::string& action, const std::strin
 }
 
 void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int h) {
-    g.setColour(juce::Colour(0xff15201c));
+    g.setColour(juce::Colour(0xff1a1e2a));
     g.fillRect(x, y, w, h);
     const auto& pad = engine_.focus();
     auto sample = pad.sample_ptr(); // atomic pin — no UAF if service swaps mid-draw
@@ -333,7 +414,7 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
     const auto& data = sample->mono;
     const size_t n = data.size();
     const int mid = y + h / 2;
-    g.setColour(juce::Colour(0xff3d8f7a));
+    g.setColour(juce::Colour(0xff7a8fc4)); // steel-blue wave (not turquoise)
     for (int col = 0; col < w; ++col) {
         size_t a = size_t(col) * n / size_t(w);
         size_t b = size_t(col + 1) * n / size_t(w);
@@ -348,10 +429,10 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
         if (y1 < y0) std::swap(y0, y1);
         g.drawVerticalLine(x + col, float(y0), float(y1 + 1));
     }
-    // Start / end braces
+    // Sample start / end braces (gold)
     int sx = x + int(pad.voice.start * (w - 1));
     int ex = x + int(pad.voice.end * (w - 1));
-    g.setColour(juce::Colour(0xffe8c56a));
+    g.setColour(juce::Colour(0xffe0b040));
     g.drawVerticalLine(sx, float(y), float(y + h));
     g.drawVerticalLine(ex, float(y), float(y + h));
 }
@@ -362,147 +443,168 @@ void SampleGlitchApp::draw_pad_page(juce::Graphics& g) {
     const auto& pad = engine_.pads[size_t(focus)];
     const auto& voice = pad.voice;
     const char* mode = sg::page_label(page);
+    const int armed = engine_.lock_step.load(std::memory_order_relaxed);
 
-    // Prefer float setFont on the Seq redraw path — avoid FontOptions churn while wheel-scrolling.
-    g.setColour(juce::Colour(0xffe8f0ea));
-    g.setFont(16.0f);
-    g.drawText("Sample Glitch", 8, 4, 140, 18, juce::Justification::centredLeft, false);
+    // Multi-colour header (not turquoise/black only).
+    g.setColour(juce::Colour(0xfff2ebe0));
+    g.setFont(15.0f);
+    g.drawText("Sample Glitch", 8, 3, 120, 18, juce::Justification::centredLeft, false);
 
-    // Obvious mode badge (Ash: Shift+pad cycle was unreadable).
-    const int badge_x = 150;
-    g.setColour(page == sg::PadPage::Sequencer ? juce::Colour(0xff2f8f74)
-                : page == sg::PadPage::SampleEdit ? juce::Colour(0xffc4a35a)
-                : juce::Colour(0xff3a4a44));
-    g.fillRoundedRectangle(float(badge_x), 3.f, 100.f, 20.f, 3.f);
-    g.setColour(juce::Colour(0xffe8f0ea));
-    g.setFont(14.0f);
-    g.drawText(mode, badge_x, 3, 100, 20, juce::Justification::centred, false);
+    juce::Colour badge = juce::Colour(0xff3d6ea8); // steel
+    if (page == sg::PadPage::Sequencer) badge = juce::Colour(0xffe06b4c); // coral
+    else if (page == sg::PadPage::Pitch) badge = juce::Colour(0xffd45d7a); // rose
+    else if (page == sg::PadPage::Chop) badge = juce::Colour(0xffc45cff); // violet brace
+    else if (page == sg::PadPage::Envs) badge = juce::Colour(0xffd4a017); // gold
+    else if (page == sg::PadPage::Trim) badge = juce::Colour(0xff5a9e6f); // leaf
+    g.setColour(badge);
+    g.fillRoundedRectangle(128.f, 3.f, 88.f, 20.f, 3.f);
+    g.setColour(juce::Colour(0xfff2ebe0));
+    g.setFont(13.0f);
+    g.drawText(mode, 128, 3, 88, 20, juce::Justification::centred, false);
 
-    g.setFont(11.0f);
-    g.setColour(juce::Colour(0xff9bb0a4));
-    char header[40];
-    std::snprintf(header, sizeof(header), "P%d %dbpm", focus + 1, int(engine_.clock.tempo()));
-    g.drawText(header, 252, 4, 60, 18, juce::Justification::centredRight, false);
+    // Both pads running state (Ash: other clips keep playing).
+    g.setFont(10.0f);
+    char pads_run[48];
+    std::snprintf(pads_run, sizeof(pads_run), "P1%s P2%s  %dbpm",
+                  engine_.pads[0].clip.playing ? ">" : ".",
+                  engine_.pads[1].clip.playing ? ">" : ".",
+                  int(engine_.clock.tempo()));
+    g.setColour(juce::Colour(0xffa8b4c8));
+    g.drawText(pads_run, 220, 3, 92, 20, juce::Justification::centredRight, false);
 
-    // Seq: skip heavy waveform; show live playhead hint. Edit/Perform: waveform + chop braces.
-    if (page != sg::PadPage::Sequencer)
-        draw_waveform(g, 8, 26, 304, 56);
-    else {
-        g.setColour(juce::Colour(0xff15201c));
-        g.fillRect(8, 26, 304, 56);
-        g.setFont(20.0f);
-        g.setColour(juce::Colour(0xffe8f0ea));
-        g.drawText("SEQ", 8, 30, 120, 24, juce::Justification::centredLeft, false);
-        g.setFont(12.0f);
-        g.setColour(juce::Colour(0xff8fa399));
-        g.drawText(pad.clip.playing ? "clip PLAYING — notes live" : "stopped — pad launches clip",
-                   100, 34, 210, 18, juce::Justification::centredLeft, false);
-        g.setFont(11.0f);
-        g.drawText("pad=note · wheel=step · orange=playhead", 8, 56, 304, 16,
-                   juce::Justification::centredLeft, false);
-    }
+    // Full-page content: Seq always shows waveform + lane + playhead together.
+    draw_waveform(g, 8, 26, 304, page == sg::PadPage::Sequencer ? 48 : 56);
 
-    // Discoverable chop / loop / launch row (Ash: empty screen had no affordances).
-    g.setFont(11.0f);
-    g.setColour(juce::Colour(0xffc8d8ce));
+    g.setFont(10.0f);
+    g.setColour(juce::Colour(0xfff2ebe0));
     auto sample = pad.sample_ptr();
     char meta[96];
-    std::snprintf(meta, sizeof(meta), "%s  |  LAUNCH %s  |  LOOP %s",
-                  sample ? sample->name.c_str() : "empty",
-                  sg::launch_name(pad.launch_mode),
-                  sg::loop_mode_name(voice.loop_mode));
-    g.drawText(meta, 8, 86, 304, 14, juce::Justification::centredLeft, false);
+    std::snprintf(meta, sizeof(meta), "P%d %s | LAUNCH %s | LOOP %s",
+                  focus + 1, sample ? sample->name.c_str() : "empty",
+                  sg::launch_name(pad.launch_mode), sg::loop_mode_name(voice.loop_mode));
+    g.drawText(meta, 8, page == sg::PadPage::Sequencer ? 76 : 84, 304, 12,
+               juce::Justification::centredLeft, false);
 
-    g.setColour(juce::Colour(0xffc4a35a));
-    if (page == sg::PadPage::SampleEdit) {
-        g.drawText("CHOP page  ·  LOOP btn = sample loop  ·  Shift+LOOP also",
-                   8, 100, 304, 14, juce::Justification::centredLeft, false);
-    } else {
-        g.drawText("CHOP→EDIT  ·  LOOP=launch  ·  Shift+LOOP=sample loop",
-                   8, 100, 304, 14, juce::Justification::centredLeft, false);
-    }
-
-    // Snapshot lane state to locals — no live concurrent mutation during fill.
+    // Seq / shared lane with zoom + brace + playhead.
     const unsigned raw_len = pad.clip.length;
-    const unsigned len = (raw_len == 0 || raw_len > sg::k_max_steps) ? 16u : raw_len;
-    const unsigned show = std::min(len, 16u); // fewer rects = less JUCE work on wheel redraw
+    const unsigned len = (raw_len == 0 || raw_len > sg::k_max_steps) ? 32u : raw_len;
+    const int zoom = engine_.seq_zoom_clamped();
+    const int view = engine_.seq_view_clamped();
+    const unsigned show = unsigned(std::min(zoom, int(len)));
     const int cursor = engine_.seq_cursor_clamped();
     const unsigned play_step = pad.clip.step_index;
-    bool step_on[16] {};
-    for (unsigned i = 0; i < show; ++i) step_on[i] = pad.clip.steps[i].on;
+    const unsigned brace_a = pad.clip.safe_loop_start();
+    const unsigned brace_b = pad.clip.safe_loop_end();
 
-    const int lane_y = 118;
-    const int lane_h = 34;
-    g.setColour(juce::Colour(0xff101816));
+    const int lane_y = page == sg::PadPage::Sequencer ? 90 : 100;
+    const int lane_h = 40;
+    g.setColour(juce::Colour(0xff161822));
     g.fillRect(8, lane_y, 304, lane_h);
-    const float step_w = 304.f / float(show);
+    const float step_w = 304.f / float(std::max(1u, show));
     for (unsigned i = 0; i < show; ++i) {
-        const bool cur = int(i) == cursor;
-        const bool play = pad.clip.playing && play_step == i;
-        // Live playhead (orange) flashes as the clip advances — not a static grid.
-        g.setColour(play ? juce::Colour(0xffffb040)
-                         : step_on[i] ? juce::Colour(0xff2f8f74)
-                                      : juce::Colour(0xff1a2a24));
+        const unsigned abs = unsigned(view) + i;
+        if (abs >= len) break;
+        const bool on = pad.clip.steps[abs].on;
+        const bool in_br = abs >= brace_a && abs <= brace_b;
+        const bool cur = int(abs) == cursor;
+        const bool play = pad.clip.playing && play_step == abs;
+        const bool is_armed = armed >= 0 && abs == unsigned(armed);
+        juce::Colour fill = juce::Colour(0xff2a2e3c);
+        if (!in_br) fill = juce::Colour(0xff1a1c24);
+        if (on) fill = juce::Colour(0xffd45d7a); // rose notes
+        if (play) fill = juce::Colour(0xffffbf3f); // amber playhead
+        g.setColour(fill);
         g.fillRect(8 + int(i * step_w) + 1, lane_y + 4, std::max(2, int(step_w) - 2), lane_h - 8);
-        if (play) {
-            g.setColour(juce::Colour(0xffffe0a0));
+        if (is_armed) {
+            g.setColour(juce::Colour(0xffc45cff));
             g.drawRect(8 + int(i * step_w), lane_y + 1, std::max(3, int(step_w)), lane_h - 2, 2);
         } else if (cur) {
-            g.setColour(juce::Colour(0xffe8f0ea));
+            g.setColour(juce::Colour(0xffa8d4ff));
             g.drawRect(8 + int(i * step_w), lane_y + 2, std::max(3, int(step_w)), lane_h - 4, 1);
         }
     }
+    // Brace markers
+    if (brace_a >= unsigned(view) && brace_a < unsigned(view) + show) {
+        int x = 8 + int(float(brace_a - unsigned(view)) * step_w);
+        g.setColour(juce::Colour(0xffc45cff));
+        g.drawVerticalLine(x, float(lane_y), float(lane_y + lane_h));
+    }
+    if (brace_b >= unsigned(view) && brace_b < unsigned(view) + show) {
+        int x = 8 + int(float(brace_b - unsigned(view) + 1) * step_w) - 1;
+        g.setColour(juce::Colour(0xffc45cff));
+        g.drawVerticalLine(x, float(lane_y), float(lane_y + lane_h));
+    }
 
-    g.setColour(juce::Colour(0xff8fa399));
-    char lane[80];
-    if (pad.clip.playing)
-        std::snprintf(lane, sizeof(lane), "playhead %u/%u  edit@%d  wheel/-/+",
-                      (play_step % len) + 1, len, cursor + 1);
-    else
-        std::snprintf(lane, sizeof(lane), "lane %u  cursor %d/%u  wheel/-/+",
-                      len, cursor + 1, len);
-    g.drawText(lane, 8, 154, 304, 12, juce::Justification::centredLeft, false);
+    g.setColour(juce::Colour(0xffa8b4c8));
+    g.setFont(10.0f);
+    char lane[96];
+    std::snprintf(lane, sizeof(lane),
+                  "zoom %d  view %d  brace %u-%u  cur %d  %s",
+                  zoom, view + 1, brace_a + 1, brace_b + 1, cursor + 1,
+                  pad.clip.playing ? "PLAY" : "stop");
+    g.drawText(lane, 8, lane_y + lane_h + 2, 304, 12, juce::Justification::centredLeft, false);
 
-    // Labeled knobs + current values — never unlabeled (Ash). Pitch shows ±72 range.
-    char k1[44], k2[44], k3[44];
-    if (page == sg::PadPage::SampleEdit) {
+    // Labeled knobs per full page.
+    char k1[48], k2[48], k3[48];
+    if (page == sg::PadPage::Envs) {
         std::snprintf(k1, sizeof(k1), "K1 AmpEnv %dms", int(voice.amp_loop_ms));
         std::snprintf(k2, sizeof(k2), "K2 Filt %.2f", double(voice.filter_base));
         std::snprintf(k3, sizeof(k3), "K3 Pitch %+.0fst", double(voice.transpose_semitones));
-    } else if (page == sg::PadPage::Sequencer) {
+    } else if (page == sg::PadPage::Pitch) {
         std::snprintf(k1, sizeof(k1), "K1 Start %.2f", double(voice.start));
         std::snprintf(k2, sizeof(k2), "K2 End %.2f", double(voice.end));
-        std::snprintf(k3, sizeof(k3), "K3 Step %d", cursor + 1);
-    } else {
+        std::snprintf(k3, sizeof(k3), "K3 Pitch %+.0fst", double(voice.transpose_semitones));
+    } else if (page == sg::PadPage::Sequencer || page == sg::PadPage::Chop) {
+        std::snprintf(k1, sizeof(k1), "K1 BraceA %u", brace_a + 1);
+        std::snprintf(k2, sizeof(k2), "K2 BraceB %u", brace_b + 1);
+        std::snprintf(k3, sizeof(k3), "K3 Zoom %d", zoom);
+    } else { // Trim
         std::snprintf(k1, sizeof(k1), "K1 Start %.2f", double(voice.start));
         std::snprintf(k2, sizeof(k2), "K2 End %.2f", double(voice.end));
         std::snprintf(k3, sizeof(k3), "K3 Pitch %+.0fst", double(voice.transpose_semitones));
     }
-    g.setColour(juce::Colour(0xff1a2822));
-    g.fillRect(8, 168, 304, 28);
+    const int ky = 160;
+    g.setColour(juce::Colour(0xff1c2030));
+    g.fillRect(8, ky, 304, 36);
+    g.setColour(juce::Colour(0xfff2ebe0));
     g.setFont(10.0f);
-    g.setColour(juce::Colour(0xffe8f0ea));
-    g.drawText(k1, 10, 170, 100, 12, juce::Justification::centredLeft, false);
-    g.drawText(k2, 112, 170, 100, 12, juce::Justification::centredLeft, false);
-    g.drawText(k3, 214, 170, 96, 12, juce::Justification::centredLeft, false);
-    g.setColour(juce::Colour(0xff8fa399));
-    if (page == sg::PadPage::SampleEdit) {
-        char sub[96];
-        std::snprintf(sub, sizeof(sub), "env %s  filt %s/%dms  pitch±72  wheel±1st",
-                      sg::amp_mode_name(voice.amp_mode),
-                      sg::filter_mode_name(voice.filter_mode),
-                      int(voice.filter_loop_ms));
-        g.drawText(sub, 10, 182, 300, 12, juce::Justification::centredLeft, false);
-    } else {
-        g.drawText("Fader=level  ·  K3 pitch ±72st  ·  Shift+pad keeps playing",
-                   10, 182, 300, 12, juce::Justification::centredLeft, false);
-    }
+    g.drawText(k1, 10, ky + 2, 100, 12, juce::Justification::centredLeft, false);
+    g.drawText(k2, 112, ky + 2, 100, 12, juce::Justification::centredLeft, false);
+    g.drawText(k3, 214, ky + 2, 96, 12, juce::Justification::centredLeft, false);
+    g.setColour(juce::Colour(0xffa8b4c8));
+    if (armed >= 0)
+        g.drawText("armed step " + juce::String(armed + 1) + " — knobs write STEP locks",
+                   10, ky + 16, 300, 14, juce::Justification::centredLeft, false);
+    else
+        g.drawText("Shift+Pad1: SEQ>TRIM>PITCH>CHOP>ENVS  ·  clips keep playing",
+                   10, ky + 16, 300, 14, juce::Justification::centredLeft, false);
 
-    g.setColour(juce::Colour(0xff6f857c));
-    g.setFont(10.0f);
+    g.setColour(juce::Colour(0xff7a8498));
+    g.setFont(9.0f);
     g.drawText(engine_.status_text(), 8, 200, 304, 12, juce::Justification::centredLeft, false);
-    g.drawText("delay/reverb params are stubs · amp/filter/loop are real", 8, 214, 304, 12,
+    g.drawText("Sh+Pad2/3 half/dbl len · Sh+Pad6/7 speed · SampleSel=SD · Sh+Pad16=Project",
+               8, 214, 304, 12, juce::Justification::centredLeft, false);
+}
+
+void SampleGlitchApp::draw_project(juce::Graphics& g) {
+    g.setColour(juce::Colour(0xfff2ebe0));
+    g.setFont(18.0f);
+    g.drawText("PROJECT", 8, 8, 200, 22, juce::Justification::centredLeft, false);
+    g.setFont(12.0f);
+    g.setColour(juce::Colour(0xffa8b4c8));
+    g.drawText("Stock Shift+Pad16 · also Pad FX", 8, 36, 300, 16,
                juce::Justification::centredLeft, false);
+    g.setColour(juce::Colour(0xfff2ebe0));
+    g.drawText("B1  Save project  →  MPG/projects/glitch2pad.txt", 8, 70, 304, 18,
+               juce::Justification::centredLeft, false);
+    g.drawText("B2  Load project", 8, 94, 304, 18, juce::Justification::centredLeft, false);
+    g.drawText("B3  New project (demos; clips keep flags)", 8, 118, 304, 18,
+               juce::Justification::centredLeft, false);
+    g.setColour(juce::Colour(0xffa8b4c8));
+    g.setFont(11.0f);
+    g.drawText("Shift+Sample Select = SAVE SAMPLE to MPG/samples/", 8, 160, 304, 16,
+               juce::Justification::centredLeft, false);
+    g.drawText(engine_.status_text(), 8, 200, 304, 14, juce::Justification::centredLeft, false);
 }
 
 void SampleGlitchApp::draw_browser(juce::Graphics& g) {
@@ -584,16 +686,17 @@ void SampleGlitchApp::draw(juce::Graphics& g) {
     // Never let a draw fault kill the process (SAMPLE reboot). Prefer a blank frame.
     try {
         if (!font_) font_ = load_typeface();
-        g.fillAll(juce::Colour(0xff0c1210));
+        g.fillAll(juce::Colour(0xff12141c));
         auto page = sg::PadPage(engine_.page.load());
         if (page == sg::PadPage::Browser) draw_browser(g);
         else if (page == sg::PadPage::Global) draw_global(g);
+        else if (page == sg::PadPage::Project) draw_project(g);
         else draw_pad_page(g);
     } catch (const std::exception& e) {
-        g.fillAll(juce::Colour(0xff0c1210));
+        g.fillAll(juce::Colour(0xff12141c));
         g.setColour(juce::Colour(0xffff6666));
         g.drawSingleLineText(juce::String("draw err: ") + e.what(), 8, 24);
     } catch (...) {
-        g.fillAll(juce::Colour(0xff0c1210));
+        g.fillAll(juce::Colour(0xff12141c));
     }
 }

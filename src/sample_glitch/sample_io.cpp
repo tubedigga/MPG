@@ -194,4 +194,47 @@ LoadedSample synth_demo(const std::string& kind, unsigned sample_rate) {
     return out;
 }
 
+bool write_wav_mono(const std::string& path, const std::vector<float>& mono, unsigned sample_rate,
+                    std::string& error) {
+    if (mono.empty() || !sample_rate) {
+        error = "empty";
+        return false;
+    }
+    std::ofstream file(path, std::ios::binary);
+    if (!file) {
+        error = "cannot create";
+        return false;
+    }
+    auto put32 = [&](uint32_t v) {
+        char b[4] = {char(v), char(v >> 8), char(v >> 16), char(v >> 24)};
+        file.write(b, 4);
+    };
+    auto put16 = [&](uint16_t v) {
+        char b[2] = {char(v), char(v >> 8)};
+        file.write(b, 2);
+    };
+    const uint32_t data_bytes = uint32_t(mono.size() * 2);
+    file.write("RIFF", 4);
+    put32(36 + data_bytes);
+    file.write("WAVEfmt ", 8);
+    put32(16);
+    put16(1);
+    put16(1);
+    put32(sample_rate);
+    put32(sample_rate * 2);
+    put16(2);
+    put16(16);
+    file.write("data", 4);
+    put32(data_bytes);
+    for (float s : mono) {
+        const int16_t pcm = int16_t(std::clamp(s, -1.f, 1.f) * 32767.0f);
+        put16(uint16_t(pcm));
+    }
+    if (!file.good()) {
+        error = "write failed";
+        return false;
+    }
+    return true;
+}
+
 } // namespace sg

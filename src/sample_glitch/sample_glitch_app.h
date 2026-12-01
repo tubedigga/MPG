@@ -30,10 +30,13 @@ private:
     void draw_pad_page(juce::Graphics& g);
     void draw_browser(juce::Graphics& g);
     void draw_global(juce::Graphics& g);
+    void draw_project(juce::Graphics& g);
     void draw_waveform(juce::Graphics& g, int x, int y, int w, int h);
 
     sg::Engine engine_;
     juce::Typeface::Ptr font_;
     std::atomic<uint64_t> last_card_returns_ {0};
     bool knobs_synced_ = false;
+    // Stock SAMPLE: hold 16 LEVELS + encoder selects a scale — we use hold + wheel = Seq zoom.
+    bool sixteen_levels_held_ = false;
 };

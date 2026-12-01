@@ -16,7 +16,22 @@ constexpr unsigned k_max_steps = 512;
 constexpr unsigned k_max_voices = 8;
 
 enum class LaunchMode : uint8_t { Toggle, Gate, OneShot };
-enum class PadPage : uint8_t { Perform, SampleEdit, Sequencer, Browser, Global };
+
+// Full pages (Ash): Shift+Pad1 cycles Seq → Trim → Pitch → Chop → Envs.
+// Browser / Global / Project are entered by dedicated buttons.
+enum class PadPage : uint8_t {
+    Sequencer,
+    Trim,
+    Pitch,
+    Chop,
+    Envs,
+    Browser,
+    Global,
+    Project,
+    // Legacy aliases kept so older call sites compile during transition.
+    Perform = Trim,
+    SampleEdit = Envs,
+};
 
 inline const char* launch_name(LaunchMode m) {
     switch (m) {
@@ -27,25 +42,41 @@ inline const char* launch_name(LaunchMode m) {
     return "?";
 }
 
-// Large on-screen mode label (Ash: Shift+pad cycle was unclear).
 inline const char* page_label(PadPage page) {
     switch (page) {
-    case PadPage::Perform: return "PERFORM";
-    case PadPage::SampleEdit: return "EDIT";
     case PadPage::Sequencer: return "SEQ";
+    case PadPage::Trim: return "TRIM";
+    case PadPage::Pitch: return "PITCH";
+    case PadPage::Chop: return "CHOP";
+    case PadPage::Envs: return "ENVS";
     case PadPage::Browser: return "BROWSER";
     case PadPage::Global: return "GLOBAL";
+    case PadPage::Project: return "PROJECT";
     }
     return "?";
 }
 
+// Per-step locks override pad defaults when set (Ash: unlocked steps use pad defaults).
 struct SeqStep {
     bool on = false;
     float velocity = 1.f;
+    bool lock_start = false;
+    bool lock_end = false;
+    bool lock_pitch = false;
+    bool lock_amp = false;
+    bool lock_filt = false;
+    float start = 0.f;
+    float end = 1.f;
+    float pitch = 0.f;
+    float amp_loop_ms = 60.f;
+    float filter_base = 1.f;
 };
 
 struct ClipLane {
-    unsigned length = 16;
+    unsigned length = 32;
+    // Active clip loop brace (inclusive). Playback always wraps inside this range.
+    unsigned loop_start = 0;
+    unsigned loop_end = 15;
     std::array<SeqStep, k_max_steps> steps {};
     bool playing = false;
     bool muted = false;
@@ -54,9 +85,36 @@ struct ClipLane {
 
     void ensure_length(unsigned n) {
         length = std::clamp(n, 1u, k_max_steps);
+        clamp_brace();
     }
     unsigned safe_length() const { return length == 0 ? 1u : std::min(length, k_max_steps); }
     unsigned wrap_index(unsigned i) const { return i % safe_length(); }
+
+    void clamp_brace() {
+        const unsigned len = safe_length();
+        if (loop_start >= len) loop_start = 0;
+        if (loop_end >= len) loop_end = len - 1;
+        if (loop_end < loop_start) std::swap(loop_end, loop_start);
+    }
+    unsigned safe_loop_start() const {
+        const unsigned len = safe_length();
+        unsigned a = std::min(loop_start, len - 1);
+        unsigned b = std::min(loop_end, len - 1);
+        return std::min(a, b);
+    }
+    unsigned safe_loop_end() const {
+        const unsigned len = safe_length();
+        unsigned a = std::min(loop_start, len - 1);
+        unsigned b = std::min(loop_end, len - 1);
+        return std::max(a, b);
+    }
+    unsigned brace_length() const {
+        return safe_loop_end() - safe_loop_start() + 1u;
+    }
+    bool in_brace(unsigned i) const {
+        return i >= safe_loop_start() && i <= safe_loop_end();
+    }
+
     void half() { ensure_length(std::max(1u, safe_length() / 2)); }
     void double_length() {
         unsigned old = safe_length();
@@ -65,35 +123,72 @@ struct ClipLane {
             for (unsigned i = 0; i < old; ++i) steps[old + i] = steps[i];
         }
     }
-    // Empty / zero-length lanes must not `% 0` (SIGFPE) or index past k_max_steps.
+    void half_speed() {
+        const unsigned old = safe_length();
+        if (old > k_max_steps / 2) return;
+        std::array<SeqStep, k_max_steps> next {};
+        for (unsigned i = 0; i < old; ++i) next[i * 2] = steps[i];
+        steps = next;
+        ensure_length(old * 2);
+        loop_start = std::min(loop_start * 2u, length - 1);
+        loop_end = std::min(loop_end * 2u + 1u, length - 1);
+        clamp_brace();
+    }
+    void double_speed() {
+        const unsigned old = safe_length();
+        const unsigned neu = std::max(1u, old / 2);
+        std::array<SeqStep, k_max_steps> next {};
+        for (unsigned i = 0; i < neu; ++i) {
+            next[i] = steps[i * 2];
+            if (i * 2 + 1 < old && steps[i * 2 + 1].on) next[i] = steps[i * 2 + 1];
+        }
+        steps = next;
+        ensure_length(neu);
+        loop_start = std::min(loop_start / 2u, length - 1);
+        loop_end = std::max(loop_start, std::min(loop_end / 2u, length - 1));
+        clamp_brace();
+    }
     void toggle_step(unsigned i, float vel = 1.f) {
         ensure_length(safe_length());
         auto& st = steps[wrap_index(i)];
         st.on = !st.on;
         if (st.on) st.velocity = std::clamp(vel, 0.f, 1.f);
     }
-    // Const accessors never write length (safe on the audio thread).
-    const SeqStep& step_at(unsigned i) const {
-        return steps[wrap_index(i)];
-    }
-    SeqStep& step_at(unsigned i) {
-        return steps[wrap_index(i)];
-    }
+    const SeqStep& step_at(unsigned i) const { return steps[wrap_index(i)]; }
+    SeqStep& step_at(unsigned i) { return steps[wrap_index(i)]; }
 };
 
-// Shift+pad focus cycle: Perform → Seq → Edit → Perform.
-// Seq is first so one Shift+pad reaches note entry (Ash's wheel-step workflow).
+// Ash: Shift+Pad1 cycles full pages for the focused pad.
 inline PadPage cycle_focus_page(PadPage page) {
-    if (page == PadPage::Browser || page == PadPage::Global) return PadPage::Sequencer;
-    if (page == PadPage::Perform) return PadPage::Sequencer;
-    if (page == PadPage::Sequencer) return PadPage::SampleEdit;
-    return PadPage::Perform; // SampleEdit → Perform
+    switch (page) {
+    case PadPage::Sequencer: return PadPage::Trim;
+    case PadPage::Trim: return PadPage::Pitch;
+    case PadPage::Pitch: return PadPage::Chop;
+    case PadPage::Chop: return PadPage::Envs;
+    case PadPage::Envs: return PadPage::Sequencer;
+    default: return PadPage::Sequencer; // Browser/Global/Project → Seq
+    }
+}
+
+inline VoiceParams apply_step_locks(VoiceParams base, const SeqStep& st) {
+    if (st.lock_start) base.start = st.start;
+    if (st.lock_end) base.end = st.end;
+    if (st.lock_pitch) base.transpose_semitones = st.pitch;
+    if (st.lock_amp) {
+        base.amp_mode = AmpEnvMode::LoopAd;
+        base.amp_loop_ms = st.amp_loop_ms;
+    }
+    if (st.lock_filt) {
+        base.filter_mode = FilterEnvMode::LoopAd;
+        base.filter_base = st.filter_base;
+        if (base.filter_amount < 0.25f) base.filter_amount = 0.7f;
+    }
+    return base;
 }
 
 struct PadCell {
     unsigned index = 0;
     std::string name;
-    // Cross-thread: always atomic_load / atomic_store (MIDI / service / draw / audio).
     std::shared_ptr<const LoadedSample> sample;
     VoiceParams voice {};
     ClipLane clip {};
@@ -116,9 +211,7 @@ struct PadCell {
         return s && s->ok();
     }
 
-    void sync_edit_to_voice() {
-        voice.level = level;
-    }
+    void sync_edit_to_voice() { voice.level = level; }
 
     void load(std::shared_ptr<const LoadedSample> s) {
         store_sample(std::move(s));
@@ -127,16 +220,17 @@ struct PadCell {
         sync_edit_to_voice();
     }
 
-    void trigger(float velocity, unsigned host_sr, bool /*gate_on*/) {
-        // Pin via atomic_load so a concurrent load swap cannot drop the last ref.
+    void trigger(float velocity, unsigned host_sr, bool /*gate_on*/, const SeqStep* step_locks = nullptr) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
         sync_edit_to_voice();
+        VoiceParams params = voice;
+        if (step_locks) params = apply_step_locks(params, *step_locks);
         Voice* slot = &voices[0];
         for (auto& v : voices) {
             if (!v.active()) { slot = &v; break; }
         }
-        slot->note_on(std::move(keep), voice, velocity, host_sr);
+        slot->note_on(std::move(keep), params, velocity, host_sr);
     }
 
     void release_all() {

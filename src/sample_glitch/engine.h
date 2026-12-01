@@ -28,9 +28,11 @@ public:
     MasterClock clock;
     std::array<PadCell, k_num_pads> pads {};
     std::atomic<int> focused {0};
-    std::atomic<uint8_t> page {uint8_t(PadPage::Perform)};
+    std::atomic<uint8_t> page {uint8_t(PadPage::Sequencer)};
     std::atomic<uint8_t> main_volume {100};
     std::atomic<bool> shift {false};
+    // Wheel-press arms this step for per-step param locks (-1 = pad defaults).
+    std::atomic<int> lock_step {-1};
 
     // Browser (service + MIDI + screen). Guard with browser_lock for vectors.
     std::mutex browser_lock;
@@ -57,6 +59,13 @@ public:
     void queue_demo_if_empty();
     bool service_loads(); // service thread: perform pending load; true if work done
 
+    // Stock SAMPLE SELECT / SAVE SAMPLE / PROJECT (manual v1.4.0). Service-thread OK.
+    void enter_project_page(); // Pad FX → project (Shift+Pad16 unavailable on 2-pad)
+    bool save_focused_sample(); // Shift+Sample Select
+    bool save_project();
+    bool load_project();
+    void new_project(); // reset pads to demos; never stops unless caller wants
+
     // Audio
     void audio_opened(unsigned rate);
     void render(float* interleaved_stereo, unsigned frames);
@@ -73,10 +82,18 @@ public:
     // Transport / edit helpers
     void half_length();
     void double_length();
+    void half_speed();   // Shift+Pad6 → focused clip
+    void double_speed(); // Shift+Pad7 → focused clip
     void cycle_launch_mode(int pad);
     // Sample playback loop (OneShot→Forward→PingPong→Wrap→Scrub). Audible; not a stub.
     void cycle_sample_loop(int pad);
-    void enter_edit_page(); // CHOP / Shift-cycle → Edit; never stops clips
+    void enter_trim_page();
+    void enter_pitch_page();
+    void enter_chop_page();
+    void enter_envs_page();
+    // Shift+Pad1: cycle full pages for focused pad. MUST NOT stop any clip.
+    void cycle_mode_for_pad(int pad);
+    void arm_lock_step_at_cursor(); // wheel press on Seq
     void toggle_step_at_cursor();
     // 0 start, 1 end, 2 pitch, 3 amp_loop_ms, 4 filter_base, 5 filter_loop_ms
     void nudge_edit(int which, float delta);
@@ -84,6 +101,13 @@ public:
     void set_seq_cursor(int index);
     void clamp_seq_cursor();
     int seq_cursor_clamped() const;
+    void set_loop_brace_start(unsigned step);
+    void set_loop_brace_end(unsigned step);
+    void nudge_seq_zoom(int direction); // -1 zoom in (fewer visible), +1 zoom out
+    void set_seq_zoom_from_knob(float t01);
+    void follow_seq_view(); // keep cursor visible in zoom window
+    int seq_zoom_clamped() const;
+    int seq_view_clamped() const;
     void set_status(std::string_view text);
     std::string status_text() const;
     // Switch to Seq note-entry WITHOUT stopping clips/transport (Ash UX).
@@ -91,6 +115,9 @@ public:
 
     // MIDI + draw share this without locks — aligned atomic only.
     std::atomic<int> seq_cursor {0};
+    // Seq zoom window: how many steps drawn + scroll origin (Ash denser editing).
+    std::atomic<int> seq_zoom {16};
+    std::atomic<int> seq_view {0};
 
 private:
     // Lock-free double-buffer status: MIDI is SCHED_FIFO; never block it on a mutex

@@ -1,52 +1,46 @@
 # Sample Glitch — 2-pad clip app
 
-Chassis: sample-base. App name: `sample_glitch`. FW **1.4**.
+Chassis: sample-base. App: `sample_glitch`. FW **1.4**.  
+Stock map reference: Akai *MPC Sample User Guide v1.4.0 (RevA)* (Project store PDF).
 
-## What is real (testable micro-sound slice)
+## Real vs stub
 
 | Feature | Status |
 | --- | --- |
-| 2 clip pads (launch, mute, quant) | **Real** |
-| Seq note entry + live orange playhead | **Real** |
-| Mode cycle Perform→Seq→Edit; **never stops clip/clock** | **Real** |
-| Clear on-screen mode badge + knob name/value labels | **Real** |
-| Micro start/end chop (K1/K2 Perform/Seq; waveform braces) | **Real** |
-| Snappy/looping amp env (LoopAD; Edit K1) | **Real** |
-| Looping filter env + cutoff (Edit K2; amount/move coupled) | **Real** |
-| Extreme pitch **±72 st** (Perform/Edit K3; wheel ±1 st) | **Real** |
-| Sample loop modes: one-shot / forward / ping-pong / wrap / scrub | **Real** (LOOP on Edit or Shift+LOOP) |
-| Pad launch modes: toggle / gate / one-shot | **Real** (LOOP on Perform/Seq) |
-| CHOP / Shift+pad → Edit affordance on screen | **Real** |
-| Wheel press claimed (no stock exit) | **Real** (status toast only) |
-| Browser + demo samples | **Real** |
-| Delay / reverb mix fields | **Stub** (no DSP yet) |
-| True granular engine | **Not built** (scrub is short forward loop, not grains) |
+| Per-pad clip lanes + live orange playhead | **Real** |
+| Full pages: **SEQ → TRIM → PITCH → CHOP → ENVS** (Shift+Pad1) | **Real** |
+| Seq page: waveform + notes + playhead together | **Real** |
+| Zoom + scroll (K3 / Shift+wheel / hold 16 LVL+wheel) | **Real** |
+| Loop brace (K1/K2 on Seq/Chop) — clip always loops brace | **Real** |
+| Mode/focus never stops other pads’ clips | **Real** |
+| Shift+Pad2/3 half/double **focused** clip length | **Real** (stock HALF/DOUBLE SEQ) |
+| Shift+Pad6/7 half/double **focused** clip speed | **Real** (stock HALF/DOUBLE SPEED) |
+| Wheel press arms step; knobs write **step locks** (else pad defaults) | **Real** (assumed step-only overrides) |
+| Pitch ±72 st, LoopAD amp/filter envs, sample loop modes | **Real** |
+| Sample Select = SD browse/import (`Samples/` first) | **Real** |
+| Shift+Sample Select = SAVE SAMPLE → `MPG/samples/` | **Real** |
+| Shift+Pad16 / Pad FX = PROJECT (B1 save / B2 load / B3 new) | **Real** |
+| Wheel press claimed (no stock exit) | **Real** |
+| Delay/reverb / true granular / FX DSP / audio record | **Stub / not built** |
 
-## Pads 1–2
+## Stock-aligned control map
 
 | Control | Action |
 | --- | --- |
-| Pad 1 / 2 | Perform/Edit: launch · **Seq: note entry** at wheel cursor |
-| Shift + pad | Focus + cycle **PERFORM → SEQ → EDIT** (badge; **clips keep playing**) |
-| CHOP | Enter **EDIT** (chop/sound design) |
-| LOOP | Perform/Seq: **launch** mode · Edit or Shift+LOOP: **sample loop** mode |
-| Data wheel | Seq: step · Edit/Perform: pitch ±1 st · **press disabled** (no stock exit) |
-| K1 / K2 / K3 | **Labeled on screen.** Perform: Start / End / Pitch±72 · Edit: AmpEnv / Filt / Pitch±72 · Seq: Start / End / Step |
-| Fader | Pad level |
-| SAMPLE | Global (tempo + launch quant) |
-| PLAY / STOP | Master clock |
-| SEQ | Sequencer page |
+| Pad 1–2 | Launch clip (Perform pages) · Seq: note entry on that pad’s lane |
+| Shift+Pad1 | Cycle **SEQ→TRIM→PITCH→CHOP→ENVS** for **focused** pad |
+| Shift+Pad2 / 3 | Half / double **focused** clip length |
+| Shift+Pad6 / 7 | Half / double **focused** clip speed |
+| Shift+Pad16 | PROJECT page |
+| Sample Select | SD browser/import onto focused pad |
+| Shift+Sample Select | Save focused sample WAV to `MPG/samples/` |
+| SEQ / CHOP | Jump to Seq / Chop pages |
+| LOOP | Launch mode · on Chop/Envs or Shift: sample loop mode |
+| Pad FX | PROJECT (2-pad fallback for Pad16) |
+| Data wheel | Seq: step (+auto-scroll) · Shift/16LVL+wheel: zoom · else pitch ±1 |
+| Wheel press | Seq: arm step for param locks |
+| K1/K2/K3 | Labeled per page; if step armed → write step locks |
 
-## Sound design intent
+Pending Ash: confirm step locks vs pad defaults for unlocked steps (**assumed yes**).
 
-Micro-sound first: huge pitch (aliasing OK), looping amp/filter envelopes, extreme loop modes, tight start/end windows. Delay/reverb are stubs only.
-
-## Build / deploy (iMac)
-
-```sh
-git submodule update --init
-./scripts/mac-rebuild-sample-base.sh     # Docker linux/arm64 → deploy
-./scripts/check-sd-card.sh
-```
-
-Host-only tests: `make -C tests/host`
+Host tests: `make -C tests/host`

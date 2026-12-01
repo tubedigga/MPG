@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "sample_glitch/engine.h"
+#include "sample_glitch/sample_io.h"
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 
 namespace sg {
 namespace {
@@ -15,13 +18,21 @@ Engine::Engine() {
     for (unsigned i = 0; i < k_num_pads; ++i) {
         pads[i].index = i;
         pads[i].name = "Pad " + std::to_string(i + 1);
-        pads[i].clip.ensure_length(16);
+        // 32-step lanes so Ash can zoom into denser patterns; brace = active loop.
+        pads[i].clip.ensure_length(32);
+        pads[i].clip.loop_start = 0;
+        pads[i].clip.loop_end = 15;
+        pads[i].clip.clamp_brace();
         // Both pads start as audible micro-sound cells (Ash testable slice).
         pads[i].voice.amp_mode = AmpEnvMode::LoopAd;
         pads[i].voice.filter_mode = FilterEnvMode::LoopAd;
         pads[i].voice.filter_amount = 0.75f;
         if (i == 0) {
             for (unsigned s = 0; s < 16; s += 4) pads[i].clip.steps[s].on = true;
+            pads[i].clip.steps[16].on = true;
+            pads[i].clip.steps[20].on = true;
+            pads[i].clip.steps[24].on = true;
+            pads[i].clip.steps[28].on = true;
             pads[i].launch_mode = LaunchMode::Toggle;
             pads[i].voice.loop_mode = LoopMode::Forward;
             pads[i].voice.amp_loop_ms = 35.f;       // snappy pump
@@ -34,6 +45,12 @@ Engine::Engine() {
             pads[i].clip.steps[6].on = true;
             pads[i].clip.steps[10].on = true;
             pads[i].clip.steps[14].on = true;
+            pads[i].clip.steps[18].on = true;
+            pads[i].clip.steps[22].on = true;
+            pads[i].clip.steps[26].on = true;
+            pads[i].clip.steps[30].on = true;
+            pads[i].clip.loop_end = 7; // shorter brace for denser clip feel
+            pads[i].clip.clamp_brace();
             pads[i].launch_mode = LaunchMode::Toggle;
             pads[i].voice.loop_mode = LoopMode::PingPong;
             pads[i].voice.amp_loop_ms = 18.f;       // snappier
@@ -104,7 +121,7 @@ void Engine::browser_activate() {
         }
     }
     queue_load_file(focused.load(), chosen.path);
-    page.store(uint8_t(PadPage::SampleEdit));
+    page.store(uint8_t(PadPage::Trim)); // stock: load → trim/edit sample
 }
 
 void Engine::queue_load_file(int pad_index, const std::string& path) {
@@ -202,16 +219,20 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
                 if (!p.clip.playing || p.clip.muted) continue;
                 const unsigned len = p.clip.safe_length();
                 if (len == 0) continue;
+                // Clip always loops the brace (active step range), not the full lane.
+                const ClipLane& lane = static_cast<const ClipLane&>(p.clip);
+                const unsigned ls = lane.safe_loop_start();
+                const unsigned le = lane.safe_loop_end();
+                const unsigned brace = le >= ls ? (le - ls + 1u) : 1u;
                 const double step_f = double(abs) / frames_per_16th;
                 if (!std::isfinite(step_f) || step_f < 0.0) continue;
-                // fmod keeps us out of unsigned overflow / UB on long runs.
-                const unsigned step = static_cast<unsigned>(std::fmod(step_f, double(len)));
+                const unsigned step = ls + static_cast<unsigned>(std::fmod(step_f, double(brace)));
                 if (int(step) != p.clip.last_tick_step) {
                     p.clip.last_tick_step = int(step);
                     p.clip.step_index = step;
                     // Const access only — never ensure_length on the audio thread.
-                    const auto& st = static_cast<const ClipLane&>(p.clip).step_at(step);
-                    if (st.on) p.trigger(st.velocity, sr, false);
+                    const auto& st = lane.step_at(step);
+                    if (st.on) p.trigger(st.velocity, sr, false, &st);
                 }
             }
         }
@@ -304,24 +325,79 @@ std::string Engine::status_text() const {
 }
 
 void Engine::enter_sequencer_page() {
-    // Never stop transport or clip playback on mode change — edit notes live.
+    // Never stop transport or ANY clip — instrument feel: launched clips keep running.
     page.store(uint8_t(PadPage::Sequencer));
     clamp_seq_cursor();
-    set_status("SEQ — clip keeps playing");
+    follow_seq_view();
+    set_status("SEQ — wave+notes+playhead · press=arm step locks");
 }
 
-void Engine::enter_edit_page() {
-    page.store(uint8_t(PadPage::SampleEdit));
-    set_status("EDIT/CHOP — LOOP=sample loop · knobs labeled");
+void Engine::enter_trim_page() {
+    page.store(uint8_t(PadPage::Trim));
+    set_status("TRIM — K1 start · K2 end · K3 brace end");
+}
+
+void Engine::enter_pitch_page() {
+    page.store(uint8_t(PadPage::Pitch));
+    set_status("PITCH — K3 ±72st · wheel ±1st");
+}
+
+void Engine::enter_chop_page() {
+    page.store(uint8_t(PadPage::Chop));
+    set_status("CHOP — LOOP=sample loop · K1/K2 brace");
+}
+
+void Engine::enter_envs_page() {
+    page.store(uint8_t(PadPage::Envs));
+    set_status("ENVS — K1 amp · K2 filt · K3 pitch");
+}
+
+void Engine::cycle_mode_for_pad(int pad_index) {
+    // Ash: always a focused pad; Shift+Pad1 cycles FULL pages for that focus.
+    // Optional pad_index >=0 retargets focus first (Pad1 press). Never stops clips.
+    if (pad_index >= 0 && pad_index < int(k_num_pads))
+        focused.store(pad_index);
+    const auto next = cycle_focus_page(PadPage(page.load()));
+    switch (next) {
+    case PadPage::Sequencer: enter_sequencer_page(); break;
+    case PadPage::Trim: enter_trim_page(); break;
+    case PadPage::Pitch: enter_pitch_page(); break;
+    case PadPage::Chop: enter_chop_page(); break;
+    case PadPage::Envs: enter_envs_page(); break;
+    default: enter_sequencer_page(); break;
+    }
+}
+
+void Engine::arm_lock_step_at_cursor() {
+    clamp_seq_cursor();
+    const int step = seq_cursor_clamped();
+    lock_step.store(step, std::memory_order_relaxed);
+    set_status("armed step " + std::to_string(step + 1) + " — knobs = step locks");
 }
 
 void Engine::half_length() {
     focus().clip.half();
     clamp_seq_cursor();
+    follow_seq_view();
+    set_status(focus().name + " HALF SEQ len " + std::to_string(focus().clip.safe_length()));
 }
 void Engine::double_length() {
     focus().clip.double_length();
     clamp_seq_cursor();
+    follow_seq_view();
+    set_status(focus().name + " DOUBLE SEQ len " + std::to_string(focus().clip.safe_length()));
+}
+void Engine::half_speed() {
+    focus().clip.half_speed();
+    clamp_seq_cursor();
+    follow_seq_view();
+    set_status(focus().name + " HALF SPEED");
+}
+void Engine::double_speed() {
+    focus().clip.double_speed();
+    clamp_seq_cursor();
+    follow_seq_view();
+    set_status(focus().name + " DOUBLE SPEED");
 }
 
 void Engine::cycle_launch_mode(int pad_index) {
@@ -359,12 +435,11 @@ int Engine::seq_cursor_clamped() const {
 }
 
 void Engine::move_seq_cursor(int delta) {
-    // HARD PATH (Ash wheel scroll): only touch an atomic int. No locks, no
-    // ensure_length, no status, no sample access — anything heavier rebooted the SAMPLE.
+    // HARD PATH (Ash wheel scroll): atomics only. No locks / status / sample.
     if (delta == 0) return;
     const int fi = std::clamp(focused.load(std::memory_order_relaxed), 0, int(k_num_pads) - 1);
     unsigned raw = pads[size_t(fi)].clip.length;
-    const int len = int(raw == 0 || raw > k_max_steps ? 16u : raw);
+    const int len = int(raw == 0 || raw > k_max_steps ? 32u : raw);
     int cur = seq_cursor.load(std::memory_order_relaxed);
     if (cur < 0 || cur >= len) cur = 0;
     // Keep delta tiny (surface sends ±1..±63); avoid wild jumps from bad MIDI.
@@ -374,22 +449,117 @@ void Engine::move_seq_cursor(int delta) {
     while (next < 0) next += len;
     while (next >= len) next -= len;
     seq_cursor.store(next, std::memory_order_relaxed);
+    follow_seq_view();
 }
 
 void Engine::set_seq_cursor(int index) {
     const int fi = std::clamp(focused.load(std::memory_order_relaxed), 0, int(k_num_pads) - 1);
     unsigned raw = pads[size_t(fi)].clip.length;
-    const int len = int(raw == 0 || raw > k_max_steps ? 16u : raw);
+    const int len = int(raw == 0 || raw > k_max_steps ? 32u : raw);
     int next = index;
     if (len <= 0) { seq_cursor.store(0, std::memory_order_relaxed); return; }
     next %= len;
     if (next < 0) next += len;
     seq_cursor.store(next, std::memory_order_relaxed);
+    follow_seq_view();
 }
 
 void Engine::toggle_step_at_cursor() {
     clamp_seq_cursor();
     focus().clip.toggle_step(unsigned(seq_cursor_clamped()));
+}
+
+void Engine::set_loop_brace_start(unsigned step) {
+    auto& c = focus().clip;
+    c.ensure_length(c.safe_length());
+    const unsigned len = c.safe_length();
+    c.loop_start = std::min(step, len - 1);
+    if (c.loop_end < c.loop_start) c.loop_end = c.loop_start;
+    c.clamp_brace();
+    set_status("BRACE " + std::to_string(c.safe_loop_start() + 1) + "-"
+        + std::to_string(c.safe_loop_end() + 1) + " (clip loops here)");
+}
+
+void Engine::set_loop_brace_end(unsigned step) {
+    auto& c = focus().clip;
+    c.ensure_length(c.safe_length());
+    const unsigned len = c.safe_length();
+    c.loop_end = std::min(step, len - 1);
+    if (c.loop_end < c.loop_start) c.loop_start = c.loop_end;
+    c.clamp_brace();
+    set_status("BRACE " + std::to_string(c.safe_loop_start() + 1) + "-"
+        + std::to_string(c.safe_loop_end() + 1) + " (clip loops here)");
+}
+
+int Engine::seq_zoom_clamped() const {
+    const int fi = std::clamp(focused.load(std::memory_order_relaxed), 0, int(k_num_pads) - 1);
+    unsigned raw = pads[size_t(fi)].clip.length;
+    const int len = int(raw == 0 || raw > k_max_steps ? 32u : raw);
+    int z = seq_zoom.load(std::memory_order_relaxed);
+    if (z < 4) z = 4;
+    if (z > 64) z = 64;
+    if (z > len) z = std::max(1, len);
+    return z;
+}
+
+int Engine::seq_view_clamped() const {
+    const int fi = std::clamp(focused.load(std::memory_order_relaxed), 0, int(k_num_pads) - 1);
+    unsigned raw = pads[size_t(fi)].clip.length;
+    const int len = int(raw == 0 || raw > k_max_steps ? 32u : raw);
+    const int z = seq_zoom_clamped();
+    int v = seq_view.load(std::memory_order_relaxed);
+    const int max_v = std::max(0, len - z);
+    if (v < 0) v = 0;
+    if (v > max_v) v = max_v;
+    return v;
+}
+
+void Engine::follow_seq_view() {
+    const int fi = std::clamp(focused.load(std::memory_order_relaxed), 0, int(k_num_pads) - 1);
+    unsigned raw = pads[size_t(fi)].clip.length;
+    const int len = int(raw == 0 || raw > k_max_steps ? 32u : raw);
+    int z = seq_zoom.load(std::memory_order_relaxed);
+    if (z < 4) z = 4;
+    if (z > 64) z = 64;
+    if (z > len) z = std::max(1, len);
+    int cur = seq_cursor.load(std::memory_order_relaxed);
+    if (cur < 0 || cur >= len) cur = 0;
+    int v = seq_view.load(std::memory_order_relaxed);
+    if (cur < v) v = cur;
+    else if (cur >= v + z) v = cur - z + 1;
+    const int max_v = std::max(0, len - z);
+    if (v < 0) v = 0;
+    if (v > max_v) v = max_v;
+    seq_view.store(v, std::memory_order_relaxed);
+    seq_zoom.store(z, std::memory_order_relaxed);
+}
+
+void Engine::nudge_seq_zoom(int direction) {
+    if (direction == 0) return;
+    int z = seq_zoom_clamped();
+    if (direction < 0) z = std::max(4, z / 2);       // zoom in = fewer bars
+    else z = std::min(64, std::max(4, z * 2));        // zoom out
+    const int fi = std::clamp(focused.load(std::memory_order_relaxed), 0, int(k_num_pads) - 1);
+    unsigned raw = pads[size_t(fi)].clip.length;
+    const int len = int(raw == 0 || raw > k_max_steps ? 32u : raw);
+    if (z > len) z = std::max(1, len);
+    seq_zoom.store(z, std::memory_order_relaxed);
+    follow_seq_view();
+    set_status("ZOOM " + std::to_string(z) + " steps  (Shift−/+ also)");
+}
+
+void Engine::set_seq_zoom_from_knob(float t01) {
+    t01 = std::clamp(t01, 0.f, 1.f);
+    // Discrete: 4 / 8 / 16 / 32 / 64
+    static constexpr int stops[] = {4, 8, 16, 32, 64};
+    const int idx = std::clamp(int(t01 * 4.999f), 0, 4);
+    int z = stops[idx];
+    const int fi = std::clamp(focused.load(std::memory_order_relaxed), 0, int(k_num_pads) - 1);
+    unsigned raw = pads[size_t(fi)].clip.length;
+    const int len = int(raw == 0 || raw > k_max_steps ? 32u : raw);
+    if (z > len) z = std::max(1, len);
+    seq_zoom.store(z, std::memory_order_relaxed);
+    follow_seq_view();
 }
 
 void Engine::nudge_edit(int which, float delta) {
@@ -410,6 +580,220 @@ void Engine::nudge_edit(int which, float delta) {
         if (v.filter_amount < 0.25f) v.filter_amount = 0.7f;
     }
     focus().sync_edit_to_voice();
+}
+
+void Engine::enter_project_page() {
+    // Stock: Shift+Pad16 PROJECT. 2-pad app: Pad FX opens Project. Never stops clips.
+    page.store(uint8_t(PadPage::Project));
+    set_status("PROJECT — B1 save · B2 load · B3 new");
+}
+
+bool Engine::save_focused_sample() {
+    // Stock: Shift+Sample Select = SAVE SAMPLE.
+    refresh_card();
+    auto sample = focus().sample_ptr();
+    if (!sample || !sample->ok()) {
+        set_status("save sample: empty pad");
+        return false;
+    }
+    std::string dir;
+    if (!card.card_top.empty()) {
+        dir = (std::filesystem::path(card.card_top) / "MPG" / "samples").string();
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+    }
+    if (dir.empty()) {
+        set_status("save sample: no card");
+        return false;
+    }
+    std::string base = sample->name.empty() ? ("pad" + std::to_string(focused.load() + 1)) : sample->name;
+    auto dot = base.find_last_of('.');
+    if (dot != std::string::npos) base = base.substr(0, dot);
+    for (char& c : base)
+        if (c == '/' || c == '\\' || c == ' ') c = '_';
+    const std::string path = (std::filesystem::path(dir) / (base + ".wav")).string();
+    std::string err;
+    if (!write_wav_mono(path, sample->mono, sample->sample_rate ? sample->sample_rate : 44100, err)) {
+        set_status("save fail " + err);
+        return false;
+    }
+    set_status("saved " + std::filesystem::path(path).filename().string());
+    browser_dirty.store(true);
+    return true;
+}
+
+namespace {
+std::string project_path_for(const CardDiscovery& card) {
+    if (card.card_top.empty()) return {};
+    auto dir = std::filesystem::path(card.card_top) / "MPG" / "projects";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return (dir / "glitch2pad.txt").string();
+}
+} // namespace
+
+bool Engine::save_project() {
+    refresh_card();
+    const std::string path = project_path_for(card);
+    if (path.empty()) {
+        set_status("save project: no card");
+        return false;
+    }
+    std::ofstream out(path);
+    if (!out) {
+        set_status("save project: cannot write");
+        return false;
+    }
+    out << "sg2pad 1\n";
+    out << "tempo " << clock.tempo() << "\n";
+    out << "quant " << int(clock.global_quant()) << "\n";
+    for (unsigned i = 0; i < k_num_pads; ++i) {
+        const auto& p = pads[i];
+        auto sample = p.sample_ptr();
+        out << "pad " << i << "\n";
+        out << "path " << (sample ? sample->path : "") << "\n";
+        out << "name " << (sample ? sample->name : "") << "\n";
+        out << "launch " << int(p.launch_mode) << "\n";
+        out << "loop " << int(p.voice.loop_mode) << "\n";
+        out << "start " << p.voice.start << " end " << p.voice.end << "\n";
+        out << "pitch " << p.voice.transpose_semitones << "\n";
+        out << "amp " << int(p.voice.amp_mode) << " " << p.voice.amp_loop_ms << "\n";
+        out << "filt " << int(p.voice.filter_mode) << " " << p.voice.filter_base << " "
+            << p.voice.filter_amount << " " << p.voice.filter_loop_ms << "\n";
+        out << "level " << p.level << "\n";
+        out << "len " << p.clip.safe_length() << " brace " << p.clip.safe_loop_start() << " "
+            << p.clip.safe_loop_end() << "\n";
+        out << "steps";
+        const unsigned len = p.clip.safe_length();
+        for (unsigned s = 0; s < len; ++s) out << " " << (p.clip.steps[s].on ? 1 : 0);
+        out << "\n";
+    }
+    set_status("project saved MPG/projects/glitch2pad.txt");
+    return true;
+}
+
+bool Engine::load_project() {
+    refresh_card();
+    const std::string path = project_path_for(card);
+    if (path.empty()) {
+        set_status("load project: no card");
+        return false;
+    }
+    std::ifstream in(path);
+    if (!in) {
+        set_status("load project: missing");
+        return false;
+    }
+    std::string tag;
+    in >> tag;
+    int ver = 0;
+    in >> ver;
+    if (tag != "sg2pad" || ver < 1) {
+        set_status("load project: bad file");
+        return false;
+    }
+    // Keep clips running — only replace pad sound/seq state.
+    std::string key;
+    int cur = -1;
+    while (in >> key) {
+        if (key == "tempo") {
+            float t = 120.f;
+            in >> t;
+            clock.set_tempo(t);
+        } else if (key == "quant") {
+            int q = 0;
+            in >> q;
+            clock.set_global_quant(LaunchQuant(std::clamp(q, 0, int(LaunchQuant::Count) - 1)));
+        } else if (key == "pad") {
+            in >> cur;
+        } else if (cur < 0 || cur >= int(k_num_pads)) {
+            continue;
+        } else if (key == "path") {
+            std::string ppath;
+            std::getline(in >> std::ws, ppath);
+            if (!ppath.empty() && ppath != "demo" && std::filesystem::exists(ppath))
+                queue_load_file(cur, ppath);
+        } else if (key == "name") {
+            std::string ignore;
+            std::getline(in >> std::ws, ignore);
+        } else if (key == "launch") {
+            int v = 0;
+            in >> v;
+            pads[size_t(cur)].launch_mode = LaunchMode(std::clamp(v, 0, 2));
+        } else if (key == "loop") {
+            int v = 0;
+            in >> v;
+            pads[size_t(cur)].voice.loop_mode = LoopMode(std::clamp(v, 0, 4));
+        } else if (key == "start") {
+            float s = 0, e = 1;
+            std::string end_key;
+            in >> s >> end_key >> e;
+            pads[size_t(cur)].voice.start = s;
+            pads[size_t(cur)].voice.end = e;
+        } else if (key == "pitch") {
+            in >> pads[size_t(cur)].voice.transpose_semitones;
+        } else if (key == "amp") {
+            int mode = 0;
+            float ms = 60.f;
+            in >> mode >> ms;
+            pads[size_t(cur)].voice.amp_mode = AmpEnvMode(std::clamp(mode, 0, 2));
+            pads[size_t(cur)].voice.amp_loop_ms = ms;
+        } else if (key == "filt") {
+            int mode = 0;
+            float base = 1, amt = 0, ms = 90;
+            in >> mode >> base >> amt >> ms;
+            pads[size_t(cur)].voice.filter_mode = FilterEnvMode(std::clamp(mode, 0, 3));
+            pads[size_t(cur)].voice.filter_base = base;
+            pads[size_t(cur)].voice.filter_amount = amt;
+            pads[size_t(cur)].voice.filter_loop_ms = ms;
+        } else if (key == "level") {
+            in >> pads[size_t(cur)].level;
+            pads[size_t(cur)].sync_edit_to_voice();
+        } else if (key == "len") {
+            unsigned len = 16, a = 0, b = 15;
+            std::string brace;
+            in >> len >> brace >> a >> b;
+            pads[size_t(cur)].clip.ensure_length(len);
+            pads[size_t(cur)].clip.loop_start = a;
+            pads[size_t(cur)].clip.loop_end = b;
+            pads[size_t(cur)].clip.clamp_brace();
+        } else if (key == "steps") {
+            auto& c = pads[size_t(cur)].clip;
+            c.ensure_length(c.safe_length());
+            for (unsigned s = 0; s < c.safe_length(); ++s) {
+                int on = 0;
+                in >> on;
+                c.steps[s].on = on != 0;
+            }
+        }
+    }
+    set_status("project loaded");
+    return true;
+}
+
+void Engine::new_project() {
+    // Reset sound design / lanes; leave currently playing flags alone (Ash keep-playing).
+    for (unsigned i = 0; i < k_num_pads; ++i) {
+        pads[i].clip.ensure_length(32);
+        pads[i].clip.loop_start = 0;
+        pads[i].clip.loop_end = (i == 0) ? 15u : 7u;
+        pads[i].clip.clamp_brace();
+        for (auto& st : pads[i].clip.steps) st = {};
+        if (i == 0) {
+            for (unsigned s = 0; s < 16; s += 4) pads[i].clip.steps[s].on = true;
+        } else {
+            for (unsigned s = 2; s < 32; s += 4) pads[i].clip.steps[s].on = true;
+        }
+        pads[i].voice = VoiceParams {};
+        pads[i].voice.amp_mode = AmpEnvMode::LoopAd;
+        pads[i].voice.filter_mode = FilterEnvMode::LoopAd;
+        pads[i].voice.filter_amount = 0.75f;
+        pads[i].voice.amp_loop_ms = (i == 0) ? 35.f : 18.f;
+        pads[i].level = 0.9f;
+        pads[i].sync_edit_to_voice();
+    }
+    queue_demo_if_empty();
+    set_status("new project — demos queued");
 }
 
 } // namespace sg

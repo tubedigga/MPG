@@ -19,4 +19,8 @@ struct LoadedSample {
 LoadedSample load_audio_file(const std::string& path);
 LoadedSample synth_demo(const std::string& kind, unsigned sample_rate = 44100);
 
+// Write mono float PCM as 16-bit WAV (service / offline thread only).
+bool write_wav_mono(const std::string& path, const std::vector<float>& mono, unsigned sample_rate,
+                    std::string& error);
+
 } // namespace sg
