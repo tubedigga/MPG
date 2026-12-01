@@ -553,6 +553,49 @@ int main() {
         const float before = aut.focus().clip.steps[3].start;
         aut.nudge_lock_param_value(1);
         assert(std::fabs(aut.focus().clip.steps[3].start - before) > 1e-4f);
+
+        // Lock labels are specific (amp release ≠ bare "release").
+        assert(std::string(sg::auto_param_lock_label(sg::AutoAmpRel)) == "amp release");
+        assert(std::string(sg::auto_param_lock_label(sg::AutoAmpAtk)) == "amp attack");
+        assert(std::string(sg::auto_param_lock_label(sg::AutoPitch)) == "pitch sem");
+        char vbuf[32];
+        sg::format_auto_param_value(vbuf, sizeof(vbuf), sg::AutoAmpRel, 120.f);
+        assert(std::string(vbuf) == "120 ms");
+
+        // Amp locks must hit amp_* only — never pitch env (Ash).
+        auto& pad0 = aut.focus();
+        pad0.voice.amp_release_ms = 40.f;
+        pad0.voice.pitch_env_attack_ms = 11.f;
+        pad0.voice.pitch_env_decay_ms = 22.f;
+        pad0.voice.pitch_env_sustain = 0.4f;
+        pad0.voice.pitch_env_amount = 7.f;
+        pad0.voice.transpose_semitones = 0.f;
+        aut.lock_param.store(uint8_t(sg::AutoAmpRel));
+        aut.seq_cursor.store(6);
+        aut.nudge_lock_param_value(5); // +50 ms
+        assert(pad0.clip.steps[6].has_auto(sg::AutoAmpRel));
+        assert(std::fabs(pad0.clip.steps[6].amp_release_ms - 90.f) < 1e-3f);
+        {
+            const auto live = sg::apply_step_locks(pad0.voice, pad0.clip.steps[6]);
+            assert(std::fabs(live.amp_release_ms - 90.f) < 1e-3f);
+            assert(std::fabs(live.pitch_env_attack_ms - 11.f) < 1e-3f);
+            assert(std::fabs(live.pitch_env_decay_ms - 22.f) < 1e-3f);
+            assert(std::fabs(live.pitch_env_sustain - 0.4f) < 1e-3f);
+            assert(std::fabs(live.pitch_env_amount - 7.f) < 1e-3f);
+        }
+        // Pitch sem lock → transpose only, not pitch env.
+        aut.lock_param.store(uint8_t(sg::AutoPitch));
+        aut.seq_cursor.store(7);
+        aut.nudge_lock_param_value(3); // +3 st from pad default 0
+        assert(pad0.clip.steps[7].has_auto(sg::AutoPitch));
+        assert(std::fabs(pad0.clip.steps[7].pitch - 3.f) < 1e-3f);
+        {
+            const auto live = sg::apply_step_locks(pad0.voice, pad0.clip.steps[7]);
+            assert(std::fabs(live.transpose_semitones - 3.f) < 1e-3f);
+            assert(std::fabs(live.pitch_env_amount - 7.f) < 1e-3f);
+            assert(std::fabs(live.pitch_env_attack_ms - 11.f) < 1e-3f);
+            assert(std::fabs(live.amp_release_ms - 40.f) < 1e-3f); // no amp bleed
+        }
     }
 
     // Pad FX insert editor: catalog assign + reorder; Knob FX must not open Amp.

@@ -44,8 +44,8 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 | Gesture | Behaviour |
 | --- | --- |
 | **Wheel** | Move hover / press toggles note (empty or occupied). |
-| **Shift + ±** | Pick lock param (name top-right; colors match SAMPLE pages). |
-| **Shift + wheel** | Manual edit of selected lock on the hover step (bars move). Empty steps OK — still works after shape softs. |
+| **Shift + ±** | Pick lock param. Blue bar above notes shows a **specific** yellow/color label (e.g. `amp release`, not bare `release`) plus the **large current value**. No tiny P1/P2/tempo clutter. |
+| **Shift + wheel** | Manual edit of selected lock on the hover step (bars move). Empty steps OK — still works after shape softs. Amp locks write amp_* only; pitch sem/fine/oct write transpose — never pitch env. |
 | **K1–K3** | Always brace start / brace end / zoom — **not** remapped during Shift. |
 | Release Shift | Wheel scrolls steps again. Accidental Sample Select during Shift is blocked / leaves browser. |
 | Soft **B1** | Cycle lock **shape** over the brace (ramp up → ramp down → ×2 zigzag → random) for the current lock param. |

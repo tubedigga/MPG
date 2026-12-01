@@ -829,7 +829,7 @@ void Engine::apply_lock_shape_to_brace() {
     char line[72];
     std::snprintf(line, sizeof(line), "SHAPE %s ×%u → %s over brace",
                   lock_shape_name(shape), unsigned(lock_shape_res.load()),
-                  auto_param_name(ap));
+                  auto_param_lock_label(ap));
     set_status(line);
 }
 
@@ -1028,7 +1028,7 @@ void Engine::cycle_lock_param(int direction) {
     cur = (cur + direction) % int(AutoCount);
     if (cur < 0) cur += int(AutoCount);
     lock_param.store(uint8_t(cur));
-    set_status(std::string("LOCK ") + auto_param_name(AutoParam(cur)));
+    set_status(std::string("LOCK ") + auto_param_lock_label(AutoParam(cur)));
 }
 
 void Engine::begin_seq_shift_locks() {
@@ -1036,7 +1036,7 @@ void Engine::begin_seq_shift_locks() {
     seq_sub_before_shift.store(seq_sub.load());
     set_seq_sub(SeqSub::Lock);
     arm_lock_step_at_cursor();
-    set_status(std::string("LOCK ") + auto_param_name(current_lock_param())
+    set_status(std::string("LOCK ") + auto_param_lock_label(current_lock_param())
                + " · ± pick · wheel nudge");
 }
 
@@ -1112,7 +1112,7 @@ void Engine::nudge_lock_param_value(int wheel_delta) {
     if (ap == AutoFxA || ap == AutoFxB || ap == AutoFxC)
         st.fx_lock_slot = p.fx_slot % k_insert_slots;
     apply_playhead_automation(p);
-    set_status(std::string("LOCK ") + auto_param_name(ap) + " @" + std::to_string(cur + 1));
+    set_status(std::string("LOCK ") + auto_param_lock_label(ap) + " @" + std::to_string(cur + 1));
 }
 
 void Engine::clear_auto_param(int pad_index, AutoParam param) {

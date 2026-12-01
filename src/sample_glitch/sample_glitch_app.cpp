@@ -1327,7 +1327,6 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     const juce::Colour lock_col(sg::auto_param_argb(lock_ap));
     const juce::Colour note_col(0xffef4444); // default note color when no lock
     const auto shape = engine_.current_lock_shape();
-    const unsigned shape_res = std::max(uint8_t(1), engine_.lock_shape_res.load());
 
     // Soft B1–B3 = lock shapes over brace (brace/zoom stay on knobs).
     const bool shift_locks = engine_.shift.load();
@@ -1336,27 +1335,6 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     std::snprintf(b2, sizeof(b2), "x2\nRES");
     std::snprintf(b3, sizeof(b3), "/2\nRES");
     draw_soft_labels(g, b1, b2, b3, shift_locks ? 0 : -1);
-
-    g.setColour(juce::Colour(0xffef4444));
-    g.fillRoundedRectangle(8.f, 34.f, 52.f, 14.f, 3.f);
-    g.setColour(juce::Colour(0xffe8eef8));
-    g.setFont(11.0f);
-    g.drawText("SEQ", 8, 34, 52, 14, juce::Justification::centred, false);
-
-    char pads_run[72];
-    std::snprintf(pads_run, sizeof(pads_run), "P%d  P1%s P2%s  x%u",
-                  focus + 1,
-                  engine_.pads[0].clip.playing ? ">" : ".",
-                  engine_.pads[1].clip.playing ? ">" : ".",
-                  shape_res);
-    g.setColour(juce::Colour(0xff8aa0b8));
-    g.setFont(10.0f);
-    g.drawText(pads_run, 66, 34, 160, 14, juce::Justification::centredRight, false);
-
-    // Current lock param color-coded to SAMPLE pages (Trim/Amp/Pitch/Filt).
-    g.setColour(lock_col);
-    g.setFont(11.0f);
-    g.drawText(sg::auto_param_name(lock_ap), 230, 34, 82, 14, juce::Justification::centredRight, false);
 
     const unsigned raw_len = pad.clip.length;
     const unsigned len = (raw_len == 0 || raw_len > sg::k_max_steps) ? 32u : raw_len;
@@ -1368,9 +1346,33 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     const unsigned brace_a = pad.clip.safe_loop_start();
     const unsigned brace_b = pad.clip.safe_loop_end();
 
+    // Blue lock bar above notes: specific param label + large value.
+    // Drop tiny unreadable P1/P2/tempo clutter (Ash).
+    g.setColour(juce::Colour(0xff152538));
+    g.fillRoundedRectangle(8.f, 32.f, 304.f, 22.f, 3.f);
+    g.setColour(juce::Colour(0xffef4444));
+    g.fillRoundedRectangle(10.f, 35.f, 40.f, 16.f, 3.f);
+    g.setColour(juce::Colour(0xffe8eef8));
+    g.setFont(11.0f);
+    g.drawText("SEQ", 10, 35, 40, 16, juce::Justification::centred, false);
+
+    float lock_v = 0.f;
+    if (cursor >= 0 && cursor < int(pad.clip.safe_length()))
+        lock_v = sg::seq_step_auto_value(pad.clip.steps[size_t(cursor)], lock_ap, pad.voice);
+    char lock_val[32];
+    sg::format_auto_param_value(lock_val, sizeof(lock_val), lock_ap, lock_v);
+
+    g.setColour(lock_col); // amp family = yellow
+    g.setFont(13.0f);
+    g.drawText(sg::auto_param_lock_label(lock_ap), 56, 33, 148, 20,
+               juce::Justification::centredLeft, false);
+    g.setColour(juce::Colour(0xffe8eef8));
+    g.setFont(18.0f);
+    g.drawText(lock_val, 200, 32, 108, 22, juce::Justification::centredRight, false);
+
     // Kill tiny white help between knobs and grid — expand lane into that space.
-    const int lane_y = 52;
-    const int lane_h = 138;
+    const int lane_y = 56;
+    const int lane_h = 134;
     g.setColour(juce::Colour(0xff0c121c));
     g.fillRect(8, lane_y, 304, lane_h);
     const float step_w = 304.f / float(std::max(1u, show));

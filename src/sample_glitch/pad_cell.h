@@ -267,6 +267,62 @@ inline const char* auto_param_name(AutoParam p) {
     }
 }
 
+// SEQ lock bar: specific family names so amp ≠ pitch env (Ash).
+inline const char* auto_param_lock_label(AutoParam p) {
+    switch (p) {
+    case AutoStart: return "trim start";
+    case AutoEnd: return "trim end";
+    case AutoLoop: return "loop point";
+    case AutoAmpAtk: return "amp attack";
+    case AutoAmpDec: return "amp decay";
+    case AutoAmpSus: return "amp sustain";
+    case AutoAmpRel: return "amp release";
+    case AutoPitch: return "pitch sem";
+    case AutoFine: return "pitch fine";
+    case AutoOct: return "pitch oct";
+    case AutoFiltCut: return "filt cut";
+    case AutoFiltReso: return "filt reso";
+    case AutoFiltAmt: return "filt depth";
+    case AutoFiltAtk: return "filt attack";
+    case AutoFiltDec: return "filt decay";
+    case AutoFiltSus: return "filt sustain";
+    case AutoFxA: return "fx a";
+    case AutoFxB: return "fx b";
+    case AutoFxC: return "fx c";
+    default: return "?";
+    }
+}
+
+inline void format_auto_param_value(char* out, size_t n, AutoParam p, float v) {
+    if (!out || n == 0) return;
+    switch (p) {
+    case AutoStart: case AutoEnd: case AutoLoop:
+    case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
+    case AutoFxA: case AutoFxB: case AutoFxC:
+        std::snprintf(out, n, "%.2f", double(v));
+        break;
+    case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
+    case AutoFiltAtk: case AutoFiltDec:
+        std::snprintf(out, n, "%d ms", int(v + (v >= 0.f ? 0.5f : -0.5f)));
+        break;
+    case AutoAmpSus: case AutoFiltSus:
+        std::snprintf(out, n, "%.0f%%", double(v * 100.f));
+        break;
+    case AutoPitch:
+        std::snprintf(out, n, "%+.0f st", double(v));
+        break;
+    case AutoFine:
+        std::snprintf(out, n, "%+.0f ct", double(v));
+        break;
+    case AutoOct:
+        std::snprintf(out, n, "%+.0f", double(v));
+        break;
+    default:
+        std::snprintf(out, n, "%.2f", double(v));
+        break;
+    }
+}
+
 // Map lock values ↔ 0..1 for knobs / bar height (SEQ Shift edit).
 inline float auto_param_to_unit(AutoParam p, float v) {
     switch (p) {
