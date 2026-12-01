@@ -56,4 +56,4 @@ Root = SD **`Sample Library`** (capital S, space, Library) — not empty `Sample
 
 ## Layout (~2″)
 
-Soft chips → waveform → mid status/graph → large knob values (SEM/FIN/OCT …). Palette: reds/greens/oranges/yellows/blues on cool charcoal (no brown/pink). **Trim**: larger wave + small current loop/launch labels (no giant ONE SHOT bar). **Mix**: shrunk wave + mixer/VU meters.
+Soft chips → waveform → mid status/graph → large knob values (SEM/FIN/OCT …). Palette: reds/greens/oranges/yellows/blues on cool charcoal (no brown/pink). **Trim**: larger wave + **single** current loop mode (One-shot *or* Fwd/… — never sticky launch ONE SHOT under it). **Chop**: big wave, tiny loop corner only (chop points later). **Mix**: shrunk wave + mixer/VU. **Play**: pad launch NOTE ON / ONE SHOT only.

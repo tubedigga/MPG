@@ -1016,22 +1016,32 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
         return;
     }
 
+    if (page == sg::PadPage::Chop) {
+        // No mid waste — wave owns the page. Tiny loop mode corner only.
+        g.setColour(juce::Colour(0xffff8c28));
+        g.setFont(11.0f);
+        g.drawText(sg::loop_mode_name(voice.loop_mode), 220, 48, 90, 14,
+                   juce::Justification::centredRight, false);
+        if (engine_.auto_record.load()) {
+            g.setColour(juce::Colour(0xffef4444));
+            g.setFont(10.0f);
+            g.drawText("REC", 280, 62, 30, 12, juce::Justification::centredRight, false);
+        }
+        return;
+    }
+
     if (page == sg::PadPage::Trim) {
-        // Small single current loop mode — no giant ONE SHOT bar (wave expands above).
+        // Single current sample-loop mode only — never sticky launch ONE SHOT under it.
         g.setColour(juce::Colour(0xff141c28));
-        g.fillRoundedRectangle(8.f, 148.f, 304.f, 40.f, 4.f);
+        g.fillRoundedRectangle(8.f, 156.f, 304.f, 28.f, 4.f);
         g.setColour(juce::Colour(0xffff8c28));
         g.setFont(16.0f);
-        g.drawText(sg::loop_mode_name(voice.loop_mode), 16, 150, 200, 20,
-                   juce::Justification::centredLeft, false);
-        g.setColour(pad.sample_note_on ? juce::Colour(0xff3b82f6) : juce::Colour(0xfff5d000));
-        g.setFont(12.0f);
-        g.drawText(pad.sample_note_on ? "NOTE ON" : "ONE SHOT", 16, 170, 200, 14,
+        g.drawText(sg::loop_mode_name(voice.loop_mode), 16, 158, 220, 24,
                    juce::Justification::centredLeft, false);
         if (engine_.auto_record.load()) {
             g.setColour(juce::Colour(0xffef4444));
             g.setFont(12.0f);
-            g.drawText("REC AUTO", 210, 156, 90, 24, juce::Justification::centredRight, false);
+            g.drawText("REC AUTO", 210, 160, 90, 20, juce::Justification::centredRight, false);
         }
         return;
     }
@@ -1085,16 +1095,16 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
         return;
     }
 
-    if (page == sg::PadPage::Launch || page == sg::PadPage::Chop) {
-        // Compact loop + launch labels — no huge yellow ONE SHOT slab.
-        g.setColour(juce::Colour(0xffff8c28));
-        g.setFont(22.0f);
-        g.drawText(sg::loop_mode_name(voice.loop_mode), 18, 118, 284, 28,
-                   juce::Justification::centred, false);
+    if (page == sg::PadPage::Launch) {
+        // Play page = pad launch gate only (Shift+Chop). Loop mode lives on K2 / Loop btn.
         g.setColour(pad.sample_note_on ? juce::Colour(0xff3b82f6) : juce::Colour(0xfff5d000));
-        g.setFont(14.0f);
-        g.drawText(pad.sample_note_on ? "LAUNCH  NOTE ON" : "LAUNCH  ONE SHOT",
-                   18, 158, 284, 20, juce::Justification::centred, false);
+        g.setFont(22.0f);
+        g.drawText(pad.sample_note_on ? "NOTE ON" : "ONE SHOT", 18, 122, 284, 36,
+                   juce::Justification::centred, false);
+        g.setColour(juce::Colour(0xff8aa0b8));
+        g.setFont(12.0f);
+        g.drawText("pad launch · Shift+Chop", 18, 164, 284, 16,
+                   juce::Justification::centred, false);
         return;
     }
 
@@ -1113,14 +1123,10 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
         return;
     }
 
-    // Fallback pages: small mode text only.
+    // Fallback: current sample-loop mode only — never dual-lit launch under it.
     g.setColour(juce::Colour(0xffff8c28));
-    g.setFont(18.0f);
-    g.drawText(sg::loop_mode_name(voice.loop_mode), 18, 122, 280, 24,
-               juce::Justification::centred, false);
-    g.setColour(pad.sample_note_on ? juce::Colour(0xff3b82f6) : juce::Colour(0xfff5d000));
-    g.setFont(13.0f);
-    g.drawText(pad.sample_note_on ? "NOTE ON" : "ONE SHOT", 18, 154, 280, 18,
+    g.setFont(20.0f);
+    g.drawText(sg::loop_mode_name(voice.loop_mode), 18, 130, 280, 28,
                juce::Justification::centred, false);
     if (engine_.auto_record.load()) {
         g.setColour(juce::Colour(0xffef4444));
@@ -1254,9 +1260,11 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
     std::snprintf(pads_run, sizeof(pads_run), "P%d  %d bpm", focus + 1, int(engine_.clock.tempo()));
     g.drawText(pads_run, 8, 32, 304, 14, juce::Justification::centredLeft, false);
 
-    // Trim: expand waveform into cleared mid. Mix: shrink wave for mixer/VU.
-    if (page == sg::PadPage::Trim) {
-        draw_waveform(g, 8, 48, 304, 96);
+    // Trim/Chop: big wave (Chop mid cleared). Mix: shrink wave for mixer/VU.
+    if (page == sg::PadPage::Chop) {
+        draw_waveform(g, 8, 48, 304, 140); // chops later; wave owns the page now
+    } else if (page == sg::PadPage::Trim) {
+        draw_waveform(g, 8, 48, 304, 100);
     } else if (page == sg::PadPage::Mix) {
         draw_waveform(g, 8, 48, 304, 26);
     } else {
