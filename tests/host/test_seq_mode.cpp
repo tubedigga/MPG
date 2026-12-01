@@ -4,7 +4,12 @@
 #include <atomic>
 #include <cassert>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -157,8 +162,8 @@ int main() {
         assert(race.pads[0].clip.playing);
     }
 
-    // SAMPLE live sound-design: trim/pitch/filt update without stopping clips.
-    // SAMPLE pad audition is polyphonic over a running clip (separate voice pool).
+    // SAMPLE live sound-design: trim/pitch/filt update without stopping clip flags.
+    // Default mono choke per pad (poly deferred).
     {
         Engine live;
         live.audio_opened(44100);
@@ -180,17 +185,16 @@ int main() {
         assert(live.pads[0].clip.playing);
         assert(live.pads[1].clip.playing);
 
-        // Audition while clip runs — audit voices, clip stays on.
+        // Audition — mono choke; clip.playing flag stays (seq state).
         live.pad_press_sample(0, 1.f);
         assert(live.pads[0].clip.playing);
-        int audit = 0, clipv = 0;
-        for (unsigned i = 0; i < sg::k_clip_voices; ++i)
-            if (live.pads[0].voices[i].active()) ++clipv;
-        for (unsigned i = sg::k_clip_voices; i < sg::k_max_voices; ++i)
-            if (live.pads[0].voices[i].active()) ++audit;
-        assert(audit >= 1);
-        (void)clipv;
-        live.pad_press_sample(0, 1.f); // second hit — poly steal within audit pool
+        int sounding = 0;
+        for (auto& v : live.pads[0].voices) if (v.active()) ++sounding;
+        assert(sounding == 1);
+        live.pad_press_sample(0, 1.f); // second hit still mono
+        sounding = 0;
+        for (auto& v : live.pads[0].voices) if (v.active()) ++sounding;
+        assert(sounding == 1);
         assert(live.pads[0].clip.playing);
 
         // Stock soft columns: B1 Trim/Mix/Env · B2 Tune/Play · B3 Filter/FiltEnv.
@@ -249,6 +253,86 @@ int main() {
         assert(sg::PadPage(br.page.load()) == sg::PadPage::Browser);
         assert(br.focused.load() == 1);
         // Without a card, default_folder may be empty — still opens browser page.
+    }
+
+    // Soft column chips: labeled page + three-dot cues.
+    {
+        char chip[24];
+        sg::format_sample_column_chip(chip, sizeof(chip), 0, 0);
+        assert(std::string(chip).find("TRIM") != std::string::npos);
+        assert(std::string(chip).find('*') != std::string::npos);
+        sg::format_sample_column_chip(chip, sizeof(chip), 0, 2);
+        assert(std::string(chip).find("AMP") != std::string::npos);
+        sg::format_sample_column_chip(chip, sizeof(chip), 1, 1);
+        assert(std::string(chip).find("PLAY") != std::string::npos);
+    }
+
+    // Pitch: semi + octave combine; pitch env drop is non-zero at note start.
+    {
+        sg::VoiceParams p;
+        p.transpose_semitones = 1.f;
+        p.octave = 1.f;
+        p.fine_cents = 0.f;
+        assert(std::fabs(sg::playback_rate(p) - std::exp2(13.f / 12.f)) < 1e-4f);
+        p.pitch_env_mode = sg::PitchEnvMode::Decay;
+        p.pitch_env_amount = 24.f;
+        assert(std::fabs(sg::playback_rate(p, 24.f) - std::exp2((13.f + 24.f) / 12.f)) < 1e-3f);
+    }
+
+    // Browser enter-folder + commit path with a fake Samples/ tree.
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / "sg-browser-enter-test";
+        fs::remove_all(root);
+        fs::create_directories(root / "Samples" / "Kicks");
+        {
+            // Minimal valid-enough path listing (load may fail; enter must work).
+            std::ofstream(root / "Samples" / "Kicks" / "a.wav") << "x";
+            std::ofstream(root / "Samples" / "top.wav") << "x";
+        }
+        setenv("SAMPLE_GLITCH_CARD", root.string().c_str(), 1);
+        Engine br;
+        br.audio_opened(44100);
+        br.refresh_card();
+        br.select_pad(0);
+        br.open_browser();
+        assert(sg::PadPage(br.page.load()) == sg::PadPage::Browser);
+        assert(!br.browser_root.empty());
+        assert(br.browser_folder == br.browser_root);
+        // Find Kicks folder and enter via browser_activate (wheel-click path).
+        int kicks_idx = -1;
+        {
+            std::lock_guard<std::mutex> guard(br.browser_lock);
+            for (int i = 0; i < int(br.browser_entries.size()); ++i) {
+                if (br.browser_entries[size_t(i)].is_folder
+                    && br.browser_entries[size_t(i)].name == "Kicks") {
+                    kicks_idx = i;
+                    break;
+                }
+            }
+        }
+        assert(kicks_idx >= 0);
+        br.browser_cursor.store(kicks_idx);
+        br.browser_activate();
+        {
+            std::lock_guard<std::mutex> guard(br.browser_lock);
+            assert(br.browser_folder.find("Kicks") != std::string::npos);
+            bool saw = false;
+            for (const auto& e : br.browser_entries)
+                if (!e.is_folder && e.name == "a.wav") saw = true;
+            assert(saw);
+            // Commit file.
+            for (int i = 0; i < int(br.browser_entries.size()); ++i) {
+                if (!br.browser_entries[size_t(i)].is_folder) {
+                    br.browser_cursor.store(i);
+                    break;
+                }
+            }
+        }
+        br.browser_activate(); // queue load → leaves browser into Trim
+        assert(sg::PadPage(br.page.load()) == sg::PadPage::Trim);
+        unsetenv("SAMPLE_GLITCH_CARD");
+        fs::remove_all(root);
     }
 
     std::cout << "OK test_seq_mode\n";

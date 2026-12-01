@@ -13,7 +13,7 @@
 
 namespace sg {
 
-enum class LoadRequestKind : uint8_t { None, File, Demo };
+enum class LoadRequestKind : uint8_t { None, File, Demo, Preview };
 
 struct LoadRequest {
     LoadRequestKind kind = LoadRequestKind::None;
@@ -48,8 +48,10 @@ public:
     std::atomic<int> lock_step {-1};
 
     // Browser (service + MIDI + screen). Guard with browser_lock for vectors.
+    // Sample Select stays inside stock Samples/ (asterisk folder) — no card dump.
     std::mutex browser_lock;
     CardDiscovery card {};
+    std::string browser_root;   // Samples/ (or fallback); browser_up cannot leave this
     std::string browser_folder;
     std::vector<BrowserEntry> browser_entries;
     std::atomic<int> browser_cursor {0};
@@ -66,14 +68,15 @@ public:
     void refresh_card();
     void open_browser();
     void browser_up();
-    void browser_move(int delta);
-    void browser_activate(); // enter folder or queue load onto focused pad
+    void browser_move(int delta); // scroll + queue preview of focused audio file
+    void browser_activate(); // wheel: enter folder or commit file onto focused pad
     void queue_load_file(int pad, const std::string& path);
+    void queue_preview_file(int pad, const std::string& path);
     void queue_demo_if_empty();
     bool service_loads(); // service thread: perform pending load; true if work done
 
     // Stock SAMPLE SELECT / SAVE SAMPLE / PROJECT (manual v1.4.0). Service-thread OK.
-    void enter_project_page(); // Pad FX → project (Shift+Pad16 unavailable on 2-pad)
+    void enter_project_page(); // Shift+Pad16 only — Pad FX stays unassigned
     bool save_focused_sample(); // Shift+Sample Select
     bool save_project();
     bool load_project();

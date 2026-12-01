@@ -29,9 +29,16 @@ private:
     void handle_wheel_press();
     void draw_sample_mode(juce::Graphics& g);
     void draw_seq_mode(juce::Graphics& g);
+    // Soft page labels sit under physical B1/B2/B3 at the TOP of the screen.
     void draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3);
     void draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3,
                           int active_col);
+    void draw_sample_column_chips(juce::Graphics& g); // labeled columns + three-dot cues
+    // Knob strip = three live value columns above the physical knobs (bottom).
+    void draw_knob_strip(juce::Graphics& g, const char* k1, const char* k2, const char* k3);
+    void draw_mid_status(juce::Graphics& g, const sg::PadCell& pad, sg::PadPage page);
+    void draw_adsr_graph(juce::Graphics& g, int x, int y, int w, int h,
+                         float a_ms, float d_ms, float sustain, float r_ms);
     void draw_browser(juce::Graphics& g);
     void draw_global(juce::Graphics& g);
     void draw_project(juce::Graphics& g);

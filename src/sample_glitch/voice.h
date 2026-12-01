@@ -13,6 +13,8 @@ namespace sg {
 enum class LoopMode : uint8_t { OneShot, Forward, PingPong, Wrap, Scrub };
 enum class AmpEnvMode : uint8_t { Adsr, LoopAd, LoopFull };
 enum class FilterEnvMode : uint8_t { Off, Adsr, LoopAd, LoopFull };
+// Pitch env: Off | one-shot exponential drop (kick-from-noise) | loopable segment (glitch).
+enum class PitchEnvMode : uint8_t { Off, Decay, Loop };
 
 inline const char* loop_mode_name(LoopMode m) {
     switch (m) {
@@ -44,6 +46,15 @@ inline const char* filter_mode_name(FilterEnvMode m) {
     return "?";
 }
 
+inline const char* pitch_env_name(PitchEnvMode m) {
+    switch (m) {
+    case PitchEnvMode::Off: return "off";
+    case PitchEnvMode::Decay: return "drop";
+    case PitchEnvMode::Loop: return "loop";
+    }
+    return "?";
+}
+
 struct VoiceParams {
     float start = 0.f; // unit interval
     float end = 1.f;
@@ -53,8 +64,15 @@ struct VoiceParams {
     float loop_length_ms = 0.f;
     float filter_reso = 0.2f; // 0..1 resonance (Filter page K2)
 
-    float transpose_semitones = 0.f; // ±72 intentional
+    // Tune page: semi (−12..+12) / fine (±100¢) / octave (−6..+6). No duplicate knobs.
+    float transpose_semitones = 0.f;
     float fine_cents = 0.f;
+    float octave = 0.f;
+
+    PitchEnvMode pitch_env_mode = PitchEnvMode::Off;
+    float pitch_env_amount = 0.f;   // semitones at env peak (kick drop uses positive)
+    float pitch_env_decay_ms = 45.f; // fast exponential drop
+    float pitch_env_loop_ms = 80.f;  // loopable glitch segment
 
     AmpEnvMode amp_mode = AmpEnvMode::Adsr;
     float amp_attack_ms = 1.f;
@@ -77,8 +95,9 @@ struct VoiceParams {
     float reverb_mix = 0.f; // stub / secondary
 };
 
-inline float playback_rate(const VoiceParams& p) {
-    float semis = std::clamp(p.transpose_semitones + p.fine_cents / 100.f, -72.f, 72.f);
+inline float playback_rate(const VoiceParams& p, float pitch_env_semis = 0.f) {
+    float semis = p.octave * 12.f + p.transpose_semitones + p.fine_cents / 100.f + pitch_env_semis;
+    semis = std::clamp(semis, -72.f, 72.f);
     return std::exp2(semis / 12.f);
 }
 
@@ -100,7 +119,10 @@ public:
         age_ = 0;
         env_phase_ = 0.f;
         amp_level_ = 0.f;
-        filt_state_ = 0.f;
+        filt_env_ = 0.f;
+        filt_lp_ = 0.f;
+        filt_bp_ = 0.f;
+        last_cutoff01_ = std::clamp(params_.filter_base, 0.f, 1.f);
         dir_ = params_.reverse ? -1.f : 1.f;
         if (!raw) return;
         const float n = float(raw->mono.size());
@@ -170,7 +192,8 @@ public:
         float loop_ret = std::clamp(loop_u * (n - 1.f), lo, hi);
 
         const unsigned sr = sample->sample_rate ? sample->sample_rate : 44100;
-        float rate = playback_rate(params_) * float(sr) / float(host_sr_ ? host_sr_ : 44100);
+        float rate = playback_rate(params_, pitch_envelope_semis())
+            * float(sr) / float(host_sr_ ? host_sr_ : 44100);
         if (!std::isfinite(rate)) rate = 1.f;
         pos_ += dir_ * rate;
 
@@ -215,17 +238,16 @@ public:
         float s = data[i0] + (data[i1] - data[i0]) * frac;
 
         float amp = amp_envelope();
-        float cutoff = filter_envelope();
-        // Mild resonance: blend a bit of feedback around the one-pole LP.
-        const float reso = std::clamp(params_.filter_reso, 0.f, 1.f);
-        float coeff = std::clamp(cutoff * cutoff * (1.f - 0.35f * reso), 0.001f, 1.f);
-        filt_state_ += coeff * (s - filt_state_);
-        s = filt_state_ + reso * 0.35f * (filt_state_ - s);
+        const float cutoff01 = filter_cutoff01();
+        s = apply_resonant_lp(s, cutoff01);
 
         age_++;
         if (!gate_ && amp < 1e-4f) active_.store(false, std::memory_order_release);
         return s * amp * params_.level * velocity_;
     }
+
+    // Live cutoff (0..1) after envelope — for mid-status sweep viz.
+    float live_cutoff01() const { return last_cutoff01_; }
 
 private:
     float amp_envelope() {
@@ -260,18 +282,98 @@ private:
         return amp_level_;
     }
 
-    float filter_envelope() {
-        if (params_.filter_mode == FilterEnvMode::Off)
-            return params_.filter_base;
+    // Pitch envelope in semitones (added on top of Tune page pitch).
+    float pitch_envelope_semis() {
+        if (params_.pitch_env_mode == PitchEnvMode::Off || params_.pitch_env_amount == 0.f)
+            return 0.f;
         const float sr = float(host_sr_ ? host_sr_ : 44100);
-        float cycle = std::max(1.f, params_.filter_loop_ms * 0.001f * sr);
-        float phase = std::fmod(float(age_), cycle) / cycle;
-        float env = phase < 0.5f ? phase * 2.f : 2.f - phase * 2.f;
-        if (params_.filter_mode == FilterEnvMode::Adsr) {
-            float atk = std::max(1.f, params_.filter_attack_ms * 0.001f * sr);
-            env = gate_ ? std::min(1.f, float(age_) / atk) : amp_level_;
+        const float amt = params_.pitch_env_amount;
+        if (params_.pitch_env_mode == PitchEnvMode::Decay) {
+            // Fast exponential drop — kick-from-noise / tom pitch.
+            const float tau = std::max(1.f, params_.pitch_env_decay_ms * 0.001f * sr);
+            return amt * std::exp(-float(age_) / tau);
         }
-        return std::clamp(params_.filter_base + params_.filter_amount * env, 0.f, 1.f);
+        // Loopable segment: decaying saw that retriggers (glitch stutter pitch).
+        const float cycle = std::max(1.f, params_.pitch_env_loop_ms * 0.001f * sr);
+        const float phase = std::fmod(float(age_), cycle) / cycle;
+        const float decay_shape = std::exp(-phase * 4.5f);
+        return amt * decay_shape;
+    }
+
+    // Filter envelope → absolute cutoff 0..1 (expo-mapped to Hz in apply_resonant_lp).
+    float filter_cutoff01() {
+        const float base = std::clamp(params_.filter_base, 0.f, 1.f);
+        const float amt = std::clamp(params_.filter_amount, 0.f, 1.f);
+        if (params_.filter_mode == FilterEnvMode::Off) {
+            last_cutoff01_ = base;
+            return base;
+        }
+        const float sr = float(host_sr_ ? host_sr_ : 44100);
+        float env = 0.f;
+        if (params_.filter_mode == FilterEnvMode::Adsr) {
+            auto ms = [&](float m) { return std::max(1.f, m * 0.001f * sr); };
+            float atk = ms(params_.filter_attack_ms);
+            float dec = ms(params_.filter_decay_ms);
+            float rel = ms(params_.filter_release_ms);
+            if (gate_) {
+                if (age_ < atk) filt_env_ = float(age_) / atk;
+                else if (age_ < atk + dec) {
+                    float t = (float(age_) - atk) / dec;
+                    filt_env_ = 1.f - t * (1.f - params_.filter_sustain);
+                } else filt_env_ = params_.filter_sustain;
+            } else {
+                filt_env_ *= std::exp(-1.f / rel);
+            }
+            env = filt_env_;
+        } else {
+            // LoopAd / LoopFull — audible sweeping envelope for glitch textures.
+            float cycle = std::max(1.f, params_.filter_loop_ms * 0.001f * sr);
+            float phase = std::fmod(float(age_), cycle) / cycle;
+            if (params_.filter_mode == FilterEnvMode::LoopAd) {
+                env = phase < 0.35f ? phase / 0.35f : 1.f - (phase - 0.35f) / 0.65f;
+            } else {
+                if (phase < 0.2f) env = phase / 0.2f;
+                else if (phase < 0.55f) env = 1.f - (phase - 0.2f) / 0.35f * (1.f - params_.filter_sustain);
+                else if (phase < 0.8f) env = params_.filter_sustain;
+                else env = params_.filter_sustain * (1.f - (phase - 0.8f) / 0.2f);
+            }
+            if (!gate_) env *= 0.92f;
+            filt_env_ = env;
+        }
+        // Env opens upward from base by amount (stock-ish: depth = how far env travels).
+        last_cutoff01_ = std::clamp(base + amt * env * (1.f - base), 0.f, 1.f);
+        return last_cutoff01_;
+    }
+
+    // Chamberlin-ish 2-pole resonant LP — cutoff and Q are actually audible.
+    float apply_resonant_lp(float input, float cutoff01) {
+        const float sr = float(host_sr_ ? host_sr_ : 44100);
+        const float reso = std::clamp(params_.filter_reso, 0.f, 1.f);
+        // Bypass only when fully open and no resonance — otherwise always filter.
+        if (cutoff01 >= 0.995f && reso < 0.02f) {
+            filt_lp_ = input;
+            filt_bp_ = 0.f;
+            return input;
+        }
+        // Expo map 0..1 → ~40 Hz .. ~18 kHz (Nyquist-limited).
+        const float ny = 0.45f * sr;
+        const float hz = 40.f * std::exp2(std::clamp(cutoff01, 0.f, 1.f) * std::log2(ny / 40.f));
+        float f = 2.f * std::sin(3.14159265f * std::min(hz, ny) / sr);
+        f = std::clamp(f, 0.0005f, 1.f);
+        // Higher reso → less damping (self-osc near 1).
+        const float q = 1.f - 0.92f * reso;
+        filt_bp_ += f * (input - (filt_lp_ + q * filt_bp_));
+        filt_lp_ += f * filt_bp_;
+        // Soft clip the resonant peak so high Q stays musical, not NaN.
+        float out = filt_lp_;
+        if (out > 1.5f) out = 1.5f;
+        else if (out < -1.5f) out = -1.5f;
+        if (!std::isfinite(out) || !std::isfinite(filt_lp_) || !std::isfinite(filt_bp_)) {
+            filt_lp_ = 0.f;
+            filt_bp_ = 0.f;
+            return 0.f;
+        }
+        return out;
     }
 
     std::shared_ptr<const LoadedSample> sample_hold_;
@@ -287,7 +389,10 @@ private:
     uint32_t age_ = 0;
     float env_phase_ = 0.f;
     float amp_level_ = 0.f;
-    float filt_state_ = 0.f;
+    float filt_env_ = 0.f;
+    float filt_lp_ = 0.f;
+    float filt_bp_ = 0.f;
+    float last_cutoff01_ = 1.f;
 };
 
 } // namespace sg

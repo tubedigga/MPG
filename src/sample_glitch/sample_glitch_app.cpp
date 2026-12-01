@@ -54,6 +54,11 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
 }
 
 void SampleGlitchApp::handle_wheel_press() {
+    // Browser: wheel click enters folder or commits focused file to focused pad.
+    if (sg::PadPage(engine_.page.load()) == sg::PadPage::Browser) {
+        engine_.browser_activate();
+        return;
+    }
     // Ash: wheel press toggles note. Shift+press arms step locks.
     if (engine_.in_seq_mode() || sg::PadPage(engine_.page.load()) == sg::PadPage::Sequencer) {
         if (engine_.shift.load()) {
@@ -280,7 +285,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         else engine_.enter_chop_page();
         break;
     case B::PadFx:
-        engine_.enter_project_page();
+        // Ash: Pad FX stays unassigned — project save/load is Shift+Pad16 only.
+        engine_.set_status("Pad FX unassigned · PROJECT = Shift+Pad16");
         break;
     case B::KnobFx:
         engine_.enter_envs_page();
@@ -360,19 +366,54 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             engine_.set_status("Zoom S/E/L");
             return;
         }
-        if (page == sg::PadPage::Envs && control == SurfaceControl::K2) {
-            voice.amp_sustain = t; // Decay From stand-in: sustain bias
-            push_live();
-            engine_.set_status("Decay From / sustain");
-            return;
+        if (page == sg::PadPage::Envs) {
+            if (control == SurfaceControl::K1) {
+                // Shift+K1 cycles amp shape (ADSR / loopAD / loopFull) — glitch secondary.
+                voice.amp_mode = sg::AmpEnvMode((uint8_t(voice.amp_mode) + 1) % 3);
+                push_live();
+                engine_.set_status(std::string("Amp ") + sg::amp_mode_name(voice.amp_mode));
+                return;
+            }
+            if (control == SurfaceControl::K2) {
+                voice.amp_sustain = t;
+                voice.amp_mode = sg::AmpEnvMode::Adsr;
+                push_live();
+                engine_.set_status("Sustain");
+                return;
+            }
+            if (control == SurfaceControl::K3) {
+                voice.amp_release_ms = 5.f + t * 900.f;
+                voice.amp_mode = sg::AmpEnvMode::Adsr;
+                push_live();
+                engine_.set_status("Release");
+                return;
+            }
         }
-        if (page == sg::PadPage::Pitch && control == SurfaceControl::K3) {
-            // Shift+K3 #Beats stand-in → scrub/loop length for warp-ish micro edit.
-            voice.loop_length_ms = 5.f + t * 495.f;
-            if (voice.loop_mode == sg::LoopMode::OneShot) voice.loop_mode = sg::LoopMode::Scrub;
-            push_live();
-            engine_.set_status("Warp/#Beats → scrub ms");
-            return;
+        if (page == sg::PadPage::Pitch) {
+            // Shift+K on Tune = pitch envelope (glitch / kick-from-noise).
+            if (control == SurfaceControl::K1) {
+                voice.pitch_env_amount = (t - 0.5f) * 48.f; // ±24 st peak
+                if (std::fabs(voice.pitch_env_amount) > 0.5f
+                    && voice.pitch_env_mode == sg::PitchEnvMode::Off)
+                    voice.pitch_env_mode = sg::PitchEnvMode::Decay;
+                push_live();
+                engine_.set_status("PitchEnv amount");
+                return;
+            }
+            if (control == SurfaceControl::K2) {
+                voice.pitch_env_decay_ms = 5.f + t * 395.f;
+                voice.pitch_env_loop_ms = voice.pitch_env_decay_ms;
+                push_live();
+                engine_.set_status("PitchEnv decay/loop ms");
+                return;
+            }
+            if (control == SurfaceControl::K3) {
+                const int m = std::clamp(int(t * 2.999f), 0, 2);
+                voice.pitch_env_mode = sg::PitchEnvMode(m);
+                push_live();
+                engine_.set_status(std::string("PitchEnv ") + sg::pitch_env_name(voice.pitch_env_mode));
+                return;
+            }
         }
         if ((page == sg::PadPage::Filter || page == sg::PadPage::FiltEnv)
             && control == SurfaceControl::K2) {
@@ -409,30 +450,34 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             push_live();
             break;
         case sg::PadPage::Envs:
-            voice.amp_mode = sg::AmpEnvMode::LoopAd;
-            voice.amp_attack_ms = 0.2f + t * 200.f;
+            // Full ADSR — Attack. (Loop modes via Shift+K1 secondary.)
+            voice.amp_mode = sg::AmpEnvMode::Adsr;
+            voice.amp_attack_ms = 0.2f + t * 800.f;
             push_live();
+            engine_.set_status("Attack");
             break;
         case sg::PadPage::Pitch:
-            voice.transpose_semitones = (t - 0.5f) * 144.f; // ±72 intentional
+            // Semi only (−12..+12). Octave is K3 — no duplicate.
+            voice.transpose_semitones = (t - 0.5f) * 24.f;
             push_live();
+            engine_.set_status("Semi");
             break;
         case sg::PadPage::Launch:
-            // Play page: SAMPLE pad mode (ONE SHOT ↔ NOTE ON). SEQ always clip-launches.
-            pad.sample_note_on = t >= 0.5f;
-            engine_.set_status(pad.sample_note_on ? "NOTE ON (gate)" : "ONE SHOT");
-            break;
-        case sg::PadPage::Filter:
-            voice.filter_mode = (t < 0.02f) ? sg::FilterEnvMode::Off : sg::FilterEnvMode::LoopAd;
-            voice.filter_base = t;
-            if (voice.filter_mode != sg::FilterEnvMode::Off && voice.filter_amount < 0.05f)
-                voice.filter_amount = 0.65f;
+            // Play page: pad level (ONE SHOT/NOTE ON is Shift+Chop — not a buried knob).
+            pad.level = t;
             push_live();
             break;
+        case sg::PadPage::Filter:
+            // Always LP; cutoff is audible. Env mode lives on FiltEnv.
+            voice.filter_base = t;
+            push_live();
+            engine_.set_status("Cutoff");
+            break;
         case sg::PadPage::FiltEnv:
-            voice.filter_mode = sg::FilterEnvMode::LoopAd;
-            voice.filter_attack_ms = 0.5f + t * 250.f;
-            voice.filter_loop_ms = std::max(voice.filter_loop_ms, 20.f);
+            // Attack + ensure envelope is active (ADSR).
+            if (voice.filter_mode == sg::FilterEnvMode::Off)
+                voice.filter_mode = sg::FilterEnvMode::Adsr;
+            voice.filter_attack_ms = 0.5f + t * 400.f;
             push_live();
             break;
         default:
@@ -466,30 +511,36 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             push_live();
             break;
         case sg::PadPage::Envs:
-            voice.amp_decay_ms = 5.f + t * 600.f;
-            voice.amp_release_ms = 5.f + t * 400.f;
+            voice.amp_mode = sg::AmpEnvMode::Adsr;
+            voice.amp_decay_ms = 5.f + t * 900.f;
             push_live();
+            engine_.set_status("Decay");
             break;
         case sg::PadPage::Pitch:
             voice.fine_cents = (t - 0.5f) * 200.f; // ±100 c
             push_live();
+            engine_.set_status("Fine");
             break;
         case sg::PadPage::Launch:
+            // Sample loop mode (fwd/pp/…) — not pad ONE SHOT/NOTE ON.
             voice.loop_mode = sg::LoopMode(discrete5(t));
             if (voice.loop_mode == sg::LoopMode::Scrub && voice.loop_length_ms <= 0.f)
                 voice.loop_length_ms = 40.f;
             push_live();
-            engine_.set_status(std::string("LOOP ") + sg::loop_mode_name(voice.loop_mode));
+            engine_.set_status(std::string("SAMPLE LOOP ") + sg::loop_mode_name(voice.loop_mode));
             break;
         case sg::PadPage::Filter:
-            voice.filter_mode = sg::FilterEnvMode::LoopAd;
             voice.filter_reso = t;
             push_live();
+            engine_.set_status("Resonance");
             break;
         case sg::PadPage::FiltEnv:
-            voice.filter_mode = sg::FilterEnvMode::LoopAd;
-            voice.filter_decay_ms = 5.f + t * 600.f;
-            voice.filter_loop_ms = 5.f + t * 395.f;
+            if (voice.filter_mode == sg::FilterEnvMode::Off)
+                voice.filter_mode = sg::FilterEnvMode::Adsr;
+            voice.filter_decay_ms = 5.f + t * 800.f;
+            voice.filter_release_ms = 5.f + t * 600.f;
+            // Looping env time when in LoopAd/LoopFull.
+            voice.filter_loop_ms = 15.f + t * 485.f;
             push_live();
             break;
         default:
@@ -528,15 +579,19 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             push_live();
             break;
         case sg::PadPage::Envs:
-            // Intentional glitch: snappy looping amp envelope.
-            voice.amp_mode = sg::AmpEnvMode::LoopAd;
-            voice.amp_loop_ms = 5.f + t * 395.f;
+            // K3 = Sustain (full ADSR). Release = Shift+K3. Loop time if LoopAd via Shift+K1.
+            voice.amp_mode = sg::AmpEnvMode::Adsr;
+            voice.amp_sustain = t;
+            voice.amp_loop_ms = 5.f + t * 395.f; // kept for loop secondary
             push_live();
+            engine_.set_status("Sustain");
             break;
         case sg::PadPage::Pitch:
-            // Extreme pad-level pitch (same ±72 continuous; K3 mirrors for reach).
-            voice.transpose_semitones = (t - 0.5f) * 144.f;
+            // Octave (−6..+6). Combined with semi/fine → ±72 intentional range.
+            voice.octave = std::round((t - 0.5f) * 12.f);
+            voice.octave = std::clamp(voice.octave, -6.f, 6.f);
             push_live();
+            engine_.set_status("Octave");
             break;
         case sg::PadPage::Launch:
             pad.use_global_quant = t < 0.5f;
@@ -545,22 +600,27 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             engine_.set_status(pad.use_global_quant ? "quant GLOBAL"
                 : std::string("quant ") + sg::quant_name(pad.launch_quant));
             break;
-        case sg::PadPage::Filter: {
-            // Type continuum: Off → LoopAd amount.
-            if (t < 0.08f) {
+        case sg::PadPage::Filter:
+            // K3 = Env Depth (not “loop”). 0 → static cutoff; up → FiltEnv amount.
+            voice.filter_amount = t;
+            if (t < 0.02f) {
                 voice.filter_mode = sg::FilterEnvMode::Off;
-            } else {
-                voice.filter_mode = sg::FilterEnvMode::LoopAd;
-                voice.filter_amount = std::clamp((t - 0.08f) / 0.92f, 0.f, 1.f);
+            } else if (voice.filter_mode == sg::FilterEnvMode::Off) {
+                voice.filter_mode = sg::FilterEnvMode::Adsr;
             }
             push_live();
+            engine_.set_status(t < 0.02f ? "Filter static" : "Env Depth");
+            break;
+        case sg::PadPage::FiltEnv: {
+            // K3 cycles env shape: Off → ADSR → LoopAd → LoopFull + sets depth.
+            const int shape = std::clamp(int(t * 3.999f), 0, 3);
+            voice.filter_mode = sg::FilterEnvMode(shape);
+            voice.filter_amount = std::max(0.35f, t);
+            if (shape >= 2 && voice.filter_loop_ms < 20.f) voice.filter_loop_ms = 80.f;
+            push_live();
+            engine_.set_status(std::string("FiltEnv ") + sg::filter_mode_name(voice.filter_mode));
             break;
         }
-        case sg::PadPage::FiltEnv:
-            voice.filter_mode = sg::FilterEnvMode::LoopAd;
-            voice.filter_amount = t;
-            push_live();
-            break;
         default:
             voice.transpose_semitones = (t - 0.5f) * 144.f;
             push_live();
@@ -578,6 +638,11 @@ void SampleGlitchApp::lights(SurfaceLights& lights, Clock::time_point) {
     const bool seq_on = engine_.in_seq_mode() && !engine_.is_overlay_page();
     lights.button(SurfaceButton::Sample, sample_on ? ButtonLight::Bright : ButtonLight::Dim);
     lights.button(SurfaceButton::Seq, seq_on ? ButtonLight::Bright : ButtonLight::Dim);
+    // Play LED must light while the master clock is running.
+    lights.button(SurfaceButton::Play,
+                  engine_.clock.running() ? ButtonLight::Bright : ButtonLight::Dim);
+    lights.button(SurfaceButton::Stop,
+                  engine_.clock.running() ? ButtonLight::Dim : ButtonLight::Bright);
 
     for (unsigned pad = 0; pad < 16; ++pad) {
         if (pad >= sg::k_num_pads) { lights.pad(pad, Rgb {}); continue; }
@@ -683,20 +748,188 @@ void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const 
 
 void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2,
                                        const char* b3, int active_col) {
-    const int soft_y = 200;
+    // Under physical B1/B2/B3 at the TOP — labeled column page names (+ optional \n dots).
+    const int soft_y = 2;
     const char* labels[3] = {b1, b2, b3};
     for (int i = 0; i < 3; ++i) {
         const float x = 8.f + float(i) * 104.f;
         const bool on = active_col == i;
         g.setColour(on ? juce::Colour(0xff3a2418) : juce::Colour(0xff241c18));
-        g.fillRoundedRectangle(x, float(soft_y), 96.f, 20.f, 3.f);
+        g.fillRoundedRectangle(x, float(soft_y), 96.f, 28.f, 3.f);
         if (on) {
             g.setColour(juce::Colour(0xfff0a030));
-            g.fillRect(x + 8.f, float(soft_y + 17), 80.f, 2.f);
+            g.fillRect(x + 8.f, float(soft_y + 25), 80.f, 2.f);
         }
         g.setColour(on ? juce::Colour(0xfffff6ea) : juce::Colour(0xffcbbba8));
         g.setFont(on ? 11.0f : 10.0f);
-        g.drawText(labels[i], int(x), soft_y, 96, 18, juce::Justification::centred, false);
+        g.drawFittedText(labels[i], int(x) + 2, soft_y + 1, 92, 26,
+                         juce::Justification::centred, 2);
+    }
+}
+
+void SampleGlitchApp::draw_sample_column_chips(juce::Graphics& g) {
+    // Soft chips = labeled columns with stock three-dot subpage cues — not a mid badge.
+    const bool shift = engine_.shift.load();
+    const int active_col = int(engine_.soft_active_col.load() % 3u);
+    if (shift) {
+        draw_soft_labels(g, "LpLock\n*.*", "Launch\n*.*", "FiltEnv\n*.*", active_col);
+        return;
+    }
+    if (sg::SampleSub(engine_.sample_sub.load()) == sg::SampleSub::Chop) {
+        // CHOP hardware overlay — still label the three soft columns.
+        draw_soft_labels(g, "CHOP\n***", "TUNE\n*. ", "FILT\n*. ", 0);
+        return;
+    }
+    char c0[24], c1[24], c2[24];
+    sg::format_sample_column_chip(c0, sizeof(c0), 0, engine_.soft_col0.load());
+    sg::format_sample_column_chip(c1, sizeof(c1), 1, engine_.soft_col1.load());
+    sg::format_sample_column_chip(c2, sizeof(c2), 2, engine_.soft_col2.load());
+    draw_soft_labels(g, c0, c1, c2, active_col);
+}
+
+void SampleGlitchApp::draw_knob_strip(juce::Graphics& g, const char* k1, const char* k2,
+                                      const char* k3) {
+    // Strip above the three knobs — live values only (never page names).
+    const int y = 198;
+    const char* vals[3] = {k1, k2, k3};
+    for (int i = 0; i < 3; ++i) {
+        const float x = 8.f + float(i) * 104.f;
+        g.setColour(juce::Colour(0xff1e1814));
+        g.fillRoundedRectangle(x, float(y), 96.f, 34.f, 3.f);
+        g.setColour(juce::Colour(0xfff0a030));
+        g.fillRect(x, float(y), 96.f, 2.f);
+        g.setColour(juce::Colour(0xfffff6ea));
+        g.setFont(10.0f);
+        g.drawFittedText(vals[i], int(x) + 4, y + 4, 88, 28,
+                         juce::Justification::centred, 2);
+    }
+}
+
+void SampleGlitchApp::draw_adsr_graph(juce::Graphics& g, int x, int y, int w, int h,
+                                      float a_ms, float d_ms, float sustain, float r_ms) {
+    g.setColour(juce::Colour(0xff1a1410));
+    g.fillRect(x, y, w, h);
+    g.setColour(juce::Colour(0xff3a2e24));
+    g.drawRect(x, y, w, h, 1);
+    a_ms = std::max(1.f, a_ms);
+    d_ms = std::max(1.f, d_ms);
+    r_ms = std::max(1.f, r_ms);
+    sustain = std::clamp(sustain, 0.f, 1.f);
+    const float sustain_ms = 120.f;
+    const float total = a_ms + d_ms + sustain_ms + r_ms;
+    auto X = [&](float ms) { return float(x) + float(w - 1) * (ms / total); };
+    auto Y = [&](float lvl) { return float(y + h - 2) - float(h - 4) * std::clamp(lvl, 0.f, 1.f); };
+    juce::Path path;
+    path.startNewSubPath(X(0.f), Y(0.f));
+    path.lineTo(X(a_ms), Y(1.f));
+    path.lineTo(X(a_ms + d_ms), Y(sustain));
+    path.lineTo(X(a_ms + d_ms + sustain_ms), Y(sustain));
+    path.lineTo(X(total), Y(0.f));
+    g.setColour(juce::Colour(0xfff0a030));
+    g.strokePath(path, juce::PathStrokeType(1.5f));
+    // Segment ticks A D S R
+    g.setColour(juce::Colour(0xff7a8498));
+    g.setFont(8.0f);
+    g.drawText("A", int(X(a_ms * 0.5f)) - 4, y + h - 10, 10, 8, juce::Justification::centred, false);
+    g.drawText("D", int(X(a_ms + d_ms * 0.5f)) - 4, y + h - 10, 10, 8, juce::Justification::centred, false);
+    g.drawText("S", int(X(a_ms + d_ms + sustain_ms * 0.5f)) - 4, y + 1, 10, 8, juce::Justification::centred, false);
+    g.drawText("R", int(X(a_ms + d_ms + sustain_ms + r_ms * 0.5f)) - 4, y + h - 10, 10, 8,
+               juce::Justification::centred, false);
+}
+
+void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad, sg::PadPage page) {
+    const auto& voice = pad.voice;
+    g.setColour(juce::Colour(0xff2a2018));
+    g.fillRoundedRectangle(8.f, 104.f, 304.f, 72.f, 4.f);
+    g.setColour(juce::Colour(0xfff0a030));
+    g.fillRect(8, 104, 4, 72);
+
+    const char* play_mode = pad.sample_note_on ? "NOTE ON" : "ONE SHOT";
+    juce::Colour play_col = pad.sample_note_on ? juce::Colour(0xff6ec1ff) : juce::Colour(0xfff0a030);
+    g.setColour(play_col);
+    g.fillRoundedRectangle(18.f, 108.f, 100.f, 18.f, 3.f);
+    g.setColour(juce::Colour(0xff1a1410));
+    g.setFont(12.0f);
+    g.drawText(play_mode, 18, 108, 100, 18, juce::Justification::centred, false);
+
+    g.setColour(juce::Colour(0xfffff6ea));
+    g.setFont(14.0f);
+    char loop_big[40];
+    std::snprintf(loop_big, sizeof(loop_big), "LOOP %s", sg::loop_mode_name(voice.loop_mode));
+    g.drawText(loop_big, 126, 108, 178, 18, juce::Justification::centredLeft, false);
+
+    if (page == sg::PadPage::Envs || page == sg::PadPage::FiltEnv) {
+        // Visible full ADSR (amp) or filter env shape in the mid rect.
+        const bool filt = page == sg::PadPage::FiltEnv;
+        draw_adsr_graph(g, 18, 130, 200, 40,
+                        filt ? voice.filter_attack_ms : voice.amp_attack_ms,
+                        filt ? voice.filter_decay_ms : voice.amp_decay_ms,
+                        filt ? voice.filter_sustain : voice.amp_sustain,
+                        filt ? voice.filter_release_ms : voice.amp_release_ms);
+        g.setColour(juce::Colour(0xffa8c4e8));
+        g.setFont(9.0f);
+        g.drawText(filt ? sg::filter_mode_name(voice.filter_mode) : sg::amp_mode_name(voice.amp_mode),
+                   224, 132, 80, 12, juce::Justification::centredLeft, false);
+        g.drawText("Sh+K3 = Rel", 224, 146, 80, 12, juce::Justification::centredLeft, false);
+        g.drawText("Shift+Chop play", 224, 160, 80, 12, juce::Justification::centredLeft, false);
+    } else if (page == sg::PadPage::Filter) {
+        float cutoff_viz = voice.filter_base;
+        for (const auto& v : pad.voices) {
+            if (v.active()) { cutoff_viz = v.live_cutoff01(); break; }
+        }
+        g.setColour(juce::Colour(0xffa8c4e8));
+        g.setFont(12.0f);
+        char filt_line[72];
+        std::snprintf(filt_line, sizeof(filt_line), "LP %s", sg::filter_mode_name(voice.filter_mode));
+        g.drawText(filt_line, 18, 132, 120, 14, juce::Justification::centredLeft, false);
+        g.setFont(10.0f);
+        g.drawText("cutoff sweep", 18, 148, 100, 12, juce::Justification::centredLeft, false);
+        g.setColour(juce::Colour(0xff1a1410));
+        g.fillRect(130, 136, 170, 28);
+        g.setColour(juce::Colour(0xff3d7cc8));
+        g.fillRect(130, 136, int(170.f * std::clamp(cutoff_viz, 0.f, 1.f)), 28);
+        g.setColour(juce::Colour(0xfff0a030));
+        g.drawRect(130, 136, 170, 28, 1);
+        g.setColour(juce::Colour(0xfffff6ea));
+        g.setFont(11.0f);
+        char pct[32];
+        std::snprintf(pct, sizeof(pct), "%.0f%%  R%.0f%%",
+                      double(cutoff_viz * 100.f), double(voice.filter_reso * 100.f));
+        g.drawText(pct, 130, 142, 170, 16, juce::Justification::centred, false);
+    } else if (page == sg::PadPage::Pitch) {
+        const float total = voice.octave * 12.f + voice.transpose_semitones + voice.fine_cents / 100.f;
+        g.setColour(juce::Colour(0xfffff6ea));
+        g.setFont(16.0f);
+        char pitch_line[48];
+        std::snprintf(pitch_line, sizeof(pitch_line), "%+.0foct  %+.0fst  %+.0fc",
+                      double(voice.octave), double(voice.transpose_semitones),
+                      double(voice.fine_cents));
+        g.drawText(pitch_line, 18, 132, 280, 18, juce::Justification::centredLeft, false);
+        g.setColour(juce::Colour(0xffa8c4e8));
+        g.setFont(11.0f);
+        char env_line[72];
+        std::snprintf(env_line, sizeof(env_line), "PEnv %s  amt %+.0f  %dms  · total %+.1fst",
+                      sg::pitch_env_name(voice.pitch_env_mode),
+                      double(voice.pitch_env_amount), int(voice.pitch_env_decay_ms),
+                      double(total));
+        g.drawText(env_line, 18, 154, 280, 14, juce::Justification::centredLeft, false);
+        g.setColour(juce::Colour(0xffcbbba8));
+        g.setFont(9.0f);
+        g.drawText("Shift+K = pitch envelope (drop/loop)", 18, 168, 280, 10,
+                   juce::Justification::centredLeft, false);
+    } else {
+        g.setColour(juce::Colour(0xffcbbba8));
+        g.setFont(10.0f);
+        g.drawText("Shift+Chop toggles ONE SHOT / NOTE ON", 18, 132, 280, 12,
+                   juce::Justification::centredLeft, false);
+        auto sample = pad.sample_ptr();
+        char meta[96];
+        std::snprintf(meta, sizeof(meta), "%s  ·  %s",
+                      sample ? sample->name.c_str() : "empty",
+                      engine_.status_text().c_str());
+        g.setColour(juce::Colour(0xffa89888));
+        g.setFont(9.0f);
+        g.drawText(meta, 18, 150, 280, 20, juce::Justification::centredLeft, true);
     }
 }
 
@@ -705,28 +938,33 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     const auto& pad = engine_.pads[size_t(focus)];
     const int armed = engine_.lock_step.load(std::memory_order_relaxed);
     const auto tool = sg::SeqSub(engine_.seq_sub.load());
+    const int active_col = tool == sg::SeqSub::Brace ? 0
+        : tool == sg::SeqSub::Zoom ? 1
+        : tool == sg::SeqSub::Lock ? 2 : -1;
 
-    g.setColour(juce::Colour(0xfff2ebe0));
-    g.setFont(15.0f);
-    g.drawText("Sample Glitch", 8, 3, 120, 18, juce::Justification::centredLeft, false);
+    // SEQ soft chips: labeled tools (dots mark the active tool).
+    draw_soft_labels(g,
+                     active_col == 0 ? "BRACE\n*.." : "BRACE\n...",
+                     active_col == 1 ? "ZOOM\n.*." : "ZOOM\n...",
+                     active_col == 2 ? "LOCK\n..*" : "LOCK\n...",
+                     active_col);
 
     g.setColour(juce::Colour(0xffe06b4c));
-    g.fillRoundedRectangle(128.f, 3.f, 88.f, 20.f, 3.f);
+    g.fillRoundedRectangle(8.f, 34.f, 52.f, 14.f, 3.f);
     g.setColour(juce::Colour(0xfff2ebe0));
-    g.setFont(13.0f);
-    g.drawText("SEQ", 128, 3, 88, 20, juce::Justification::centred, false);
+    g.setFont(11.0f);
+    g.drawText("SEQ", 8, 34, 52, 14, juce::Justification::centred, false);
 
-    g.setFont(10.0f);
-    char pads_run[64];
-    std::snprintf(pads_run, sizeof(pads_run), "P%d lane  P1%s P2%s  %dbpm",
+    char pads_run[72];
+    std::snprintf(pads_run, sizeof(pads_run), "P%d  P1%s P2%s  %dbpm",
                   focus + 1,
                   engine_.pads[0].clip.playing ? ">" : ".",
                   engine_.pads[1].clip.playing ? ">" : ".",
                   int(engine_.clock.tempo()));
     g.setColour(juce::Colour(0xffa8b4c8));
-    g.drawText(pads_run, 220, 3, 92, 20, juce::Justification::centredRight, false);
+    g.setFont(10.0f);
+    g.drawText(pads_run, 66, 34, 246, 14, juce::Justification::centredRight, false);
 
-    // Full-screen single-lane grid (no waveform — Ash).
     const unsigned raw_len = pad.clip.length;
     const unsigned len = (raw_len == 0 || raw_len > sg::k_max_steps) ? 32u : raw_len;
     const int zoom = engine_.seq_zoom_clamped();
@@ -737,8 +975,8 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     const unsigned brace_a = pad.clip.safe_loop_start();
     const unsigned brace_b = pad.clip.safe_loop_end();
 
-    const int lane_y = 28;
-    const int lane_h = 120;
+    const int lane_y = 52;
+    const int lane_h = 118;
     g.setColour(juce::Colour(0xff161822));
     g.fillRect(8, lane_y, 304, lane_h);
     const float step_w = 304.f / float(std::max(1u, show));
@@ -779,30 +1017,20 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     g.setFont(10.0f);
     char lane[112];
     std::snprintf(lane, sizeof(lane),
-                  "hover %d  zoom %d  brace %u-%u  %s  LAUNCH %s",
-                  cursor + 1, zoom, brace_a + 1, brace_b + 1,
-                  pad.clip.playing ? "PLAY" : "stop",
+                  "hover %d  %s  LAUNCH %s  wheel=note",
+                  cursor + 1, pad.clip.playing ? "PLAY" : "stop",
                   sg::launch_name(pad.launch_mode));
-    g.drawText(lane, 8, lane_y + lane_h + 4, 304, 12, juce::Justification::centredLeft, false);
-
-    g.setColour(juce::Colour(0xff1c2030));
-    g.fillRect(8, 168, 304, 26);
-    g.setColour(juce::Colour(0xfff2ebe0));
-    g.setFont(10.0f);
-    g.drawText("wheel=hover  press=toggle note  pads=launch only",
-               10, 170, 300, 12, juce::Justification::centredLeft, false);
-    g.setColour(juce::Colour(0xffa8b4c8));
-    g.drawText(std::string("tool ") + sg::seq_sub_label(tool)
-                   + " · Erase+SEQ=clear lane · Erase alone reserved",
-               10, 182, 300, 12, juce::Justification::centredLeft, false);
-
-    draw_soft_labels(g, "B1 BRACE", "B2 ZOOM", "B3 LOCK");
+    g.drawText(lane, 8, lane_y + lane_h + 2, 304, 12, juce::Justification::centredLeft, false);
 
     g.setColour(juce::Colour(0xff7a8498));
     g.setFont(9.0f);
-    g.drawText(engine_.status_text(), 8, 218, 304, 12, juce::Justification::centredLeft, false);
-    g.drawText("Sh+Pad2/3 len · Sh+Pad6/7 speed · each pad own seq",
-               8, 228, 304, 10, juce::Justification::centredLeft, false);
+    g.drawText(engine_.status_text(), 8, 182, 304, 12, juce::Justification::centredLeft, false);
+
+    char k1[40], k2[40], k3[40];
+    std::snprintf(k1, sizeof(k1), "BraceStart %u", brace_a + 1);
+    std::snprintf(k2, sizeof(k2), "BraceEnd %u", brace_b + 1);
+    std::snprintf(k3, sizeof(k3), "Zoom %d", zoom);
+    draw_knob_strip(g, k1, k2, k3);
 }
 
 void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
@@ -810,169 +1038,133 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
     const int focus = std::clamp(engine_.focused.load(), 0, int(sg::k_num_pads) - 1);
     const auto& pad = engine_.pads[size_t(focus)];
     const auto& voice = pad.voice;
-    const auto sub = sg::SampleSub(engine_.sample_sub.load());
     const bool shift = engine_.shift.load();
-    const int active_col = int(engine_.soft_active_col.load() % 3u);
 
-    // Brand + page badge (warm hierarchy, not teal mush).
+    // Soft chips = labeled columns + three-dot subpage cues under B1/B2/B3.
+    draw_sample_column_chips(g);
+
+    // Compact brand / pad / tempo under soft row (not the page navigator).
     g.setColour(juce::Colour(0xfffff1e2));
-    g.setFont(16.0f);
-    g.drawText("Sample Glitch", 8, 2, 130, 20, juce::Justification::centredLeft, false);
-
-    juce::Colour badge = juce::Colour(0xffc45a2c);
-    if (page == sg::PadPage::Pitch) badge = juce::Colour(0xffd6456a);
-    else if (page == sg::PadPage::Chop) badge = juce::Colour(0xff8b5cf6);
-    else if (page == sg::PadPage::Envs) badge = juce::Colour(0xffe0a020);
-    else if (page == sg::PadPage::Filter || page == sg::PadPage::FiltEnv) badge = juce::Colour(0xff3d7cc8);
-    else if (page == sg::PadPage::Launch) badge = juce::Colour(0xff2f9e6f);
-    else if (page == sg::PadPage::Mix) badge = juce::Colour(0xffb07a3a);
-    g.setColour(badge);
-    g.fillRoundedRectangle(140.f, 3.f, 100.f, 20.f, 3.f);
-    g.setColour(juce::Colour(0xfffff6ea));
-    g.setFont(12.0f);
-    g.drawText(sg::sample_sub_label(sub), 140, 3, 100, 20, juce::Justification::centred, false);
-
+    g.setFont(11.0f);
+    g.drawText("Sample Glitch", 8, 32, 120, 12, juce::Justification::centredLeft, false);
     char pads_run[48];
-    std::snprintf(pads_run, sizeof(pads_run), "P1%s P2%s %d",
+    std::snprintf(pads_run, sizeof(pads_run), "P%d  P1%sP2%s %d",
+                  focus + 1,
                   engine_.pads[0].clip.playing ? ">" : ".",
                   engine_.pads[1].clip.playing ? ">" : ".",
                   int(engine_.clock.tempo()));
     g.setColour(juce::Colour(0xffcbbba8));
-    g.setFont(10.0f);
-    g.drawText(pads_run, 244, 3, 68, 20, juce::Justification::centredRight, false);
+    g.drawText(pads_run, 140, 32, 172, 12, juce::Justification::centredRight, false);
 
-    draw_waveform(g, 8, 26, 304, 70);
+    draw_waveform(g, 8, 46, 304, 54);
 
+    // Mid brown/grey = envelope graph / filter sweep / play+loop status.
+    draw_mid_status(g, pad, page);
+
+    g.setColour(juce::Colour(0xffa89888));
+    g.setFont(9.0f);
     auto sample = pad.sample_ptr();
-    // Stock-visible pad play mode: ONE SHOT (default) vs NOTE ON (Shift+Chop).
-    const char* play_mode = pad.sample_note_on ? "NOTE ON" : "ONE SHOT";
-    juce::Colour play_col = pad.sample_note_on ? juce::Colour(0xff6ec1ff) : juce::Colour(0xfff0a030);
-    g.setColour(play_col);
-    g.fillRoundedRectangle(8.f, 98.f, 72.f, 14.f, 2.f);
-    g.setColour(juce::Colour(0xff1a1410));
-    g.setFont(10.0f);
-    g.drawText(play_mode, 8, 98, 72, 14, juce::Justification::centred, false);
-
-    char meta[80];
-    std::snprintf(meta, sizeof(meta), "P%d %s  loop %s  Sh+Chop=NOTE ON",
+    char meta[96];
+    std::snprintf(meta, sizeof(meta), "P%d %s  ·  %s",
                   focus + 1, sample ? sample->name.c_str() : "empty",
-                  sg::loop_mode_name(voice.loop_mode));
-    g.setColour(juce::Colour(0xfffff1e2));
-    g.setFont(10.0f);
-    g.drawText(meta, 86, 98, 226, 14, juce::Justification::centredLeft, false);
+                  engine_.status_text().c_str());
+    g.drawText(meta, 8, 180, 304, 12, juce::Justification::centredLeft, false);
 
-    // Bottom of screen: ACTIVE page knob labels/values only (stock).
-    char k1[52], k2[52], k3[52];
+    // Knob strip = live values for active page only.
+    char k1[40], k2[40], k3[40];
     switch (page) {
     case sg::PadPage::Mix:
-        std::snprintf(k1, sizeof(k1), "K1 Level %.2f", double(pad.level));
-        std::snprintf(k2, sizeof(k2), "K2 Delay %.2f", double(voice.delay_mix));
-        std::snprintf(k3, sizeof(k3), "K3 Reverb %.2f", double(voice.reverb_mix));
+        std::snprintf(k1, sizeof(k1), "Level\n%.2f", double(pad.level));
+        std::snprintf(k2, sizeof(k2), "Delay\n%.2f", double(voice.delay_mix));
+        std::snprintf(k3, sizeof(k3), "Reverb\n%.2f", double(voice.reverb_mix));
         break;
     case sg::PadPage::Envs:
-        std::snprintf(k1, sizeof(k1), "K1 Attack %dms", int(voice.amp_attack_ms));
-        std::snprintf(k2, sizeof(k2), "K2 Decay %dms", int(voice.amp_decay_ms));
-        std::snprintf(k3, sizeof(k3), "K3 AmpLoop %dms", int(voice.amp_loop_ms));
+        if (shift) {
+            std::snprintf(k1, sizeof(k1), "Shape\n%s", sg::amp_mode_name(voice.amp_mode));
+            std::snprintf(k2, sizeof(k2), "Sustain\n%.0f%%", double(voice.amp_sustain * 100.f));
+            std::snprintf(k3, sizeof(k3), "Release\n%dms", int(voice.amp_release_ms));
+        } else {
+            std::snprintf(k1, sizeof(k1), "Attack\n%dms", int(voice.amp_attack_ms));
+            std::snprintf(k2, sizeof(k2), "Decay\n%dms", int(voice.amp_decay_ms));
+            std::snprintf(k3, sizeof(k3), "Sustain\n%.0f%%", double(voice.amp_sustain * 100.f));
+        }
         break;
     case sg::PadPage::Pitch:
-        std::snprintf(k1, sizeof(k1), "K1 Semi %+.1fst", double(voice.transpose_semitones));
-        std::snprintf(k2, sizeof(k2), "K2 Fine %+.0fc", double(voice.fine_cents));
-        std::snprintf(k3, sizeof(k3), "K3 Pitch %+.1fst", double(voice.transpose_semitones));
+        if (shift) {
+            std::snprintf(k1, sizeof(k1), "PEnvAmt\n%+.0fst", double(voice.pitch_env_amount));
+            std::snprintf(k2, sizeof(k2), "PEnvMs\n%dms", int(voice.pitch_env_decay_ms));
+            std::snprintf(k3, sizeof(k3), "PEnv\n%s", sg::pitch_env_name(voice.pitch_env_mode));
+        } else {
+            std::snprintf(k1, sizeof(k1), "Semi\n%+.0fst", double(voice.transpose_semitones));
+            std::snprintf(k2, sizeof(k2), "Fine\n%+.0fc", double(voice.fine_cents));
+            std::snprintf(k3, sizeof(k3), "Octave\n%+.0f", double(voice.octave));
+        }
         break;
     case sg::PadPage::Launch:
-        std::snprintf(k1, sizeof(k1), "K1 PadPlay %s", pad.sample_note_on ? "NOTE ON" : "ONE SHOT");
-        std::snprintf(k2, sizeof(k2), "K2 Loop %s", sg::loop_mode_name(voice.loop_mode));
-        std::snprintf(k3, sizeof(k3), "K3 Quant %s",
+        std::snprintf(k1, sizeof(k1), "Level\n%.2f", double(pad.level));
+        std::snprintf(k2, sizeof(k2), "SmplLoop\n%s", sg::loop_mode_name(voice.loop_mode));
+        std::snprintf(k3, sizeof(k3), "Quant\n%s",
                       pad.use_global_quant ? "GLOBAL" : sg::quant_name(pad.launch_quant));
         break;
     case sg::PadPage::Filter:
-        std::snprintf(k1, sizeof(k1), "K1 Cutoff %.2f", double(voice.filter_base));
-        std::snprintf(k2, sizeof(k2), "K2 Reso %.2f", double(voice.filter_reso));
-        std::snprintf(k3, sizeof(k3), "K3 Type %s/%.2f",
-                      sg::filter_mode_name(voice.filter_mode), double(voice.filter_amount));
+        std::snprintf(k1, sizeof(k1), "Cutoff\n%.0f%%", double(voice.filter_base * 100.f));
+        std::snprintf(k2, sizeof(k2), "Reso\n%.0f%%", double(voice.filter_reso * 100.f));
+        std::snprintf(k3, sizeof(k3), "EnvDepth\n%.0f%%", double(voice.filter_amount * 100.f));
         break;
     case sg::PadPage::FiltEnv:
-        std::snprintf(k1, sizeof(k1), "K1 FAtk %dms", int(voice.filter_attack_ms));
-        std::snprintf(k2, sizeof(k2), "K2 FDec %dms", int(voice.filter_decay_ms));
-        std::snprintf(k3, sizeof(k3), "K3 Depth %.2f", double(voice.filter_amount));
+        std::snprintf(k1, sizeof(k1), "FAtk\n%dms", int(voice.filter_attack_ms));
+        std::snprintf(k2, sizeof(k2), "FDec\n%dms", int(voice.filter_decay_ms));
+        std::snprintf(k3, sizeof(k3), "Shape\n%s", sg::filter_mode_name(voice.filter_mode));
         break;
     case sg::PadPage::Chop:
-        std::snprintf(k1, sizeof(k1), "K1 SliceStart %.3f", double(voice.start));
-        std::snprintf(k2, sizeof(k2), "K2 SliceEnd %.3f", double(voice.end));
-        std::snprintf(k3, sizeof(k3), "K3 Loop %s", sg::loop_mode_name(voice.loop_mode));
+        std::snprintf(k1, sizeof(k1), "Start\n%.3f", double(voice.start));
+        std::snprintf(k2, sizeof(k2), "End\n%.3f", double(voice.end));
+        std::snprintf(k3, sizeof(k3), "SmplLoop\n%s", sg::loop_mode_name(voice.loop_mode));
         break;
     case sg::PadPage::Trim:
     default:
         if (shift) {
-            std::snprintf(k1, sizeof(k1), "Sh+K1 ZoomStart %.0f%%", double(pad.zoom_start * 100.f));
-            std::snprintf(k2, sizeof(k2), "Sh+K2 ZoomEnd %.0f%%", double(pad.zoom_end * 100.f));
-            std::snprintf(k3, sizeof(k3), "Sh+K3 ZoomLoop %.0f%%", double(pad.zoom_loop * 100.f));
+            std::snprintf(k1, sizeof(k1), "ZoomS\n%.0f%%", double(pad.zoom_start * 100.f));
+            std::snprintf(k2, sizeof(k2), "ZoomE\n%.0f%%", double(pad.zoom_end * 100.f));
+            std::snprintf(k3, sizeof(k3), "ZoomL\n%.0f%%", double(pad.zoom_loop * 100.f));
         } else {
-            std::snprintf(k1, sizeof(k1), "K1 Start %.3f", double(voice.start));
-            std::snprintf(k2, sizeof(k2), "K2 End %.3f", double(voice.end));
-            std::snprintf(k3, sizeof(k3), "K3 LoopPt %.3f%s", double(voice.loop_point),
-                          engine_.loop_lock.load() ? " LOCK" : "");
+            std::snprintf(k1, sizeof(k1), "Start\n%.3f", double(voice.start));
+            std::snprintf(k2, sizeof(k2), "End\n%.3f", double(voice.end));
+            std::snprintf(k3, sizeof(k3), "LoopPt\n%.3f%s", double(voice.loop_point),
+                          engine_.loop_lock.load() ? "*" : "");
         }
         break;
     }
-
-    g.setColour(juce::Colour(0xff2a2018));
-    g.fillRoundedRectangle(8.f, 116.f, 304.f, 52.f, 4.f);
-    g.setColour(juce::Colour(0xfff0a030));
-    g.fillRect(8, 116, 4, 52);
-    g.setColour(juce::Colour(0xfffff6ea));
-    g.setFont(12.0f);
-    g.drawText(k1, 18, 120, 286, 14, juce::Justification::centredLeft, false);
-    g.drawText(k2, 18, 136, 286, 14, juce::Justification::centredLeft, false);
-    g.drawText(k3, 18, 152, 286, 14, juce::Justification::centredLeft, false);
-
-    g.setColour(juce::Colour(0xffa89888));
-    g.setFont(9.0f);
-    g.drawText(engine_.status_text(), 8, 172, 304, 12, juce::Justification::centredLeft, false);
-    g.drawText("live edit · other pads keep playing · Sh+Pad2/3/6/7 stock only",
-               8, 184, 304, 10, juce::Justification::centredLeft, false);
-
-    // Soft row = CURRENT column pages (or Shift secondaries) — not a forever TRIM/ENV/PITCH footer.
-    if (shift) {
-        draw_soft_labels(g, "LpLock", "Launch", "FiltEnv", active_col);
-    } else if (sub == sg::SampleSub::Chop) {
-        draw_soft_labels(g, "TRIM", "TUNE", "FILTER", 0);
-    } else {
-        draw_soft_labels(g,
-                         sg::sample_soft_chip(engine_.soft_column_current(0)),
-                         sg::sample_soft_chip(engine_.soft_column_current(1)),
-                         sg::sample_soft_chip(engine_.soft_column_current(2)),
-                         active_col);
-    }
+    draw_knob_strip(g, k1, k2, k3);
 }
 
 void SampleGlitchApp::draw_project(juce::Graphics& g) {
+    draw_soft_labels(g, "SAVE", "LOAD", "NEW", -1);
     g.setColour(juce::Colour(0xfff2ebe0));
     g.setFont(18.0f);
-    g.drawText("PROJECT", 8, 8, 200, 22, juce::Justification::centredLeft, false);
+    g.drawText("PROJECT", 8, 28, 200, 22, juce::Justification::centredLeft, false);
     g.setFont(12.0f);
     g.setColour(juce::Colour(0xffa8b4c8));
-    g.drawText("Stock Shift+Pad16 · also Pad FX", 8, 36, 300, 16,
+    g.drawText("Shift+Pad16 only  ·  Pad FX unassigned", 8, 54, 300, 16,
                juce::Justification::centredLeft, false);
     g.setColour(juce::Colour(0xfff2ebe0));
-    g.drawText("B1  Save project  →  MPG/projects/glitch2pad.txt", 8, 70, 304, 18,
+    g.drawText("B1  Save  →  MPG/projects/glitch2pad.txt", 8, 86, 304, 18,
                juce::Justification::centredLeft, false);
-    g.drawText("B2  Load project", 8, 94, 304, 18, juce::Justification::centredLeft, false);
-    g.drawText("B3  New project (demos; clips keep flags)", 8, 118, 304, 18,
+    g.drawText("B2  Load project", 8, 110, 304, 18, juce::Justification::centredLeft, false);
+    g.drawText("B3  New project (demos; clips keep flags)", 8, 134, 304, 18,
                juce::Justification::centredLeft, false);
     g.setColour(juce::Colour(0xffa8b4c8));
     g.setFont(11.0f);
-    g.drawText("Shift+Sample Select = SAVE SAMPLE to MPG/samples/", 8, 160, 304, 16,
+    g.drawText("Shift+Sample Select = SAVE SAMPLE to MPG/samples/", 8, 170, 304, 16,
                juce::Justification::centredLeft, false);
     g.drawText(engine_.status_text(), 8, 200, 304, 14, juce::Justification::centredLeft, false);
 }
 
 void SampleGlitchApp::draw_browser(juce::Graphics& g) {
+    draw_soft_labels(g, "UP\n*.*", "ENTER\n*.*", "LOAD\n*.*", -1);
     g.setColour(juce::Colour(0xfffff1e2));
-    g.setFont(juce::Font(juce::FontOptions(font_).withHeight(16)));
-    g.drawText("Sample Select", 8, 4, 200, 18, juce::Justification::centredLeft, false);
-    g.setFont(juce::Font(juce::FontOptions(font_).withHeight(11)));
-    g.setColour(juce::Colour(0xffcbbba8));
+    g.setFont(14.0f);
+    g.drawText("Sample Select", 8, 26, 160, 16, juce::Justification::centredLeft, false);
 
     std::string folder;
     std::vector<sg::BrowserEntry> entries;
@@ -984,24 +1176,30 @@ void SampleGlitchApp::draw_browser(juce::Graphics& g) {
         cursor = engine_.browser_cursor.load();
     }
     std::string shown = folder;
-    if (!engine_.card.card_top.empty() && folder.rfind(engine_.card.card_top, 0) == 0)
+    if (!engine_.browser_root.empty() && folder.rfind(engine_.browser_root, 0) == 0)
+        shown = folder.size() == engine_.browser_root.size()
+            ? std::string("Samples")
+            : std::string("Samples/") + folder.substr(engine_.browser_root.size() + 1);
+    else if (!engine_.card.card_top.empty() && folder.rfind(engine_.card.card_top, 0) == 0)
         shown = folder.size() == engine_.card.card_top.size()
-            ? std::string("CARD TOP")
+            ? std::string("Samples")
             : folder.substr(engine_.card.card_top.size() + 1);
     char title[96];
     std::snprintf(title, sizeof(title), "%s  →  Pad %d",
                   shown.empty() ? "Samples" : shown.c_str(),
                   engine_.focused.load() + 1);
     g.setColour(juce::Colour(0xfff0a030));
-    g.drawText(title, 8, 24, 304, 14, juce::Justification::centredLeft, false);
+    g.setFont(11.0f);
+    g.drawText(title, 8, 44, 304, 14, juce::Justification::centredLeft, false);
 
     g.setColour(juce::Colour(0xffa89888));
-    g.drawText("opens Samples/  ·  B1 up  B2/B3 load focused pad  ·  wheel",
-               8, 38, 304, 12, juce::Justification::centredLeft, false);
+    g.setFont(10.0f);
+    g.drawText("Samples/ only  ·  wheel scroll=preview  click=enter/load  ·  B1 up",
+               8, 58, 304, 12, juce::Justification::centredLeft, false);
 
     const int row_h = 14;
-    const int top = 54;
-    const int visible = 11;
+    const int top = 74;
+    const int visible = 9;
     int start = std::max(0, cursor - visible / 2);
     for (int row = 0; row < visible; ++row) {
         int idx = start + row;
@@ -1012,14 +1210,15 @@ void SampleGlitchApp::draw_browser(juce::Graphics& g) {
             g.setColour(juce::Colour(0xff243830));
             g.fillRect(6, top + row * row_h, 308, row_h);
         }
-        g.setColour(sel ? juce::Colour(0xffe8f0ea) : (e.is_folder ? juce::Colour(0xffc4ddcf) : juce::Colour(0xff9bb0a4)));
+        g.setColour(sel ? juce::Colour(0xffe8f0ea)
+                        : (e.is_folder ? juce::Colour(0xffc4ddcf) : juce::Colour(0xff9bb0a4)));
         juce::String label = (e.is_folder ? "[ ] " : "    ") + juce::String(e.name);
         g.drawText(label, 10, top + row * row_h, 300, row_h, juce::Justification::centredLeft, false);
     }
     if (entries.empty()) {
         g.setColour(juce::Colour(0xff9bb0a4));
         g.drawText("No audio here — demos stay loaded. Drop WAV/AIFF under Samples/",
-                   10, 100, 300, 40, juce::Justification::centredLeft, true);
+                   10, 120, 300, 40, juce::Justification::centredLeft, true);
     }
 }
 

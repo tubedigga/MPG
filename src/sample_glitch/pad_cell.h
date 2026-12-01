@@ -5,6 +5,7 @@
 #include "sample_glitch/voice.h"
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -91,7 +92,7 @@ inline const char* sample_sub_label(SampleSub s) {
     return "?";
 }
 
-// Compact soft-button captions (fit B1–B3 chips).
+// Compact soft-button captions (fit B1–B3 chips) — labeled column page names.
 inline const char* sample_soft_chip(SampleSub s) {
     switch (s) {
     case SampleSub::Trim: return "TRIM";
@@ -162,6 +163,21 @@ inline SampleSub sample_soft_column_page(unsigned soft_index, unsigned step) {
 inline unsigned sample_soft_column_len(unsigned soft_index) {
     soft_index = std::min(soft_index, 2u);
     return soft_index == 0 ? 3u : 2u;
+}
+
+// Stock-style column chip: page name + three-dot cue for which subpage is active.
+// Example: "TRIM\n*.."  "MIX\n.*."  "AMP\n..*"  (B2/B3 two slots: "*. " / ".* ").
+inline void format_sample_column_chip(char* out, size_t n, unsigned soft_index, unsigned step) {
+    soft_index = std::min(soft_index, 2u);
+    const unsigned len = sample_soft_column_len(soft_index);
+    const unsigned idx = len ? (step % len) : 0u;
+    const SampleSub page = sample_soft_column_page(soft_index, idx);
+    char dots[4] = {' ', ' ', ' ', '\0'};
+    for (unsigned i = 0; i < 3; ++i) {
+        if (i >= len) dots[i] = ' ';
+        else dots[i] = (i == idx) ? '*' : '.';
+    }
+    std::snprintf(out, n, "%s\n%s", sample_soft_chip(page), dots);
 }
 
 // Per-step locks override pad defaults when set (Ash: unlocked steps use pad defaults).
@@ -365,55 +381,48 @@ struct PadCell {
         for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
     }
 
-    // Clip/seq hit — never touches SAMPLE audition voices (Ash: clip stays under pad trigger).
+    // Clip/seq hit — mono choke on the whole pad so fast loops never stack/double.
     void trigger_clip(float velocity, unsigned host_sr, const SeqStep* step_locks = nullptr) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
         sync_edit_to_voice();
         VoiceParams params = voice;
         if (step_locks) params = apply_step_locks(params, *step_locks);
-        for (unsigned i = 0; i < k_clip_voices; ++i) voices[i].force_stop();
+        for (auto& v : voices) v.force_stop();
         voices[0].note_on(std::move(keep), params, velocity, host_sr);
     }
 
-    // SAMPLE pad audition — poly over running clip; steal oldest audit voice if full.
-    void trigger_audition(float velocity, unsigned host_sr, bool choke_audit) {
+    // SAMPLE pad audition — default mono choke (poly deferred). Clip voices stop too
+    // so one-shots / NOTE ON never stack on top of a looping clip voice.
+    void trigger_audition(float velocity, unsigned host_sr, bool /*choke_audit*/ = true) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
         sync_edit_to_voice();
+        for (auto& v : voices) v.force_stop();
+        voices[k_clip_voices].note_on(std::move(keep), voice, velocity, host_sr);
+    }
+
+    // Browser preview: one-shot audition of a file without assigning the pad sample.
+    void trigger_preview(std::shared_ptr<const LoadedSample> preview, float velocity,
+                         unsigned host_sr) {
+        if (!preview || !preview->ok()) return;
         VoiceParams params = voice;
-        if (choke_audit) {
-            for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
-            voices[k_clip_voices].note_on(std::move(keep), params, velocity, host_sr);
-            return;
-        }
-        Voice* slot = nullptr;
-        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) {
-            if (!voices[i].active()) { slot = &voices[i]; break; }
-        }
-        if (!slot) {
-            // Limited poly (~audit pool): steal oldest active audition voice.
-            slot = &voices[k_clip_voices];
-            uint32_t best = 0;
-            for (unsigned i = k_clip_voices; i < k_max_voices; ++i) {
-                if (voices[i].age() >= best) {
-                    best = voices[i].age();
-                    slot = &voices[i];
-                }
-            }
-            slot->force_stop();
-        }
-        slot->note_on(std::move(keep), params, velocity, host_sr);
+        params.amp_mode = AmpEnvMode::Adsr;
+        params.amp_sustain = 0.f;
+        params.amp_decay_ms = std::max(params.amp_decay_ms, 120.f);
+        params.loop_mode = LoopMode::OneShot;
+        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
+        voices[k_clip_voices].note_on(std::move(preview), params, velocity, host_sr);
     }
 
     // Legacy helper used by tests / seq audition when clip idle.
     void trigger(float velocity, unsigned host_sr, bool /*gate_on*/,
-                 const SeqStep* step_locks = nullptr, bool choke = false) {
+                 const SeqStep* step_locks = nullptr, bool choke = true) {
         if (choke || step_locks) {
             trigger_clip(velocity, host_sr, step_locks);
             return;
         }
-        trigger_audition(velocity, host_sr, false);
+        trigger_audition(velocity, host_sr, true);
     }
 
     float render_voices() {
