@@ -51,6 +51,15 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 | Softs | Brace / Zoom / Lock. **Shift** shows secondaries; **Shift+B1 Trim** deletes outside brace and condenses the groove to the brace range. |
 | **Shift+DOUBLE** (Pad3) | Duplicate content inside the current brace; push following steps later; brace expands to both copies. Re-brace and double again as needed. |
 
+## Pad FX / Knob FX
+
+| Button | Behaviour |
+| --- | --- |
+| **Pad FX** | Per-pad **insert editor** (toggle). Soft **B1 SLOTS / B2 PARAMS / B3 MIX**. Wheel scrolls FX catalog; click assigns into the selected slot (4 inserts). **±** reorders slots; B1 again cycles selected slot. Params automatable (RECORD). White-on-black FUI (`docs/ui-refs/`). SampQOL-style layout — refine later. |
+| **Knob FX** | Stock **global send** — unimplemented for now (**never** jumps to Amp). |
+
+Suite: Off / Delay / Reverb / Crush / Drive / Decimate / Chorus / Ring.
+
 ## Sample Select
 
 Root = SD **`Sample Library`** (capital S, space, Library) — not empty `Samples/`. Nested folders supported. Wheel scroll previews the focused file; wheel click enters folder / `..` / assigns WAV. **Shift+knob** or **Shift+wheel** = preview volume. Soft **B1 Back** returns to the previous SAMPLE/SEQ screen after browse/assign.

@@ -2,6 +2,7 @@
 // One pad = sample edit + one-lane clip sequencer + launch modes.
 #pragma once
 #include "sample_glitch/clock.h"
+#include "sample_glitch/insert_fx.h"
 #include "sample_glitch/voice.h"
 #include <algorithm>
 #include <array>
@@ -62,10 +63,14 @@ enum class PadPage : uint8_t {
     Browser,
     Global,
     Project,
+    PadFx, // Pad FX button — per-pad insert editor (Ash)
     // Legacy aliases.
     Perform = Trim,
     SampleEdit = Envs,
 };
+
+// Soft B1–B3 on Pad FX page.
+enum class PadFxView : uint8_t { Slots, Params, Mixer };
 
 inline const char* launch_name(LaunchMode m) {
     switch (m) {
@@ -151,6 +156,7 @@ inline const char* page_label(PadPage page) {
     case PadPage::Browser: return "BROWSER";
     case PadPage::Global: return "GLOBAL";
     case PadPage::Project: return "PROJECT";
+    case PadPage::PadFx: return "PAD FX";
     }
     return "?";
 }
@@ -205,6 +211,10 @@ enum AutoParam : uint8_t {
     AutoFiltAtk,
     AutoFiltDec,
     AutoFiltSus,
+    // Knob FX insert params for the step's fx_lock_slot (Ash: automatable).
+    AutoFxA,
+    AutoFxB,
+    AutoFxC,
     AutoCount
 };
 
@@ -226,6 +236,9 @@ inline const char* auto_param_name(AutoParam p) {
     case AutoFiltAtk: return "F ATK";
     case AutoFiltDec: return "F DEC";
     case AutoFiltSus: return "F SUS";
+    case AutoFxA: return "FX A";
+    case AutoFxB: return "FX B";
+    case AutoFxC: return "FX C";
     default: return "?";
     }
 }
@@ -235,6 +248,7 @@ inline float auto_param_to_unit(AutoParam p, float v) {
     switch (p) {
     case AutoStart: case AutoEnd: case AutoLoop:
     case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+    case AutoFxA: case AutoFxB: case AutoFxC:
         return std::clamp(v, 0.f, 1.f);
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
@@ -251,6 +265,7 @@ inline float auto_param_from_unit(AutoParam p, float t) {
     switch (p) {
     case AutoStart: case AutoEnd: case AutoLoop:
     case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+    case AutoFxA: case AutoFxB: case AutoFxC:
         return t;
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
@@ -274,6 +289,8 @@ inline uint32_t auto_param_argb(AutoParam p) {
     case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
     case AutoFiltAtk: case AutoFiltDec: case AutoFiltSus:
         return 0xff22c55e; // Filter green
+    case AutoFxA: case AutoFxB: case AutoFxC:
+        return 0xffff8c28; // Knob FX orange
     default:
         return 0xffe8eef8;
     }
@@ -307,6 +324,11 @@ struct SeqStep {
     float filter_attack_ms = 5.f;
     float filter_decay_ms = 100.f;
     float filter_sustain = 0.5f;
+    // Pad FX insert automation (targets fx_lock_slot).
+    uint8_t fx_lock_slot = 0;
+    float fx_a = 0.35f;
+    float fx_b = 0.35f;
+    float fx_c = 0.25f;
 
     bool has_auto(AutoParam p) const { return (auto_mask & (1u << unsigned(p))) != 0; }
     bool has_any_filter_auto() const {
@@ -341,6 +363,9 @@ struct SeqStep {
         case AutoFiltAtk: filter_attack_ms = v; break;
         case AutoFiltDec: filter_decay_ms = v; break;
         case AutoFiltSus: filter_sustain = v; break;
+        case AutoFxA: fx_a = v; break;
+        case AutoFxB: fx_b = v; break;
+        case AutoFxC: fx_c = v; break;
         default: break;
         }
     }
@@ -388,6 +413,9 @@ inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoicePara
         case AutoFiltAtk: return st.filter_attack_ms;
         case AutoFiltDec: return st.filter_decay_ms;
         case AutoFiltSus: return st.filter_sustain;
+        case AutoFxA: return st.fx_a;
+        case AutoFxB: return st.fx_b;
+        case AutoFxC: return st.fx_c;
         default: break;
         }
     }
@@ -409,6 +437,7 @@ inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoicePara
     case AutoFiltAtk: return seed.filter_attack_ms;
     case AutoFiltDec: return seed.filter_decay_ms;
     case AutoFiltSus: return seed.filter_sustain;
+    case AutoFxA: case AutoFxB: case AutoFxC: return 0.35f;
     default: return 0.f;
     }
 }
@@ -619,6 +648,13 @@ struct PadCell {
     float level = 0.9f;
     std::array<Voice, k_max_voices> voices {};
 
+    // Pad FX — 4 insert slots (Ash). Soft B1 slots / B2 params / B3 mixer.
+    std::array<InsertSlot, k_insert_slots> inserts {};
+    InsertChain fx_chain {};
+    uint8_t fx_slot = 0;          // selected insert 0..3
+    int fx_catalog = 1;           // wheel cursor in InsertFx suite (skip Off at 0 for assign)
+    PadFxView fx_view = PadFxView::Slots;
+
     std::shared_ptr<const LoadedSample> sample_ptr() const {
         return std::atomic_load_explicit(&sample, std::memory_order_acquire);
     }
@@ -711,13 +747,36 @@ struct PadCell {
         trigger_audition(velocity, host_sr, true);
     }
 
-    float render_voices() {
+    float render_voices(unsigned host_sr = 44100) {
         float sum = 0.f;
         for (auto& v : voices) {
             if (v.active()) sum += v.process();
         }
-        return sum;
+        sum *= std::clamp(level, 0.f, 1.f);
+        return fx_chain.process(sum, inserts, host_sr);
+    }
+
+    void reorder_insert(int direction) {
+        const int n = int(k_insert_slots);
+        int from = int(fx_slot) % n;
+        int to = from + direction;
+        if (to < 0 || to >= n) return;
+        std::swap(inserts[size_t(from)], inserts[size_t(to)]);
+        fx_slot = uint8_t(to);
+    }
+
+    void assign_catalog_to_slot() {
+        const int t = std::clamp(fx_catalog, 0, int(InsertFx::Count) - 1);
+        inserts[fx_slot % k_insert_slots].type = InsertFx(t);
     }
 };
+
+inline void apply_step_insert_locks(PadCell& p, const SeqStep& st) {
+    if (!st.has_auto(AutoFxA) && !st.has_auto(AutoFxB) && !st.has_auto(AutoFxC)) return;
+    const unsigned s = st.fx_lock_slot % k_insert_slots;
+    if (st.has_auto(AutoFxA)) p.inserts[s].a = st.fx_a;
+    if (st.has_auto(AutoFxB)) p.inserts[s].b = st.fx_b;
+    if (st.has_auto(AutoFxC)) p.inserts[s].c = st.fx_c;
+}
 
 } // namespace sg

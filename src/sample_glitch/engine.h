@@ -148,6 +148,11 @@ public:
     void enter_chop_page();
     void enter_envs_page();
     void enter_filter_page();
+    void enter_pad_fx_page(); // Pad FX button — insert editor (toggle)
+    void set_pad_fx_view(PadFxView v);
+    void nudge_pad_fx_catalog(int delta);
+    void assign_pad_fx_from_catalog(); // wheel click on Slots view
+    void reorder_pad_fx_slot(int direction); // ±
     void arm_lock_step_at_cursor();
     void toggle_step_at_cursor(); // wheel press ONLY: add/toggle note at hover
     void clear_focused_lane();    // Erase+Seq ONLY: clear all notes on focused pad lane
@@ -183,8 +188,12 @@ public:
     bool in_seq_mode() const { return PrimaryMode(primary.load()) == PrimaryMode::Seq; }
     bool is_overlay_page() const {
         auto p = PadPage(page.load());
-        return p == PadPage::Browser || p == PadPage::Global || p == PadPage::Project;
+        return p == PadPage::Browser || p == PadPage::Global || p == PadPage::Project
+            || p == PadPage::PadFx;
     }
+    // Restore SAMPLE soft page after closing Pad FX overlay.
+    std::atomic<uint8_t> pad_fx_return_sample_sub {uint8_t(SampleSub::Trim)};
+    std::atomic<uint8_t> pad_fx_return_primary {uint8_t(PrimaryMode::Sample)};
     // Switch to Seq WITHOUT stopping clips/transport.
     void enter_sequencer_page();
 

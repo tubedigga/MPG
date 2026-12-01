@@ -502,6 +502,26 @@ int main() {
         assert(sg::SeqSub(aut.seq_sub.load()) == sg::SeqSub::Brace);
     }
 
+    // Pad FX insert editor: catalog assign + reorder; Knob FX must not open Amp.
+    {
+        Engine fx;
+        fx.audio_opened(44100);
+        fx.enter_sample_mode();
+        fx.enter_pad_fx_page();
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+        fx.focus().fx_catalog = int(sg::InsertFx::Crush);
+        fx.assign_pad_fx_from_catalog();
+        assert(fx.focus().inserts[0].type == sg::InsertFx::Crush);
+        fx.focus().fx_slot = 0;
+        fx.focus().inserts[1].type = sg::InsertFx::Delay;
+        fx.reorder_pad_fx_slot(1);
+        assert(fx.focus().fx_slot == 1);
+        assert(fx.focus().inserts[1].type == sg::InsertFx::Crush);
+        assert(fx.focus().inserts[0].type == sg::InsertFx::Delay);
+        fx.enter_pad_fx_page(); // toggle off
+        assert(sg::PadPage(fx.page.load()) != sg::PadPage::PadFx);
+    }
+
     // Brace double duplicates inside brace and pushes later steps; trim condenses.
     {
         sg::ClipLane lane;

@@ -382,6 +382,7 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
                     const auto& st = lane.step_at(step);
                     if (st.on) {
                         p.trigger_clip(st.velocity, sr, &st);
+                        apply_step_insert_locks(p, st);
                     } else if (st.auto_mask != 0 || st.lock_start || st.lock_end
                                || st.lock_pitch || st.lock_amp || st.lock_filt) {
                         // Automation continues under ringing voices without retrigger.
@@ -389,6 +390,7 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
                         for (auto& v : p.voices) {
                             if (v.active()) v.live_params(live);
                         }
+                        apply_step_insert_locks(p, st);
                     }
                 }
             }
@@ -396,7 +398,7 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
 
         float mix = 0.f;
         for (size_t pi = 0; pi < pads.size(); ++pi) {
-            const float s = pads[pi].render_voices();
+            const float s = pads[pi].render_voices(sr);
             mix += s;
             // Peak hold with fast decay for Mix VU meters.
             const float abs_s = std::fabs(s);
@@ -684,6 +686,56 @@ void Engine::enter_filter_page() {
     set_sample_sub(SampleSub::Filter);
 }
 
+void Engine::enter_pad_fx_page() {
+    // Toggle: Pad FX opens insert editor; again returns to prior SAMPLE/SEQ screen.
+    if (PadPage(page.load()) == PadPage::PadFx) {
+        if (PrimaryMode(pad_fx_return_primary.load()) == PrimaryMode::Seq) {
+            enter_seq_mode();
+            return;
+        }
+        set_sample_sub(SampleSub(pad_fx_return_sample_sub.load()));
+        return;
+    }
+    pad_fx_return_primary.store(primary.load());
+    pad_fx_return_sample_sub.store(sample_sub.load());
+    page.store(uint8_t(PadPage::PadFx));
+    focus().fx_view = PadFxView::Slots;
+    set_status("PAD FX — B1 slots · B2 params · B3 mix · wheel=list · click=assign · ± reorder");
+}
+
+void Engine::set_pad_fx_view(PadFxView v) {
+    focus().fx_view = v;
+    page.store(uint8_t(PadPage::PadFx));
+    switch (v) {
+    case PadFxView::Slots: set_status("PAD FX · SLOTS — wheel list · click assign"); break;
+    case PadFxView::Params: set_status("PAD FX · PARAMS — knobs = insert A/B/C"); break;
+    case PadFxView::Mixer: set_status("PAD FX · MIX — knobs = slot wet"); break;
+    }
+}
+
+void Engine::nudge_pad_fx_catalog(int delta) {
+    if (delta == 0) return;
+    auto& p = focus();
+    int n = int(InsertFx::Count);
+    int cur = p.fx_catalog + delta;
+    while (cur < 0) cur += n;
+    while (cur >= n) cur -= n;
+    p.fx_catalog = cur;
+    set_status(std::string("FX ") + insert_fx_name(InsertFx(cur)));
+}
+
+void Engine::assign_pad_fx_from_catalog() {
+    auto& p = focus();
+    p.assign_catalog_to_slot();
+    set_status(std::string("slot ") + std::to_string(int(p.fx_slot) + 1) + " ← "
+               + insert_fx_name(p.inserts[p.fx_slot % k_insert_slots].type));
+}
+
+void Engine::reorder_pad_fx_slot(int direction) {
+    focus().reorder_insert(direction);
+    set_status(std::string("slot ") + std::to_string(int(focus().fx_slot) + 1));
+}
+
 void Engine::arm_lock_step_at_cursor() {
     clamp_seq_cursor();
     const int step = seq_cursor_clamped();
@@ -756,8 +808,12 @@ void Engine::record_auto(AutoParam param, float value) {
     const unsigned step = p.clip.step_index;
     if (step >= p.clip.safe_length()) return;
     p.clip.steps[step].set_auto(param, value);
+    if (param == AutoFxA || param == AutoFxB || param == AutoFxC)
+        p.clip.steps[step].fx_lock_slot = p.fx_slot % k_insert_slots;
     // Live push so automation is audible immediately without retrigger.
     apply_playhead_automation(p);
+    if (param == AutoFxA || param == AutoFxB || param == AutoFxC)
+        apply_step_insert_locks(p, p.clip.steps[step]);
 }
 
 void Engine::request_erase_auto(AutoParam param) {
@@ -852,12 +908,20 @@ void Engine::nudge_lock_param_value(int wheel_delta) {
     case AutoFiltAtk: v = base.filter_attack_ms; step = 5.f; break;
     case AutoFiltDec: v = base.filter_decay_ms; step = 8.f; break;
     case AutoFiltSus: v = base.filter_sustain; break;
+    case AutoFxA: case AutoFxB: case AutoFxC: {
+        const unsigned s = (st.has_auto(ap) ? st.fx_lock_slot : p.fx_slot) % k_insert_slots;
+        if (ap == AutoFxA) v = st.has_auto(AutoFxA) ? st.fx_a : p.inserts[s].a;
+        else if (ap == AutoFxB) v = st.has_auto(AutoFxB) ? st.fx_b : p.inserts[s].b;
+        else v = st.has_auto(AutoFxC) ? st.fx_c : p.inserts[s].c;
+        break;
+    }
     default: break;
     }
     v += float(wheel_delta) * step;
     switch (ap) {
     case AutoStart: case AutoEnd: case AutoLoop:
     case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+    case AutoFxA: case AutoFxB: case AutoFxC:
         v = std::clamp(v, 0.f, 1.f); break;
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
@@ -868,6 +932,8 @@ void Engine::nudge_lock_param_value(int wheel_delta) {
     default: break;
     }
     st.set_auto(ap, v);
+    if (ap == AutoFxA || ap == AutoFxB || ap == AutoFxC)
+        st.fx_lock_slot = p.fx_slot % k_insert_slots;
     apply_playhead_automation(p);
     set_status(std::string("LOCK ") + auto_param_name(ap) + " @" + std::to_string(cur + 1));
 }
@@ -884,8 +950,10 @@ void Engine::apply_playhead_automation(PadCell& p) {
     // Merge current step locks into pad voice for sounding voices — no note_on.
     const unsigned step = p.clip.step_index;
     VoiceParams params = p.voice;
-    if (p.clip.playing && step < p.clip.safe_length())
+    if (p.clip.playing && step < p.clip.safe_length()) {
         params = apply_step_locks(params, p.clip.steps[step]);
+        apply_step_insert_locks(p, p.clip.steps[step]);
+    }
     for (auto& v : p.voices) {
         if (v.active()) v.live_params(params);
     }
@@ -1071,7 +1139,7 @@ void Engine::nudge_edit(int which, float delta) {
 }
 
 void Engine::enter_project_page() {
-    // Stock: Shift+Pad16 PROJECT only. Pad FX stays unassigned. Never stops clips.
+    // Stock: Shift+Pad16 PROJECT only. Never stops clips.
     page.store(uint8_t(PadPage::Project));
     set_status("PROJECT — B1 save · B2 load · B3 new · Shift+Pad16");
 }

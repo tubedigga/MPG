@@ -42,6 +42,11 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
         engine_.browser_move(delta);
         return;
     }
+    // Pad FX: wheel scrolls effect catalog (assign on click).
+    if (page == sg::PadPage::PadFx) {
+        engine_.nudge_pad_fx_catalog(delta);
+        return;
+    }
     // Seq: wheel = step hover. Shift+wheel ONLY = lock value (knobs stay brace — Ash).
     if (page == sg::PadPage::Sequencer || engine_.in_seq_mode()) {
         if (sixteen_levels_held_) {
@@ -67,6 +72,11 @@ void SampleGlitchApp::handle_wheel_press() {
     // Browser: wheel click enters folder or commits focused file to focused pad.
     if (sg::PadPage(engine_.page.load()) == sg::PadPage::Browser) {
         engine_.browser_activate();
+        return;
+    }
+    // Pad FX: wheel click assigns catalog FX into selected slot.
+    if (sg::PadPage(engine_.page.load()) == sg::PadPage::PadFx) {
+        engine_.assign_pad_fx_from_catalog();
         return;
     }
     // Ash: wheel press toggles note. Shift+press arms step locks.
@@ -260,7 +270,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         engine_.set_status("BPM " + std::to_string(int(engine_.clock.tempo())));
         break;
     case B::Plus:
-        if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(1.f);
+        if (page == sg::PadPage::PadFx) engine_.reorder_pad_fx_slot(1);
+        else if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(1.f);
         else if (engine_.in_seq_mode()) {
             // Shift+/- cycles SEQ lock params; bare +/- moves hover.
             if (shift) engine_.cycle_lock_param(1);
@@ -269,7 +280,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         else engine_.clock.cycle_global_quant(1);
         break;
     case B::Minus:
-        if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(-1.f);
+        if (page == sg::PadPage::PadFx) engine_.reorder_pad_fx_slot(-1);
+        else if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(-1.f);
         else if (engine_.in_seq_mode()) {
             if (shift) engine_.cycle_lock_param(-1);
             else engine_.move_seq_cursor(-1);
@@ -289,7 +301,15 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     }
     case B::TopLeft: // B1
         // Browser: Soft B1 = Back to the mode/screen before Sample Select.
-        if (page == sg::PadPage::Browser) engine_.browser_back();
+        if (page == sg::PadPage::PadFx) {
+            auto& pfx = engine_.focus();
+            if (pfx.fx_view == sg::PadFxView::Slots) {
+                pfx.fx_slot = uint8_t((pfx.fx_slot + 1u) % sg::k_insert_slots);
+                engine_.set_status(std::string("slot ") + std::to_string(int(pfx.fx_slot) + 1));
+            }
+            engine_.set_pad_fx_view(sg::PadFxView::Slots);
+        }
+        else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
         else if (page == sg::PadPage::Project) engine_.save_project();
         else if (engine_.in_seq_mode()) {
@@ -299,7 +319,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         else engine_.apply_sample_soft(0);
         break;
     case B::TopMiddle: // B2
-        if (page == sg::PadPage::Browser) engine_.browser_back();
+        if (page == sg::PadPage::PadFx) engine_.set_pad_fx_view(sg::PadFxView::Params);
+        else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.confirm_erase_auto();
         else if (page == sg::PadPage::Project) engine_.load_project();
         else if (engine_.in_seq_mode()) {
@@ -309,7 +330,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         else engine_.apply_sample_soft(1);
         break;
     case B::TopRight: // B3
-        if (page == sg::PadPage::Project) engine_.new_project();
+        if (page == sg::PadPage::PadFx) engine_.set_pad_fx_view(sg::PadFxView::Mixer);
+        else if (page == sg::PadPage::Project) engine_.new_project();
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
         else if (engine_.in_seq_mode()) {
@@ -327,12 +349,12 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         else engine_.enter_chop_page();
         break;
     case B::PadFx:
-        // Ash: Pad FX stays unassigned — project save/load is Shift+Pad16 only.
-        engine_.set_status("Pad FX unassigned · PROJECT = Shift+Pad16");
+        // Ash: Pad FX = per-pad insert editor (not project / not Amp).
+        engine_.enter_pad_fx_page();
         break;
     case B::KnobFx:
-        engine_.enter_envs_page();
-        engine_.set_status("KNOB FX → ENV (no FX DSP yet)");
+        // Stock global send — leave unimplemented for now (never jump to Amp).
+        engine_.set_status("Knob FX = global send (unimplemented)");
         break;
     case B::NoteRepeat:
         engine_.double_speed();
@@ -438,6 +460,15 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             if (c == SurfaceControl::K3) return int(sg::AutoOct);
             return -1;
         }
+        if (page == sg::PadPage::PadFx) {
+            // Params + Mixer views: knobs write insert A/B/C (automatable).
+            if (pad.fx_view == sg::PadFxView::Params || pad.fx_view == sg::PadFxView::Mixer) {
+                if (c == SurfaceControl::K1) return int(sg::AutoFxA);
+                if (c == SurfaceControl::K2) return int(sg::AutoFxB);
+                if (c == SurfaceControl::K3) return int(sg::AutoFxC);
+            }
+            return -1;
+        }
         if (page == sg::PadPage::Filter) {
             if (c == SurfaceControl::K1) return int(sg::AutoFiltCut);
             if (c == SurfaceControl::K2) return int(sg::AutoFiltReso);
@@ -469,6 +500,9 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         case sg::AutoFiltAtk: return voice.filter_attack_ms;
         case sg::AutoFiltDec: return voice.filter_decay_ms;
         case sg::AutoFiltSus: return voice.filter_sustain;
+        case sg::AutoFxA: return pad.inserts[pad.fx_slot % sg::k_insert_slots].a;
+        case sg::AutoFxB: return pad.inserts[pad.fx_slot % sg::k_insert_slots].b;
+        case sg::AutoFxC: return pad.inserts[pad.fx_slot % sg::k_insert_slots].c;
         default: return 0.f;
         }
     };
@@ -484,6 +518,35 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         const int ap = auto_for_knob(control);
         if (ap >= 0) engine_.request_erase_auto(sg::AutoParam(ap));
         else engine_.set_status("No automation on this knob");
+        return;
+    }
+
+    // Pad FX params / mixer knobs (automatable insert A/B/C).
+    if (page == sg::PadPage::PadFx
+        && (control == SurfaceControl::K1 || control == SurfaceControl::K2
+            || control == SurfaceControl::K3)
+        && (pad.fx_view == sg::PadFxView::Params || pad.fx_view == sg::PadFxView::Mixer)) {
+        float t = input.value / 127.f;
+        auto& slot = pad.inserts[pad.fx_slot % sg::k_insert_slots];
+        if (pad.fx_view == sg::PadFxView::Mixer) {
+            // Mixer: K1–K3 = wet (a) for slots 1–3; Shift+K1 = slot 4.
+            unsigned si = 0;
+            if (control == SurfaceControl::K1) si = shift ? 3u : 0u;
+            else if (control == SurfaceControl::K2) si = 1u;
+            else si = 2u;
+            pad.inserts[si % sg::k_insert_slots].a = t;
+            const auto prev = pad.fx_slot;
+            pad.fx_slot = uint8_t(si % sg::k_insert_slots);
+            engine_.record_auto(sg::AutoFxA, t);
+            pad.fx_slot = prev;
+            engine_.set_status(std::string("slot ") + std::to_string(int(si) + 1) + " wet");
+            return;
+        }
+        if (control == SurfaceControl::K1) slot.a = t;
+        else if (control == SurfaceControl::K2) slot.b = t;
+        else slot.c = t;
+        record_if(control);
+        engine_.set_status("Pad FX param");
         return;
     }
 
@@ -807,6 +870,9 @@ void SampleGlitchApp::lights(SurfaceLights& lights, Clock::time_point) {
                   engine_.clock.running() ? ButtonLight::Dim : ButtonLight::Bright);
     lights.button(SurfaceButton::SeqRecord,
                   engine_.auto_record.load() ? ButtonLight::Bright : ButtonLight::Dim);
+    const bool pad_fx_on = sg::PadPage(engine_.page.load()) == sg::PadPage::PadFx;
+    lights.button(SurfaceButton::PadFx, pad_fx_on ? ButtonLight::Bright : ButtonLight::Dim);
+    lights.button(SurfaceButton::KnobFx, ButtonLight::Dim); // global send unimplemented
 
     for (unsigned pad = 0; pad < 16; ++pad) {
         if (pad >= sg::k_num_pads) { lights.pad(pad, Rgb {}); continue; }
@@ -1476,7 +1542,7 @@ void SampleGlitchApp::draw_project(juce::Graphics& g) {
     g.drawText("PROJECT", 8, 28, 200, 22, juce::Justification::centredLeft, false);
     g.setFont(12.0f);
     g.setColour(juce::Colour(0xffa8b4c8));
-    g.drawText("Shift+Pad16 only  ·  Pad FX unassigned", 8, 54, 300, 16,
+    g.drawText("Shift+Pad16 only  ·  Knob FX = global send (later)", 8, 54, 300, 16,
                juce::Justification::centredLeft, false);
     g.setColour(juce::Colour(0xfff2ebe0));
     g.drawText("B1  Save  →  MPG/projects/glitch2pad.txt", 8, 86, 304, 18,
@@ -1573,12 +1639,135 @@ void SampleGlitchApp::draw_global(juce::Graphics& g) {
                juce::Justification::centredLeft, true);
 }
 
+void SampleGlitchApp::draw_pad_fx(juce::Graphics& g) {
+    // FUI white-on-black (docs/ui-refs/) — SampQOL-style layout, refine later.
+    g.fillAll(juce::Colours::black);
+    const auto& pad = engine_.focus();
+    const int focus = std::clamp(engine_.focused.load(), 0, int(sg::k_num_pads) - 1);
+    const auto view = pad.fx_view;
+    const int active = view == sg::PadFxView::Slots ? 0
+        : view == sg::PadFxView::Params ? 1 : 2;
+
+    draw_soft_labels(g,
+                     active == 0 ? "SLOTS\n*.." : "SLOTS\n...",
+                     active == 1 ? "PARAMS\n.*." : "PARAMS\n...",
+                     active == 2 ? "MIX\n..*" : "MIX\n...",
+                     active);
+
+    g.setColour(juce::Colours::white);
+    g.setFont(12.0f);
+    char head[48];
+    std::snprintf(head, sizeof(head), "PAD_FX // P%d // SLOT_%d",
+                  focus + 1, int(pad.fx_slot) + 1);
+    g.drawText(head, 8, 34, 304, 14, juce::Justification::centredLeft, false);
+    g.drawRect(8, 50, 304, 1);
+
+    if (view == sg::PadFxView::Slots) {
+        // Left: 4 insert slots. Right: scrollable FX catalog.
+        for (unsigned i = 0; i < sg::k_insert_slots; ++i) {
+            const bool sel = i == pad.fx_slot;
+            const int y = 58 + int(i) * 28;
+            g.setColour(juce::Colours::white);
+            if (sel) g.drawRect(8, y, 148, 24, 1);
+            else {
+                // Corner brackets
+                g.drawLine(8, y, 16, y, 1.f);
+                g.drawLine(8, y, 8, y + 6, 1.f);
+                g.drawLine(148, y, 140, y, 1.f);
+                g.drawLine(155, y + 24, 147, y + 24, 1.f);
+            }
+            char line[40];
+            std::snprintf(line, sizeof(line), "%d // %s", int(i) + 1,
+                          sg::insert_fx_chip(pad.inserts[i].type));
+            g.setFont(sel ? 13.0f : 12.0f);
+            g.drawText(line, 14, y + 4, 136, 16, juce::Justification::centredLeft, false);
+        }
+        g.drawRect(164, 58, 148, 112, 1);
+        g.setFont(11.0f);
+        g.drawText("CATALOG", 168, 60, 140, 12, juce::Justification::centredLeft, false);
+        const int cat = std::clamp(pad.fx_catalog, 0, int(sg::InsertFx::Count) - 1);
+        for (int i = 0; i < int(sg::InsertFx::Count); ++i) {
+            const int y = 76 + i * 12;
+            if (y > 160) break;
+            g.setColour(i == cat ? juce::Colours::black : juce::Colours::white);
+            if (i == cat) g.fillRect(168, y, 140, 12);
+            g.setColour(i == cat ? juce::Colours::white : juce::Colours::white);
+            if (i == cat) {
+                g.setColour(juce::Colours::black);
+                g.drawText(sg::insert_fx_name(sg::InsertFx(i)), 170, y, 136, 12,
+                           juce::Justification::centredLeft, false);
+            } else {
+                g.setColour(juce::Colours::white);
+                g.drawText(sg::insert_fx_name(sg::InsertFx(i)), 170, y, 136, 12,
+                           juce::Justification::centredLeft, false);
+            }
+        }
+        g.setColour(juce::Colours::white);
+        g.setFont(10.0f);
+        g.drawText("wheel=list  click=assign  B1=slot  +/-=reorder", 8, 176, 304, 12,
+                   juce::Justification::centredLeft, false);
+        draw_knob_strip(g, "—", "—", "—");
+        return;
+    }
+
+    if (view == sg::PadFxView::Params) {
+        const auto& slot = pad.inserts[pad.fx_slot % sg::k_insert_slots];
+        g.setFont(18.0f);
+        g.drawText(sg::insert_fx_name(slot.type), 8, 60, 304, 22,
+                   juce::Justification::centred, false);
+        g.setFont(11.0f);
+        g.drawText("params automatable · RECORD while clip plays", 8, 88, 304, 12,
+                   juce::Justification::centred, false);
+        // Simple FUI bars for A/B/C
+        auto bar = [&](int y, float v, const char* lab) {
+            g.drawText(lab, 8, y, 40, 14, juce::Justification::centredLeft, false);
+            g.drawRect(52, y + 2, 240, 10, 1);
+            g.fillRect(52, y + 2, int(240.f * std::clamp(v, 0.f, 1.f)), 10);
+        };
+        const char *na, *nb, *nc;
+        sg::insert_fx_knob_names(slot.type, na, nb, nc);
+        bar(110, slot.a, na);
+        bar(132, slot.b, nb);
+        bar(154, slot.c, nc);
+        char k1[32], k2[32], k3[32];
+        std::snprintf(k1, sizeof(k1), "%s\n%.0f%%", na, double(slot.a * 100.f));
+        std::snprintf(k2, sizeof(k2), "%s\n%.0f%%", nb, double(slot.b * 100.f));
+        std::snprintf(k3, sizeof(k3), "%s\n%.0f%%", nc, double(slot.c * 100.f));
+        draw_knob_strip(g, k1, k2, k3);
+        return;
+    }
+
+    // Mixer view — wet per slot.
+    g.setFont(14.0f);
+    g.drawText("INSERT_MIX", 8, 58, 304, 16, juce::Justification::centredLeft, false);
+    for (unsigned i = 0; i < sg::k_insert_slots; ++i) {
+        const int y = 80 + int(i) * 22;
+        char lab[24];
+        std::snprintf(lab, sizeof(lab), "%d %s", int(i) + 1,
+                      sg::insert_fx_chip(pad.inserts[i].type));
+        g.setFont(11.0f);
+        g.drawText(lab, 8, y, 70, 14, juce::Justification::centredLeft, false);
+        g.drawRect(80, y + 2, 220, 10, 1);
+        g.fillRect(80, y + 2, int(220.f * std::clamp(pad.inserts[i].a, 0.f, 1.f)), 10);
+    }
+    char k1[32], k2[32], k3[32];
+    std::snprintf(k1, sizeof(k1), "S1\n%.0f%%", double(pad.inserts[0].a * 100.f));
+    std::snprintf(k2, sizeof(k2), "S2\n%.0f%%", double(pad.inserts[1].a * 100.f));
+    std::snprintf(k3, sizeof(k3), "S3\n%.0f%%", double(pad.inserts[2].a * 100.f));
+    draw_knob_strip(g, k1, k2, k3);
+}
+
 void SampleGlitchApp::draw(juce::Graphics& g) {
     try {
         if (!font_) font_ = load_typeface();
+        auto page = sg::PadPage(engine_.page.load());
+        if (page == sg::PadPage::PadFx) {
+            draw_pad_fx(g);
+            draw_cleared_banner(g);
+            return;
+        }
         // Cool charcoal — clear reds/greens/oranges/yellows/blues (no brown/pink).
         g.fillAll(juce::Colour(0xff0a0e14));
-        auto page = sg::PadPage(engine_.page.load());
         if (page == sg::PadPage::Browser) draw_browser(g);
         else if (page == sg::PadPage::Global) draw_global(g);
         else if (page == sg::PadPage::Project) draw_project(g);

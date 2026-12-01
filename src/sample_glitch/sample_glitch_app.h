@@ -48,6 +48,7 @@ private:
     void draw_browser(juce::Graphics& g);
     void draw_global(juce::Graphics& g);
     void draw_project(juce::Graphics& g);
+    void draw_pad_fx(juce::Graphics& g); // Pad FX insert editor (FUI white-on-black)
     void draw_waveform(juce::Graphics& g, int x, int y, int w, int h);
 
     sg::Engine engine_;
