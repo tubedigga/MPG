@@ -70,7 +70,7 @@ int main() {
         ux.seq_cursor.store(4);
         ux.focus().clip.ensure_length(16);
         ux.focus().clip.steps[4] = {};
-        ux.apply_seq_soft(2);
+        ux.arm_lock_step_at_cursor();
         assert(!ux.focus().clip.steps[4].on);
         assert(ux.lock_step.load() == 4);
     }
@@ -178,7 +178,7 @@ int main() {
         // Arm a SEQ lock, then enter SAMPLE — lock arm must clear.
         live.enter_seq_mode();
         live.seq_cursor.store(3);
-        live.apply_seq_soft(2); // LOCK
+        live.arm_lock_step_at_cursor();
         assert(live.lock_step.load() == 3);
         live.enter_sample_mode();
         assert(live.lock_step.load() == -1);
@@ -504,6 +504,30 @@ int main() {
         assert(sg::SeqSub(aut.seq_sub.load()) == sg::SeqSub::Lock);
         aut.end_seq_shift_locks();
         assert(sg::SeqSub(aut.seq_sub.load()) == sg::SeqSub::Brace);
+
+        // Soft B1–B3: lock shapes over brace (not Brace/Zoom/Lock / no Shift→Trim).
+        aut.lock_param.store(uint8_t(sg::AutoStart));
+        aut.lock_shape.store(uint8_t(sg::LockShape::RampUp));
+        aut.lock_shape_res.store(1);
+        aut.focus().clip.loop_start = 0;
+        aut.focus().clip.loop_end = 7;
+        aut.focus().clip.clamp_brace();
+        aut.apply_seq_soft(0); // cycle → RampDown + apply
+        assert(aut.current_lock_shape() == sg::LockShape::RampDown);
+        assert(aut.focus().clip.steps[0].has_auto(sg::AutoStart));
+        assert(aut.focus().clip.steps[7].has_auto(sg::AutoStart));
+        const float s0 = aut.focus().clip.steps[0].start;
+        const float s7 = aut.focus().clip.steps[7].start;
+        assert(s0 > s7); // ramp down across brace
+        aut.apply_seq_soft(1); // ×2 res, re-apply
+        assert(aut.lock_shape_res.load() == 2);
+        aut.apply_seq_soft(2); // ÷2
+        assert(aut.lock_shape_res.load() == 1);
+        // Manual Shift+wheel still edits after shape.
+        aut.seq_cursor.store(3);
+        const float before = aut.focus().clip.steps[3].start;
+        aut.nudge_lock_param_value(1);
+        assert(std::fabs(aut.focus().clip.steps[3].start - before) > 1e-4f);
     }
 
     // Pad FX insert editor: catalog assign + reorder; Knob FX must not open Amp.

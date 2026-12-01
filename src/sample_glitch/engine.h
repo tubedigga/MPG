@@ -58,6 +58,9 @@ public:
     // SEQ Shift+/- cycles which AutoParam Shift+wheel edits on the hover step.
     // Brace knobs stay brace — only the data wheel nudges the lock value (Ash).
     std::atomic<uint8_t> lock_param {uint8_t(AutoStart)};
+    // Soft B1–B3: lock shapes over brace (not Brace/Zoom/Lock tools).
+    std::atomic<uint8_t> lock_shape {uint8_t(LockShape::RampUp)};
+    std::atomic<uint8_t> lock_shape_res {1}; // B2 ×2 / B3 ÷2 (min 1)
     // Soft tool restored when Shift released (Ash: back to brace / note scroll).
     std::atomic<uint8_t> seq_sub_before_shift {uint8_t(SeqSub::Brace)};
     // Per-pad peak for Mix VU (0..1), updated on audio thread.
@@ -146,8 +149,13 @@ public:
     void flip_sample_soft_bank(); // no-op legacy; SAMPLE re-press just re-enters
     void apply_sample_soft(unsigned soft_index); // B1=0 B2=1 B3=2 cycle column
     void apply_sample_shift_soft(unsigned soft_index); // Shift+B1/B2/B3 secondaries
-    void apply_seq_soft(unsigned soft_index); // Brace / Zoom / Lock
-    void apply_seq_shift_soft(unsigned soft_index); // Shift secondaries (Trim=condense)
+    void apply_seq_soft(unsigned soft_index); // B1 shape · B2 ×2 · B3 ÷2 over brace
+    void apply_seq_shift_soft(unsigned soft_index); // same as soft (Trim dropped)
+    void cycle_lock_shape();                 // B1
+    void double_lock_shape_res();            // B2
+    void half_lock_shape_res();              // B3
+    void apply_lock_shape_to_brace();        // write current shape × res onto lock_param
+    LockShape current_lock_shape() const { return LockShape(lock_shape.load()); }
     SampleSub soft_column_current(unsigned soft_index) const;
     void sync_page_from_soft_columns();
 

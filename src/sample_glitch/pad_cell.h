@@ -46,8 +46,31 @@ enum class SampleSub : uint8_t {
     Chop,
 };
 
-// Seq soft tools (B1/B2/B3): brace · zoom · lock (notes = wheel only).
+// Seq tool state while Shift held (Lock = param edit). Soft B1–B3 = lock shapes.
 enum class SeqSub : uint8_t { Grid, Brace, Zoom, Lock };
+
+// Soft B1 cycles lock shapes over the brace (Ash). B2/B3 ×2 / ÷2 resolution.
+enum class LockShape : uint8_t { RampUp, RampDown, ZigZag2, Random, Count };
+
+inline const char* lock_shape_name(LockShape s) {
+    switch (s) {
+    case LockShape::RampUp: return "RAMP UP";
+    case LockShape::RampDown: return "RAMP DN";
+    case LockShape::ZigZag2: return "ZZ x2";
+    case LockShape::Random: return "RANDOM";
+    default: return "?";
+    }
+}
+
+inline const char* lock_shape_chip(LockShape s) {
+    switch (s) {
+    case LockShape::RampUp: return "RAMP\nUP";
+    case LockShape::RampDown: return "RAMP\nDN";
+    case LockShape::ZigZag2: return "ZZ\nx2";
+    case LockShape::Random: return "RAND\n";
+    default: return "?\n";
+    }
+}
 
 // Concrete screen page (overlays + sample subs + seq grid).
 enum class PadPage : uint8_t {

@@ -675,36 +675,96 @@ void Engine::apply_sample_shift_soft(unsigned soft_index) {
 }
 
 void Engine::apply_seq_soft(unsigned soft_index) {
+    // Ash: brace/zoom already on knobs — softs write lock shapes over the brace.
     switch (soft_index) {
-    case 0: set_seq_sub(SeqSub::Brace); break;
-    case 1: set_seq_sub(SeqSub::Zoom); break;
-    case 2:
-        // Notes are wheel-only — B3 arms step locks for knobs.
-        set_seq_sub(SeqSub::Lock);
-        arm_lock_step_at_cursor();
-        break;
-    default: set_seq_sub(SeqSub::Grid); break;
+    case 0: cycle_lock_shape(); break;
+    case 1: double_lock_shape_res(); break;
+    case 2: half_lock_shape_res(); break;
+    default: break;
     }
 }
 
 void Engine::apply_seq_shift_soft(unsigned soft_index) {
-    // Shift shows SEQ secondaries. Trim = delete outside brace / condense.
-    // Brace start/end + zoom stay on non-Shift softs / knobs.
-    switch (soft_index) {
-    case 0:
-        trim_seq_to_brace();
-        break;
-    case 1:
-        set_seq_sub(SeqSub::Zoom);
-        set_status("SEQ Shift · ZOOM (knobs)");
-        break;
-    case 2:
-        set_seq_sub(SeqSub::Lock);
-        arm_lock_step_at_cursor();
-        break;
-    default:
-        break;
+    // Shift→Trim secondary dropped — softs stay lock-shape tools.
+    apply_seq_soft(soft_index);
+}
+
+void Engine::cycle_lock_shape() {
+    const unsigned n = unsigned(LockShape::Count);
+    const unsigned next = (unsigned(lock_shape.load()) + 1u) % n;
+    lock_shape.store(uint8_t(next));
+    apply_lock_shape_to_brace();
+}
+
+void Engine::double_lock_shape_res() {
+    const unsigned r = std::min(16u, unsigned(std::max(uint8_t(1), lock_shape_res.load())) * 2u);
+    lock_shape_res.store(uint8_t(r));
+    apply_lock_shape_to_brace();
+}
+
+void Engine::half_lock_shape_res() {
+    const unsigned r = std::max(1u, unsigned(lock_shape_res.load()) / 2u);
+    lock_shape_res.store(uint8_t(r));
+    apply_lock_shape_to_brace();
+}
+
+void Engine::apply_lock_shape_to_brace() {
+    auto& p = focus();
+    p.clip.clamp_brace();
+    const unsigned ls = p.clip.safe_loop_start();
+    const unsigned le = p.clip.safe_loop_end();
+    const unsigned blen = le >= ls ? (le - ls + 1u) : 1u;
+    const AutoParam ap = current_lock_param();
+    const LockShape shape = current_lock_shape();
+    unsigned periods = std::max(uint8_t(1), lock_shape_res.load());
+    if (shape == LockShape::ZigZag2) periods = std::max(2u, periods * 2u);
+
+    // Simple LCG for Random — re-roll each apply.
+    uint32_t rng = 0xA5u ^ (periods * 0x9E37u) ^ unsigned(ap) * 17u;
+    auto rnd01 = [&]() {
+        rng = rng * 1664525u + 1013904223u;
+        return float((rng >> 8) & 0xffffu) / 65535.f;
+    };
+
+    for (unsigned i = 0; i < blen; ++i) {
+        auto& st = p.clip.steps[ls + i];
+        // Single-period ramps include both endpoints; multi-period uses i/blen phase.
+        float phase = 0.f;
+        if (periods <= 1u) {
+            phase = blen <= 1u ? 0.f : float(i) / float(blen - 1u);
+        } else {
+            phase = std::fmod((float(i) / float(blen)) * float(periods), 1.f);
+            if (phase < 0.f) phase += 1.f;
+        }
+        float unit = 0.f;
+        switch (shape) {
+        case LockShape::RampUp:
+            unit = phase;
+            break;
+        case LockShape::RampDown:
+            unit = 1.f - phase;
+            break;
+        case LockShape::ZigZag2:
+            unit = (phase < 0.5f) ? (phase * 2.f) : ((1.f - phase) * 2.f);
+            break;
+        case LockShape::Random:
+            unit = rnd01();
+            break;
+        default:
+            unit = phase;
+            break;
+        }
+        const float v = auto_param_from_unit(ap, unit);
+        st.set_auto(ap, v);
+        if (ap == AutoFxA || ap == AutoFxB || ap == AutoFxC)
+            st.fx_lock_slot = p.fx_slot % k_insert_slots;
     }
+    apply_playhead_automation(p);
+    char line[72];
+    std::snprintf(line, sizeof(line), "SHAPE %s ×%u → %s over brace",
+                  lock_shape_name(shape), unsigned(lock_shape_res.load()),
+                  auto_param_name(ap));
+    set_status(line);
 }
 
 void Engine::enter_sequencer_page() {

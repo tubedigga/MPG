@@ -1304,26 +1304,19 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     const int focus = std::clamp(engine_.focused.load(), 0, int(sg::k_num_pads) - 1);
     const auto& pad = engine_.pads[size_t(focus)];
     const int armed = engine_.lock_step.load(std::memory_order_relaxed);
-    const auto tool = sg::SeqSub(engine_.seq_sub.load());
-    const int active_col = tool == sg::SeqSub::Brace ? 0
-        : tool == sg::SeqSub::Zoom ? 1
-        : tool == sg::SeqSub::Lock ? 2 : -1;
     const auto lock_ap = engine_.current_lock_param();
     const juce::Colour lock_col(sg::auto_param_argb(lock_ap));
+    const juce::Colour note_col(0xffef4444); // default note color when no lock
+    const auto shape = engine_.current_lock_shape();
+    const unsigned shape_res = std::max(uint8_t(1), engine_.lock_shape_res.load());
 
-    // SEQ soft chips: Brace/Zoom/Lock. Shift: ± pick param shown under LOCK.
+    // Soft B1–B3 = lock shapes over brace (brace/zoom stay on knobs).
     const bool shift_locks = engine_.shift.load();
-    if (shift_locks) {
-        char lock_chip[28];
-        std::snprintf(lock_chip, sizeof(lock_chip), "LOCK\n%s", sg::auto_param_name(lock_ap));
-        draw_soft_labels(g, "TRIM\n*.*", "ZOOM\n*.*", lock_chip, 2);
-    } else {
-        draw_soft_labels(g,
-                         active_col == 0 ? "BRACE\n*.." : "BRACE\n...",
-                         active_col == 1 ? "ZOOM\n.*." : "ZOOM\n...",
-                         active_col == 2 ? "LOCK\n..*" : "LOCK\n...",
-                         active_col);
-    }
+    char b1[28], b2[20], b3[20];
+    std::snprintf(b1, sizeof(b1), "%s", sg::lock_shape_chip(shape));
+    std::snprintf(b2, sizeof(b2), "x2\nRES");
+    std::snprintf(b3, sizeof(b3), "/2\nRES");
+    draw_soft_labels(g, b1, b2, b3, shift_locks ? 0 : -1);
 
     g.setColour(juce::Colour(0xffef4444));
     g.fillRoundedRectangle(8.f, 34.f, 52.f, 14.f, 3.f);
@@ -1332,19 +1325,19 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     g.drawText("SEQ", 8, 34, 52, 14, juce::Justification::centred, false);
 
     char pads_run[72];
-    std::snprintf(pads_run, sizeof(pads_run), "P%d  P1%s P2%s  %dbpm",
+    std::snprintf(pads_run, sizeof(pads_run), "P%d  P1%s P2%s  x%u",
                   focus + 1,
                   engine_.pads[0].clip.playing ? ">" : ".",
                   engine_.pads[1].clip.playing ? ">" : ".",
-                  int(engine_.clock.tempo()));
+                  shape_res);
     g.setColour(juce::Colour(0xff8aa0b8));
     g.setFont(10.0f);
-    g.drawText(pads_run, 66, 34, 180, 14, juce::Justification::centredRight, false);
+    g.drawText(pads_run, 66, 34, 160, 14, juce::Justification::centredRight, false);
 
     // Current lock param color-coded to SAMPLE pages (Trim/Amp/Pitch/Filt).
     g.setColour(lock_col);
     g.setFont(11.0f);
-    g.drawText(sg::auto_param_name(lock_ap), 250, 34, 62, 14, juce::Justification::centredRight, false);
+    g.drawText(sg::auto_param_name(lock_ap), 230, 34, 82, 14, juce::Justification::centredRight, false);
 
     const unsigned raw_len = pad.clip.length;
     const unsigned len = (raw_len == 0 || raw_len > sg::k_max_steps) ? 32u : raw_len;
@@ -1362,6 +1355,7 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     g.setColour(juce::Colour(0xff0c121c));
     g.fillRect(8, lane_y, 304, lane_h);
     const float step_w = 304.f / float(std::max(1u, show));
+    const int slot_h = lane_h - 12;
     for (unsigned i = 0; i < show; ++i) {
         const unsigned abs = unsigned(view) + i;
         if (abs >= len) break;
@@ -1371,25 +1365,27 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
         const bool cur = int(abs) == cursor;
         const bool play = pad.clip.playing && play_step == abs;
         const bool is_armed = armed >= 0 && abs == unsigned(armed);
-        const bool has_lock = st.auto_mask != 0
-            || st.lock_start || st.lock_end
-            || st.lock_pitch || st.lock_amp
-            || st.lock_filt;
-        juce::Colour fill = juce::Colour(0xff1a2230);
-        if (!in_br) fill = juce::Colour(0xff10161e);
-        if (on) fill = juce::Colour(0xffef4444);          // note = red
-        else if (has_lock) fill = lock_col.withMultipliedAlpha(0.55f);
-        if (play) fill = juce::Colour(0xfff5d000);        // playhead yellow
-        // Shift lock edit: bar height follows selected param (wheel moves bars).
-        const int slot_h = lane_h - 12;
-        int bar_h = slot_h;
-        if (shift_locks && (on || st.has_auto(lock_ap) || cur)) {
+        const bool has_this_lock = st.has_auto(lock_ap);
+        juce::Colour fill = in_br ? juce::Colour(0xff1a2230) : juce::Colour(0xff10161e);
+        int bar_h = on ? slot_h : 4;
+        if (shift_locks) {
+            // Graphical lock editor: bar height = selected param level.
             const float unit = sg::auto_param_to_unit(
                 lock_ap, sg::seq_step_auto_value(st, lock_ap, pad.voice));
-            bar_h = std::max(3, int(float(slot_h) * std::clamp(unit, 0.06f, 1.f)));
-            if (!on && st.has_auto(lock_ap)) fill = lock_col;
-            else if (!on && cur) fill = lock_col.withMultipliedAlpha(0.7f);
+            bar_h = std::max(3, int(float(slot_h) * std::clamp(unit, 0.05f, 1.f)));
+            if (has_this_lock) fill = lock_col;
+            else if (on) fill = note_col; // default note color when no lock
+            else fill = lock_col.withMultipliedAlpha(in_br ? 0.35f : 0.18f);
+        } else {
+            if (on) fill = note_col;
+            else if (has_this_lock) {
+                const float unit = sg::auto_param_to_unit(
+                    lock_ap, sg::seq_step_auto_value(st, lock_ap, pad.voice));
+                bar_h = std::max(3, int(float(slot_h) * std::clamp(unit, 0.05f, 1.f)));
+                fill = lock_col.withMultipliedAlpha(0.55f);
+            }
         }
+        if (play) fill = juce::Colour(0xfff5d000); // playhead yellow
         const int bx = 8 + int(i * step_w) + 1;
         const int bw = std::max(2, int(step_w) - 2);
         const int by = lane_y + 6 + (slot_h - bar_h);
