@@ -75,13 +75,26 @@ void Engine::refresh_card() {
     if (!card.card_top.empty())
         set_status("card " + card.card_top);
     else
-        set_status("no card — demos");
+        set_status("no card — Sample Select needs SD");
 }
 
 void Engine::open_browser() {
-    refresh_card();
+    // Sample Select (above wheel): always open stock Samples/ onto focused-pad load path.
+    {
+        std::lock_guard<std::mutex> guard(browser_lock);
+        card = discover_card();
+        browser_folder = card.default_folder.empty() ? card.card_top : card.default_folder;
+        browser_entries = list_browser_folder(browser_folder, card, true);
+        browser_cursor.store(0);
+        browser_dirty.store(false);
+    }
     page.store(uint8_t(PadPage::Browser));
-    set_status("Browse samples");
+    const int focus = focused.load();
+    std::string where = card.default_folder;
+    if (!card.card_top.empty() && where.rfind(card.card_top, 0) == 0 && where.size() > card.card_top.size())
+        where = where.substr(card.card_top.size() + 1);
+    if (where.empty()) where = "CARD";
+    set_status("Sample Select → " + where + " → Pad " + std::to_string(focus + 1));
 }
 
 void Engine::browser_up() {
@@ -157,24 +170,32 @@ bool Engine::service_loads() {
     };
 
     if (req.kind == LoadRequestKind::Demo) {
-        assign(0, std::make_shared<LoadedSample>(synth_demo("kick")));
-        assign(1, std::make_shared<LoadedSample>(synth_demo("glitch")));
-        // Prefer card files when present (first wav in default folder).
-        std::lock_guard<std::mutex> guard(browser_lock);
-        auto entries = list_browser_folder(card.default_folder, card, false);
+        // Prefer stock Samples/ WAV/AIFF onto pads. Synth demos only if no card audio
+        // (host tests / empty SD) — Ash finds bundled tones distracting on hardware.
         std::vector<std::string> files;
-        for (const auto& e : entries)
-            if (!e.is_folder) files.push_back(e.path);
+        {
+            std::lock_guard<std::mutex> guard(browser_lock);
+            if (card.default_folder.empty()) card = discover_card();
+            auto entries = list_browser_folder(card.default_folder, card, false);
+            for (const auto& e : entries)
+                if (!e.is_folder) files.push_back(e.path);
+        }
         if (!files.empty()) {
             auto a = std::make_shared<LoadedSample>(load_audio_file(files[0]));
             if (a->ok()) assign(0, a);
             if (files.size() > 1) {
                 auto b = std::make_shared<LoadedSample>(load_audio_file(files[1]));
                 if (b->ok()) assign(1, b);
+                else if (a->ok()) assign(1, a);
             } else if (a->ok()) {
                 assign(1, a);
             }
+            set_status("loaded from Samples/");
+            return true;
         }
+        assign(0, std::make_shared<LoadedSample>(synth_demo("kick")));
+        assign(1, std::make_shared<LoadedSample>(synth_demo("glitch")));
+        set_status("no Samples/ audio — use Sample Select on SD");
         return true;
     }
 
@@ -200,7 +221,7 @@ void Engine::apply_due_launches() {
         p.clip.playing = due[i].want_on;
         if (!due[i].want_on) {
             p.clip.last_tick_step = -1;
-            p.release_all();
+            p.release_clip_voices();
         }
     }
 }
@@ -232,8 +253,8 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
                     p.clip.step_index = step;
                     // Const access only — never ensure_length on the audio thread.
                     const auto& st = lane.step_at(step);
-                    // Choke prior voices — overlapping envs were stacking as doubles.
-                    if (st.on) p.trigger(st.velocity, sr, false, &st, true);
+                    // Clip pool only — SAMPLE audition voices keep ringing over the clip.
+                    if (st.on) p.trigger_clip(st.velocity, sr, &st);
                 }
             }
         }
@@ -249,7 +270,7 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
 }
 
 void Engine::pad_press(int pad_index, float velocity) {
-    // SEQ (and generic): launch that pad's clip/sequencer only — never note entry.
+    // SEQ: launch/stop that pad's looping clip only (even with no notes) — never sample trigger.
     if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
     focused.store(pad_index);
     auto& p = pads[size_t(pad_index)];
@@ -263,46 +284,49 @@ void Engine::pad_press(int pad_index, float velocity) {
     if (!p.clip_want_on && quant_beats(p.use_global_quant ? clock.global_quant() : p.launch_quant) <= 0.f) {
         p.clip.playing = false;
         p.clip.last_tick_step = -1;
-        p.release_all();
+        p.release_clip_voices(); // leave SAMPLE audition voices alone
     }
     set_status(p.name + (p.clip_want_on ? " clip ON" : " clip OFF"));
     (void)velocity;
 }
 
 void Engine::pad_press_sample(int pad_index, float velocity) {
-    // SAMPLE: focus + play one-shot (default) or note-on/gate. Never starts the sequencer.
+    // SAMPLE: audition sample (one-shot / NOTE ON) even while that pad's clip runs.
+    // Polyphonic on the audit pool; never starts/stops the sequencer.
     if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
     focused.store(pad_index);
     auto& p = pads[size_t(pad_index)];
     p.held = true;
     const unsigned sr = clock.sample_rate();
-    auto keep = p.sample_ptr();
-    if (!keep || !keep->ok()) {
+    if (!p.has_sample()) {
         set_status(p.name + " empty");
         return;
     }
     if (p.sample_note_on) {
-        // Stock NOTE ON: sound while held (gate). Does not touch clip.playing.
-        p.trigger(velocity, sr, true, nullptr, true);
+        // Gate: choke prior audit hits only — clip pool keeps playing underneath.
+        p.trigger_audition(velocity, sr, true);
         set_status(p.name + " NOTE ON");
         return;
     }
-    // Default SAMPLE: one-shot hit (ADSR sustain 0). Clips keep running untouched.
-    VoiceParams snap = p.voice;
-    snap.amp_mode = AmpEnvMode::Adsr;
-    snap.amp_sustain = 0.f;
-    snap.amp_decay_ms = std::max(snap.amp_decay_ms, 120.f);
-    for (auto& v : p.voices) v.note_off();
-    p.voices[0].note_on(std::move(keep), snap, velocity, sr);
-    set_status(p.name + " ONE SHOT");
+    // One-shot poly audition over clip (steal oldest audit voice if pool full).
+    VoiceParams saved = p.voice;
+    p.voice.amp_mode = AmpEnvMode::Adsr;
+    p.voice.amp_sustain = 0.f;
+    p.voice.amp_decay_ms = std::max(p.voice.amp_decay_ms, 120.f);
+    p.trigger_audition(velocity, sr, false);
+    p.voice = saved; // restore pad edit params; sounding voice already snapped
+    // Re-push live pad params onto clip voices only (audition keeps one-shot snap).
+    for (unsigned i = 0; i < k_clip_voices; ++i)
+        if (p.voices[i].active()) p.voices[i].live_params(p.voice);
+    set_status(p.name + (p.clip.playing ? " ONE SHOT (clip under)" : " ONE SHOT"));
 }
 
 void Engine::pad_release(int pad_index) {
     if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
     auto& p = pads[size_t(pad_index)];
     p.held = false;
-    // Stock NOTE ON: release stops the gate voice. One-shot + clips keep sounding.
-    if (p.sample_note_on) p.release_all();
+    // NOTE ON release: stop audit gates only — clip keeps running.
+    if (p.sample_note_on) p.release_audit_voices();
 }
 
 void Engine::toggle_sample_note_on() {

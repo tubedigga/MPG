@@ -87,7 +87,10 @@ int main() {
         sel.pad_press_sample(1, 1.f);
         assert(sel.focused.load() == 1);
         assert(!sel.pads[1].clip.playing); // SAMPLE must not launch sequencer
-        assert(sel.pads[1].voices[0].active());
+        bool audit_on = false;
+        for (unsigned i = sg::k_clip_voices; i < sg::k_max_voices; ++i)
+            if (sel.pads[1].voices[i].active()) audit_on = true;
+        assert(audit_on);
 
         sel.toggle_sample_note_on();
         assert(sel.pads[1].sample_note_on);
@@ -155,11 +158,13 @@ int main() {
     }
 
     // SAMPLE live sound-design: trim/pitch/filt update without stopping clips.
+    // SAMPLE pad audition is polyphonic over a running clip (separate voice pool).
     {
         Engine live;
         live.audio_opened(44100);
         live.service_loads();
         live.clock.set_running(true);
+        live.clock.set_global_quant(sg::LaunchQuant::Immediate);
         live.pads[0].clip.playing = true;
         live.pads[0].clip.steps[0].on = true;
         live.pads[1].clip.playing = true;
@@ -174,6 +179,19 @@ int main() {
         assert(live.lock_step.load() == -1);
         assert(live.pads[0].clip.playing);
         assert(live.pads[1].clip.playing);
+
+        // Audition while clip runs — audit voices, clip stays on.
+        live.pad_press_sample(0, 1.f);
+        assert(live.pads[0].clip.playing);
+        int audit = 0, clipv = 0;
+        for (unsigned i = 0; i < sg::k_clip_voices; ++i)
+            if (live.pads[0].voices[i].active()) ++clipv;
+        for (unsigned i = sg::k_clip_voices; i < sg::k_max_voices; ++i)
+            if (live.pads[0].voices[i].active()) ++audit;
+        assert(audit >= 1);
+        (void)clipv;
+        live.pad_press_sample(0, 1.f); // second hit — poly steal within audit pool
+        assert(live.pads[0].clip.playing);
 
         // Stock soft columns: B1 Trim/Mix/Env · B2 Tune/Play · B3 Filter/FiltEnv.
         live.apply_sample_soft(0); // already on col0 Trim → cycle to Mix
@@ -213,10 +231,24 @@ int main() {
         assert(p2.voice.filter_mode == sg::FilterEnvMode::LoopAd);
         assert(live.pads[0].clip.playing);
         assert(live.pads[1].clip.playing);
-        assert(p2.voices[0].active()); // live edit must not choke focused voice
+        bool any_active = false;
+        for (auto& v : p2.voices) if (v.active()) any_active = true;
+        assert(any_active); // live edit must not choke focused audition
         float peak = render_peak(live, 4096);
         assert(std::isfinite(peak));
         assert(live.pads[0].clip.playing);
+    }
+
+    // Sample Select opens stock Samples/ (default_folder) for focused-pad load.
+    {
+        Engine br;
+        br.audio_opened(44100);
+        br.service_loads();
+        br.select_pad(1);
+        br.open_browser();
+        assert(sg::PadPage(br.page.load()) == sg::PadPage::Browser);
+        assert(br.focused.load() == 1);
+        // Without a card, default_folder may be empty — still opens browser page.
     }
 
     std::cout << "OK test_seq_mode\n";

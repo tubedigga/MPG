@@ -122,6 +122,15 @@ public:
 
     void note_off() { gate_ = false; }
 
+    // Soft-kill for voice steal / clip stop — frees the slot immediately.
+    void force_stop() {
+        gate_ = false;
+        active_.store(false, std::memory_order_release);
+        sample_ptr_.store(nullptr, std::memory_order_release);
+    }
+
+    uint32_t age() const { return age_; }
+
     // Live sound-design: push pad params into a playing voice without
     // retriggering (no pos/age/gate reset). Trim/pitch/filter read params_
     // every sample in process().

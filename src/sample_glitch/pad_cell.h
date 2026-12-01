@@ -14,6 +14,11 @@ namespace sg {
 constexpr unsigned k_num_pads = 2;
 constexpr unsigned k_max_steps = 512;
 constexpr unsigned k_max_voices = 8;
+// Split pools so SAMPLE audition stays polyphonic over a running clip.
+// Clip/seq uses [0, k_clip_voices); SAMPLE pad hits use the rest (steal oldest).
+constexpr unsigned k_clip_voices = 4;
+constexpr unsigned k_audit_voices = k_max_voices - k_clip_voices;
+constexpr unsigned k_max_chops = 16;
 
 // Ash final: pad launch modes are clip / one-shot / gate (envelopes apply).
 enum class LaunchMode : uint8_t { Toggle, Gate, OneShot }; // Toggle == clip
@@ -325,6 +330,11 @@ struct PadCell {
         return s && s->ok();
     }
 
+    // Waveform zoom (stock Shift+K on Trim) — display only, live-safe.
+    float zoom_start = 0.f;
+    float zoom_end = 0.f;
+    float zoom_loop = 0.f;
+
     // Copy pad level into VoiceParams and push to every active voice slot.
     // Never note_on/note_off — editing SAMPLE must not choke or restart clips.
     void sync_edit_to_voice() {
@@ -338,31 +348,72 @@ struct PadCell {
         store_sample(std::move(s));
         voice.start = 0.f;
         voice.end = 1.f;
+        voice.loop_point = 0.f;
         sync_edit_to_voice();
     }
 
-    // choke=true: kill other voices first (seq / re-hit) so notes don't stack-double.
-    void trigger(float velocity, unsigned host_sr, bool /*gate_on*/,
-                 const SeqStep* step_locks = nullptr, bool choke = false) {
+    void release_clip_voices() {
+        for (unsigned i = 0; i < k_clip_voices; ++i) voices[i].force_stop();
+    }
+
+    void release_audit_voices() {
+        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].note_off();
+    }
+
+    void release_all() {
+        release_clip_voices();
+        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
+    }
+
+    // Clip/seq hit — never touches SAMPLE audition voices (Ash: clip stays under pad trigger).
+    void trigger_clip(float velocity, unsigned host_sr, const SeqStep* step_locks = nullptr) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
         sync_edit_to_voice();
         VoiceParams params = voice;
         if (step_locks) params = apply_step_locks(params, *step_locks);
-        if (choke) {
-            for (auto& v : voices) v.note_off();
-            voices[0].note_on(std::move(keep), params, velocity, host_sr);
+        for (unsigned i = 0; i < k_clip_voices; ++i) voices[i].force_stop();
+        voices[0].note_on(std::move(keep), params, velocity, host_sr);
+    }
+
+    // SAMPLE pad audition — poly over running clip; steal oldest audit voice if full.
+    void trigger_audition(float velocity, unsigned host_sr, bool choke_audit) {
+        auto keep = sample_ptr();
+        if (!keep || !keep->ok()) return;
+        sync_edit_to_voice();
+        VoiceParams params = voice;
+        if (choke_audit) {
+            for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
+            voices[k_clip_voices].note_on(std::move(keep), params, velocity, host_sr);
             return;
         }
-        Voice* slot = &voices[0];
-        for (auto& v : voices) {
-            if (!v.active()) { slot = &v; break; }
+        Voice* slot = nullptr;
+        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) {
+            if (!voices[i].active()) { slot = &voices[i]; break; }
+        }
+        if (!slot) {
+            // Limited poly (~audit pool): steal oldest active audition voice.
+            slot = &voices[k_clip_voices];
+            uint32_t best = 0;
+            for (unsigned i = k_clip_voices; i < k_max_voices; ++i) {
+                if (voices[i].age() >= best) {
+                    best = voices[i].age();
+                    slot = &voices[i];
+                }
+            }
+            slot->force_stop();
         }
         slot->note_on(std::move(keep), params, velocity, host_sr);
     }
 
-    void release_all() {
-        for (auto& v : voices) v.note_off();
+    // Legacy helper used by tests / seq audition when clip idle.
+    void trigger(float velocity, unsigned host_sr, bool /*gate_on*/,
+                 const SeqStep* step_locks = nullptr, bool choke = false) {
+        if (choke || step_locks) {
+            trigger_clip(velocity, host_sr, step_locks);
+            return;
+        }
+        trigger_audition(velocity, host_sr, false);
     }
 
     float render_voices() {

@@ -214,7 +214,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         for (auto& p : engine_.pads) {
             p.clip.playing = false;
             p.clip.last_tick_step = -1;
-            p.release_all();
+            p.release_clip_voices();
+            p.release_audit_voices();
         }
         engine_.set_status("clock stop");
         break;
@@ -322,6 +323,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
     auto& voice = pad.voice;
     const bool seq_mode = engine_.in_seq_mode() || page == sg::PadPage::Sequencer;
     const auto seq_tool = sg::SeqSub(engine_.seq_sub.load());
+    const bool shift = engine_.shift.load();
 
     // Step locks ONLY while SEQ + LOCK armed. SAMPLE always pad-level.
     sg::SeqStep* lock = nullptr;
@@ -345,6 +347,41 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         push_live();
     };
     auto discrete5 = [](float t) { return std::clamp(int(t * 4.999f), 0, 4); };
+
+    // Stock Shift+K secondaries (Trim zoom, Amp Decay-From, Filter depth hints).
+    if (!seq_mode && shift && page != sg::PadPage::Global
+        && (control == SurfaceControl::K1 || control == SurfaceControl::K2
+            || control == SurfaceControl::K3)) {
+        float t = input.value / 127.f;
+        if (page == sg::PadPage::Trim || page == sg::PadPage::Chop) {
+            if (control == SurfaceControl::K1) pad.zoom_start = t;
+            else if (control == SurfaceControl::K2) pad.zoom_end = t;
+            else pad.zoom_loop = t;
+            engine_.set_status("Zoom S/E/L");
+            return;
+        }
+        if (page == sg::PadPage::Envs && control == SurfaceControl::K2) {
+            voice.amp_sustain = t; // Decay From stand-in: sustain bias
+            push_live();
+            engine_.set_status("Decay From / sustain");
+            return;
+        }
+        if (page == sg::PadPage::Pitch && control == SurfaceControl::K3) {
+            // Shift+K3 #Beats stand-in → scrub/loop length for warp-ish micro edit.
+            voice.loop_length_ms = 5.f + t * 495.f;
+            if (voice.loop_mode == sg::LoopMode::OneShot) voice.loop_mode = sg::LoopMode::Scrub;
+            push_live();
+            engine_.set_status("Warp/#Beats → scrub ms");
+            return;
+        }
+        if ((page == sg::PadPage::Filter || page == sg::PadPage::FiltEnv)
+            && control == SurfaceControl::K2) {
+            voice.filter_sustain = t;
+            push_live();
+            return;
+        }
+        // Fall through for other Shift+K on pages without a dedicated secondary.
+    }
 
     if (control == SurfaceControl::K1) {
         float t = input.value / 127.f;
@@ -603,12 +640,21 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
     if (!sample || sample->mono.empty() || w <= 2) return;
     const auto& data = sample->mono;
     const size_t n = data.size();
+    // Stock Shift+K zoom: narrow the visible window around start/end/loop.
+    const float z = std::max({pad.zoom_start, pad.zoom_end, pad.zoom_loop});
+    const float span = std::max(0.05f, 1.f - z * 0.92f);
+    float center = 0.5f * (pad.voice.start + pad.voice.end);
+    float view0 = std::clamp(center - span * 0.5f, 0.f, 1.f - span);
+    float view1 = view0 + span;
     const int mid = y + h / 2;
     g.setColour(juce::Colour(0xffd9b48a));
     for (int col = 0; col < w; ++col) {
-        size_t a = size_t(col) * n / size_t(w);
-        size_t b = size_t(col + 1) * n / size_t(w);
+        float u0 = view0 + (view1 - view0) * (float(col) / float(w));
+        float u1 = view0 + (view1 - view0) * (float(col + 1) / float(w));
+        size_t a = size_t(u0 * float(n - 1));
+        size_t b = size_t(u1 * float(n - 1)) + 1;
         if (b <= a) b = std::min(n, a + 1);
+        if (b > n) b = n;
         float mn = 1.f, mx = -1.f;
         for (size_t i = a; i < b; ++i) {
             mn = std::min(mn, data[i]);
@@ -619,15 +665,16 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
         if (y1 < y0) std::swap(y0, y1);
         g.drawVerticalLine(x + col, float(y0), float(y1 + 1));
     }
-    int sx = x + int(pad.voice.start * (w - 1));
-    int ex = x + int(pad.voice.end * (w - 1));
-    int lx = x + int(pad.voice.loop_point * (w - 1));
+    auto x_at = [&](float u) {
+        float t = (u - view0) / std::max(1e-4f, view1 - view0);
+        return x + int(std::clamp(t, 0.f, 1.f) * float(w - 1));
+    };
     g.setColour(juce::Colour(0xfff0a030));
-    g.drawVerticalLine(sx, float(y), float(y + h));
+    g.drawVerticalLine(x_at(pad.voice.start), float(y), float(y + h));
     g.setColour(juce::Colour(0xffe85d4c));
-    g.drawVerticalLine(ex, float(y), float(y + h));
+    g.drawVerticalLine(x_at(pad.voice.end), float(y), float(y + h));
     g.setColour(juce::Colour(0xff6ec1ff));
-    g.drawVerticalLine(lx, float(y + 2), float(y + h - 2));
+    g.drawVerticalLine(x_at(pad.voice.loop_point), float(y + 2), float(y + h - 2));
 }
 
 void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3) {
@@ -856,10 +903,16 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
         break;
     case sg::PadPage::Trim:
     default:
-        std::snprintf(k1, sizeof(k1), "K1 Start %.3f", double(voice.start));
-        std::snprintf(k2, sizeof(k2), "K2 End %.3f", double(voice.end));
-        std::snprintf(k3, sizeof(k3), "K3 LoopPt %.3f%s", double(voice.loop_point),
-                      engine_.loop_lock.load() ? " LOCK" : "");
+        if (shift) {
+            std::snprintf(k1, sizeof(k1), "Sh+K1 ZoomStart %.0f%%", double(pad.zoom_start * 100.f));
+            std::snprintf(k2, sizeof(k2), "Sh+K2 ZoomEnd %.0f%%", double(pad.zoom_end * 100.f));
+            std::snprintf(k3, sizeof(k3), "Sh+K3 ZoomLoop %.0f%%", double(pad.zoom_loop * 100.f));
+        } else {
+            std::snprintf(k1, sizeof(k1), "K1 Start %.3f", double(voice.start));
+            std::snprintf(k2, sizeof(k2), "K2 End %.3f", double(voice.end));
+            std::snprintf(k3, sizeof(k3), "K3 LoopPt %.3f%s", double(voice.loop_point),
+                          engine_.loop_lock.load() ? " LOCK" : "");
+        }
         break;
     }
 
@@ -915,11 +968,11 @@ void SampleGlitchApp::draw_project(juce::Graphics& g) {
 }
 
 void SampleGlitchApp::draw_browser(juce::Graphics& g) {
-    g.setColour(juce::Colour(0xffe8f0ea));
+    g.setColour(juce::Colour(0xfffff1e2));
     g.setFont(juce::Font(juce::FontOptions(font_).withHeight(16)));
-    g.drawText("Samples", 8, 4, 200, 18, juce::Justification::centredLeft, false);
+    g.drawText("Sample Select", 8, 4, 200, 18, juce::Justification::centredLeft, false);
     g.setFont(juce::Font(juce::FontOptions(font_).withHeight(11)));
-    g.setColour(juce::Colour(0xff9bb0a4));
+    g.setColour(juce::Colour(0xffcbbba8));
 
     std::string folder;
     std::vector<sg::BrowserEntry> entries;
@@ -935,10 +988,15 @@ void SampleGlitchApp::draw_browser(juce::Graphics& g) {
         shown = folder.size() == engine_.card.card_top.size()
             ? std::string("CARD TOP")
             : folder.substr(engine_.card.card_top.size() + 1);
-    g.drawText(shown, 8, 24, 304, 14, juce::Justification::centredLeft, false);
+    char title[96];
+    std::snprintf(title, sizeof(title), "%s  →  Pad %d",
+                  shown.empty() ? "Samples" : shown.c_str(),
+                  engine_.focused.load() + 1);
+    g.setColour(juce::Colour(0xfff0a030));
+    g.drawText(title, 8, 24, 304, 14, juce::Justification::centredLeft, false);
 
-    g.setColour(juce::Colour(0xff7a9088));
-    g.drawText("stock Samples/ · samples/ · MPG/samples  |  B1 up  B2 load  wheel",
+    g.setColour(juce::Colour(0xffa89888));
+    g.drawText("opens Samples/  ·  B1 up  B2/B3 load focused pad  ·  wheel",
                8, 38, 304, 12, juce::Justification::centredLeft, false);
 
     const int row_h = 14;

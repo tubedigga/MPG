@@ -35,7 +35,7 @@ int main() {
     bool saw_samples = false, saw_lower = false, saw_mpg = false, saw_top = false;
     for (const auto& r : card.roots) {
         if (r.path == (root / "Samples").string()) { saw_samples = true; assert(r.preferred); }
-        if (r.path == (root / "samples").string()) saw_lower = true;
+        if (r.path == (root / "samples").string()) { saw_lower = true; assert(!r.preferred); }
         if (r.path == (root / "MPG" / "samples").string()) saw_mpg = true;
         if (r.path == root.string()) saw_top = true;
     }
