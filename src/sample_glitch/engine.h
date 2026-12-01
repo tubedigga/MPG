@@ -32,7 +32,15 @@ public:
     std::atomic<uint8_t> primary {uint8_t(PrimaryMode::Sample)};
     std::atomic<uint8_t> sample_sub {uint8_t(SampleSub::Trim)};
     std::atomic<uint8_t> seq_sub {uint8_t(SeqSub::Grid)};
-    std::atomic<uint8_t> sample_soft_bank {0}; // 0=TRIM/ENV/PITCH 1=FILT/CHOP/LAUNCH
+    // Stock SAMPLE soft columns: each Bi cycles its own page independently.
+    // Indices: B1 0..2 (Trim/Mix/Env), B2 0..1 (Tune/Play), B3 0..1 (Filter/FiltEnv).
+    std::atomic<uint8_t> soft_col0 {0};
+    std::atomic<uint8_t> soft_col1 {0};
+    std::atomic<uint8_t> soft_col2 {0};
+    std::atomic<uint8_t> soft_active_col {0}; // last pressed soft column 0..2
+    std::atomic<bool> loop_lock {false}; // Shift+B1 stock Loop Lock
+    // Deprecated: old forever-footer bank flip. Kept for binary compat / ignored.
+    std::atomic<uint8_t> sample_soft_bank {0};
     std::atomic<uint8_t> page {uint8_t(PadPage::Trim)};
     std::atomic<uint8_t> main_volume {100};
     std::atomic<bool> shift {false};
@@ -76,11 +84,13 @@ public:
     void render(float* interleaved_stereo, unsigned frames);
 
     // Pad launch from MIDI
-    void pad_press(int pad, float velocity);
+    void pad_press(int pad, float velocity);           // SEQ: clip launch only
+    void pad_press_sample(int pad, float velocity);    // SAMPLE: one-shot / note-on (never clip)
     void pad_release(int pad);
     void apply_due_launches();
-    // Sample mode: focus pad without triggering (Ash).
+    // Focus only (hold SAMPLE + pad, stock select-without-trigger).
     void select_pad(int pad);
+    void toggle_sample_note_on(); // Shift+Chop — per focused pad; visible on screen
 
     // Sequencer note entry helper (tests / optional pad step-record — pending Ash).
     void seq_pad_note_entry(int pad, float velocity);
@@ -99,9 +109,12 @@ public:
     void enter_seq_mode();
     void set_sample_sub(SampleSub sub);
     void set_seq_sub(SeqSub sub);
-    void flip_sample_soft_bank();
-    void apply_sample_soft(unsigned soft_index); // B1=0 B2=1 B3=2
+    void flip_sample_soft_bank(); // no-op legacy; SAMPLE re-press just re-enters
+    void apply_sample_soft(unsigned soft_index); // B1=0 B2=1 B3=2 cycle column
+    void apply_sample_shift_soft(unsigned soft_index); // Shift+B1/B2/B3 secondaries
     void apply_seq_soft(unsigned soft_index);
+    SampleSub soft_column_current(unsigned soft_index) const;
+    void sync_page_from_soft_columns();
 
     void enter_trim_page();
     void enter_pitch_page();

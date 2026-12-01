@@ -249,52 +249,66 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
 }
 
 void Engine::pad_press(int pad_index, float velocity) {
+    // SEQ (and generic): launch that pad's clip/sequencer only — never note entry.
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    focused.store(pad_index);
+    auto& p = pads[size_t(pad_index)];
+    p.held = true;
+    p.clip_want_on = !p.clip.playing;
+    clock.schedule(pad_index, p.clip_want_on, p.launch_quant, p.use_global_quant);
+    if (p.clip_want_on && quant_beats(p.use_global_quant ? clock.global_quant() : p.launch_quant) <= 0.f) {
+        p.clip.playing = true;
+        p.clip.last_tick_step = -1;
+    }
+    if (!p.clip_want_on && quant_beats(p.use_global_quant ? clock.global_quant() : p.launch_quant) <= 0.f) {
+        p.clip.playing = false;
+        p.clip.last_tick_step = -1;
+        p.release_all();
+    }
+    set_status(p.name + (p.clip_want_on ? " clip ON" : " clip OFF"));
+    (void)velocity;
+}
+
+void Engine::pad_press_sample(int pad_index, float velocity) {
+    // SAMPLE: focus + play one-shot (default) or note-on/gate. Never starts the sequencer.
     if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
     focused.store(pad_index);
     auto& p = pads[size_t(pad_index)];
     p.held = true;
     const unsigned sr = clock.sample_rate();
-
-    switch (p.launch_mode) {
-    case LaunchMode::Gate:
-        // Don't layer a live Gate hit on top of an already-running clip lane.
-        if (p.clip.playing) break;
+    auto keep = p.sample_ptr();
+    if (!keep || !keep->ok()) {
+        set_status(p.name + " empty");
+        return;
+    }
+    if (p.sample_note_on) {
+        // Stock NOTE ON: sound while held (gate). Does not touch clip.playing.
         p.trigger(velocity, sr, true, nullptr, true);
-        break;
-    case LaunchMode::OneShot: {
-        if (p.clip.playing) break; // clip owns the hits — no stacked one-shot
-        // Gate stays on with sustain 0 so attack→decay speaks once.
-        VoiceParams snap = p.voice;
-        snap.amp_mode = AmpEnvMode::Adsr;
-        snap.amp_sustain = 0.f;
-        snap.amp_decay_ms = std::max(snap.amp_decay_ms, 120.f);
-        auto keep = p.sample_ptr();
-        if (!keep || !keep->ok()) break;
-        for (auto& v : p.voices) v.note_off();
-        p.voices[0].note_on(std::move(keep), snap, velocity, sr);
-        break;
+        set_status(p.name + " NOTE ON");
+        return;
     }
-    case LaunchMode::Toggle:
-        p.clip_want_on = !p.clip.playing;
-        clock.schedule(pad_index, p.clip_want_on, p.launch_quant, p.use_global_quant);
-        if (p.clip_want_on && quant_beats(p.use_global_quant ? clock.global_quant() : p.launch_quant) <= 0.f) {
-            p.clip.playing = true;
-            p.clip.last_tick_step = -1; // allow first brace step to fire cleanly
-        }
-        if (!p.clip_want_on && quant_beats(p.use_global_quant ? clock.global_quant() : p.launch_quant) <= 0.f) {
-            p.clip.playing = false;
-            p.clip.last_tick_step = -1;
-            p.release_all();
-        }
-        break;
-    }
+    // Default SAMPLE: one-shot hit (ADSR sustain 0). Clips keep running untouched.
+    VoiceParams snap = p.voice;
+    snap.amp_mode = AmpEnvMode::Adsr;
+    snap.amp_sustain = 0.f;
+    snap.amp_decay_ms = std::max(snap.amp_decay_ms, 120.f);
+    for (auto& v : p.voices) v.note_off();
+    p.voices[0].note_on(std::move(keep), snap, velocity, sr);
+    set_status(p.name + " ONE SHOT");
 }
 
 void Engine::pad_release(int pad_index) {
     if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
     auto& p = pads[size_t(pad_index)];
     p.held = false;
-    if (p.launch_mode == LaunchMode::Gate) p.release_all();
+    // Stock NOTE ON: release stops the gate voice. One-shot + clips keep sounding.
+    if (p.sample_note_on) p.release_all();
+}
+
+void Engine::toggle_sample_note_on() {
+    auto& p = focus();
+    p.sample_note_on = !p.sample_note_on;
+    set_status(std::string(p.name) + (p.sample_note_on ? " NOTE ON (gate)" : " ONE SHOT"));
 }
 
 void Engine::seq_pad_note_entry(int pad_index, float velocity) {
@@ -337,7 +351,14 @@ void Engine::select_pad(int pad_index) {
 
 void Engine::enter_sample_mode() {
     primary.store(uint8_t(PrimaryMode::Sample));
-    set_sample_sub(SampleSub(sample_sub.load()));
+    // SAMPLE knobs are pad-level only — clear any SEQ step-lock arm so pitch/trim
+    // never stay step-locked after leaving LOCK.
+    lock_step.store(-1, std::memory_order_relaxed);
+    // Leave Chop overlay when returning via SAMPLE button (stock: CHOP toggles).
+    if (SampleSub(sample_sub.load()) == SampleSub::Chop)
+        sample_sub.store(uint8_t(soft_column_current(soft_active_col.load() % 3u)));
+    sync_page_from_soft_columns();
+    set_status("SAMPLE — soft B1/B2/B3 cycle pages · Shift+soft = secondaries");
 }
 
 void Engine::enter_seq_mode() {
@@ -350,8 +371,21 @@ void Engine::enter_seq_mode() {
 
 void Engine::set_sample_sub(SampleSub sub) {
     primary.store(uint8_t(PrimaryMode::Sample));
+    // Soft-page changes must not carry SEQ lock arm into SAMPLE sound design.
+    lock_step.store(-1, std::memory_order_relaxed);
     sample_sub.store(uint8_t(sub));
     page.store(uint8_t(page_for_sample_sub(sub)));
+    // Keep soft-column indices coherent when jumped via CHOP / dedicated buttons.
+    switch (sub) {
+    case SampleSub::Trim: soft_col0.store(0); soft_active_col.store(0); break;
+    case SampleSub::Mix: soft_col0.store(1); soft_active_col.store(0); break;
+    case SampleSub::Env: soft_col0.store(2); soft_active_col.store(0); break;
+    case SampleSub::Pitch: soft_col1.store(0); soft_active_col.store(1); break;
+    case SampleSub::Launch: soft_col1.store(1); soft_active_col.store(1); break;
+    case SampleSub::Filter: soft_col2.store(0); soft_active_col.store(2); break;
+    case SampleSub::FiltEnv: soft_col2.store(1); soft_active_col.store(2); break;
+    case SampleSub::Chop: soft_active_col.store(0); break;
+    }
     set_status(std::string("SAMPLE · ") + sample_sub_label(sub)
                + " — pad selects (no trigger)");
 }
@@ -366,19 +400,71 @@ void Engine::set_seq_sub(SeqSub sub) {
 }
 
 void Engine::flip_sample_soft_bank() {
-    sample_soft_bank.store(uint8_t(sample_soft_bank.load() ^ 1u));
-    const unsigned b = sample_soft_bank.load();
-    set_status(b ? "soft: FILT | CHOP | LAUNCH" : "soft: TRIM | ENV | PITCH");
+    // Legacy no-op: stock does not flip a forever TRIM/ENV/PITCH footer.
+    // SAMPLE re-press just refreshes SAMPLE mode on the current soft row.
+    enter_sample_mode();
+}
+
+SampleSub Engine::soft_column_current(unsigned soft_index) const {
+    soft_index = std::min(soft_index, 2u);
+    const unsigned step = soft_index == 0 ? soft_col0.load()
+        : soft_index == 1 ? soft_col1.load() : soft_col2.load();
+    return sample_soft_column_page(soft_index, step);
+}
+
+void Engine::sync_page_from_soft_columns() {
+    const unsigned col = soft_active_col.load() % 3u;
+    // If Chop is active (CHOP button), keep it until soft press leaves.
+    if (SampleSub(sample_sub.load()) == SampleSub::Chop) {
+        page.store(uint8_t(PadPage::Chop));
+        return;
+    }
+    set_sample_sub(soft_column_current(col));
 }
 
 void Engine::apply_sample_soft(unsigned soft_index) {
-    const unsigned bank = sample_soft_bank.load() & 1u;
-    if (bank && soft_index == 2u) {
-        // Bank1 B3 = cycle launch mode (clip/gate/one-shot).
-        cycle_launch_mode(focused.load());
+    soft_index = std::min(soft_index, 2u);
+    const bool same_col = soft_active_col.load() == soft_index
+        && SampleSub(sample_sub.load()) != SampleSub::Chop;
+    // First press on a column selects its current page; re-press cycles (stock-like).
+    if (same_col) {
+        if (soft_index == 0)
+            soft_col0.store(uint8_t((soft_col0.load() + 1u) % sample_soft_column_len(0)));
+        else if (soft_index == 1)
+            soft_col1.store(uint8_t((soft_col1.load() + 1u) % sample_soft_column_len(1)));
+        else
+            soft_col2.store(uint8_t((soft_col2.load() + 1u) % sample_soft_column_len(2)));
+    }
+    soft_active_col.store(uint8_t(soft_index));
+    set_sample_sub(soft_column_current(soft_index));
+}
+
+void Engine::apply_sample_shift_soft(unsigned soft_index) {
+    soft_index = std::min(soft_index, 2u);
+    // Stock Shift+soft secondaries (+ glitch Launch on B2).
+    if (soft_index == 0) {
+        // Loop Lock: keep loop_point glued to start.
+        const bool on = !loop_lock.load();
+        loop_lock.store(on);
+        if (on) {
+            focus().voice.loop_point = focus().voice.start;
+            focus().sync_edit_to_voice();
+        }
+        set_status(on ? "Loop Lock ON" : "Loop Lock OFF");
         return;
     }
-    set_sample_sub(sample_soft_choice(bank, soft_index));
+    if (soft_index == 1) {
+        // Jump to Play page + toggle SAMPLE NOTE ON (stock-ish secondary).
+        soft_col1.store(1);
+        soft_active_col.store(1);
+        set_sample_sub(SampleSub::Launch);
+        toggle_sample_note_on();
+        return;
+    }
+    // B3 secondary: jump to Filt Env (stock secondary of Filter column).
+    soft_col2.store(1);
+    soft_active_col.store(2);
+    set_sample_sub(SampleSub::FiltEnv);
 }
 
 void Engine::apply_seq_soft(unsigned soft_index) {
@@ -407,6 +493,11 @@ void Engine::enter_pitch_page() {
 }
 
 void Engine::enter_chop_page() {
+    // Stock CHOP toggles: on replaces Trim knobs; again returns to soft-column page.
+    if (SampleSub(sample_sub.load()) == SampleSub::Chop) {
+        set_sample_sub(soft_column_current(soft_active_col.load() % 3u));
+        return;
+    }
     set_sample_sub(SampleSub::Chop);
 }
 
@@ -462,6 +553,7 @@ void Engine::cycle_sample_loop(int pad_index) {
     v.loop_mode = LoopMode((uint8_t(v.loop_mode) + 1) % 5);
     if (v.loop_mode == LoopMode::Scrub && v.loop_length_ms <= 0.f)
         v.loop_length_ms = 40.f;
+    // Live loop-mode change on sounding voices — no choke/restart.
     p.sync_edit_to_voice();
     set_status(std::string("SAMPLE LOOP ") + loop_mode_name(v.loop_mode));
 }
@@ -624,7 +716,8 @@ void Engine::set_seq_zoom_from_knob(float t01) {
 }
 
 void Engine::nudge_edit(int which, float delta) {
-    auto& v = focus().voice;
+    auto& pad = focus();
+    auto& v = pad.voice;
     if (which == 0) v.start = std::clamp(v.start + delta, 0.f, 1.f);
     else if (which == 1) v.end = std::clamp(v.end + delta, 0.f, 1.f);
     else if (which == 2) v.transpose_semitones = std::clamp(v.transpose_semitones + delta, -72.f, 72.f);
@@ -640,7 +733,8 @@ void Engine::nudge_edit(int which, float delta) {
         v.filter_loop_ms = std::clamp(v.filter_loop_ms + delta, 5.f, 2000.f);
         if (v.filter_amount < 0.25f) v.filter_amount = 0.7f;
     }
-    focus().sync_edit_to_voice();
+    // Live push — never retrigger / choke other pads.
+    pad.sync_edit_to_voice();
 }
 
 void Engine::enter_project_page() {

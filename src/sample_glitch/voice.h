@@ -47,9 +47,11 @@ inline const char* filter_mode_name(FilterEnvMode m) {
 struct VoiceParams {
     float start = 0.f; // unit interval
     float end = 1.f;
+    float loop_point = 0.f; // stock Trim K3 — loop return (unit interval)
     bool reverse = false;
     LoopMode loop_mode = LoopMode::OneShot;
     float loop_length_ms = 0.f;
+    float filter_reso = 0.2f; // 0..1 resonance (Filter page K2)
 
     float transpose_semitones = 0.f; // ±72 intentional
     float fine_cents = 0.f;
@@ -120,6 +122,17 @@ public:
 
     void note_off() { gate_ = false; }
 
+    // Live sound-design: push pad params into a playing voice without
+    // retriggering (no pos/age/gate reset). Trim/pitch/filter read params_
+    // every sample in process().
+    void live_params(const VoiceParams& params) {
+        params_ = params;
+        if (params_.reverse)
+            dir_ = -std::fabs(dir_ == 0.f ? 1.f : dir_);
+        else if (dir_ < 0.f && params_.loop_mode != LoopMode::PingPong)
+            dir_ = std::fabs(dir_ == 0.f ? 1.f : dir_);
+    }
+
     bool active() const { return active_.load(std::memory_order_acquire); }
 
     float process() {
@@ -137,12 +150,15 @@ public:
         }
         const float start = std::clamp(params_.start, 0.f, 1.f);
         const float end = std::clamp(params_.end, 0.f, 1.f);
+        const float loop_u = std::clamp(params_.loop_point, 0.f, 1.f);
         const float a = start * (n - 1.f);
         float b = end * (n - 1.f);
         if (params_.loop_mode == LoopMode::Scrub) b = scrub_end_;
 
         float lo = std::min(a, b), hi = std::max(a, b);
         if (hi <= lo + 1.f) hi = std::min(n - 1.f, lo + 1.f);
+        // Stock loop return point (between start/end); live-editable via Trim K3.
+        float loop_ret = std::clamp(loop_u * (n - 1.f), lo, hi);
 
         const unsigned sr = sample->sample_rate ? sample->sample_rate : 44100;
         float rate = playback_rate(params_) * float(sr) / float(host_sr_ ? host_sr_ : 44100);
@@ -156,7 +172,7 @@ public:
             break;
         case LoopMode::Forward:
         case LoopMode::Scrub:
-            if (pos_ > hi) pos_ = lo;
+            if (pos_ > hi) pos_ = loop_ret;
             if (pos_ < lo) pos_ = hi;
             break;
         case LoopMode::PingPong:
@@ -165,7 +181,7 @@ public:
             break;
         case LoopMode::Wrap:
             if (end >= start) {
-                if (pos_ > hi) pos_ = lo;
+                if (pos_ > hi) pos_ = loop_ret;
                 if (pos_ < lo) pos_ = hi;
             } else {
                 if (pos_ >= n) pos_ -= n;
@@ -191,9 +207,11 @@ public:
 
         float amp = amp_envelope();
         float cutoff = filter_envelope();
-        float coeff = std::clamp(cutoff * cutoff, 0.001f, 1.f);
+        // Mild resonance: blend a bit of feedback around the one-pole LP.
+        const float reso = std::clamp(params_.filter_reso, 0.f, 1.f);
+        float coeff = std::clamp(cutoff * cutoff * (1.f - 0.35f * reso), 0.001f, 1.f);
         filt_state_ += coeff * (s - filt_state_);
-        s = filt_state_;
+        s = filt_state_ + reso * 0.35f * (filt_state_ - s);
 
         age_++;
         if (!gate_ && amp < 1e-4f) active_.store(false, std::memory_order_release);

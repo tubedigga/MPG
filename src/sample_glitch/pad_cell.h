@@ -21,8 +21,21 @@ enum class LaunchMode : uint8_t { Toggle, Gate, OneShot }; // Toggle == clip
 // Primary modes = SAMPLE + SEQ hardware buttons (stock top-left).
 enum class PrimaryMode : uint8_t { Sample, Seq };
 
-// Sample soft submenu (B1/B2/B3 banks): trim / env / pitch / filter / chop.
-enum class SampleSub : uint8_t { Trim, Env, Pitch, Filter, Chop };
+// Stock-aligned SAMPLE soft columns (B1/B2/B3 each cycle their own pages):
+//   B1: Trim → Mix → AmpEnv
+//   B2: Tune/Pitch → Play/Launch
+//   B3: Filter → FiltEnv
+// CHOP hardware button toggles Chop (replaces Trim knobs, stock-style).
+enum class SampleSub : uint8_t {
+    Trim,
+    Mix,
+    Env,
+    Pitch,
+    Launch,
+    Filter,
+    FiltEnv,
+    Chop,
+};
 
 // Seq soft tools (B1/B2/B3): brace · zoom · lock (notes = wheel only).
 enum class SeqSub : uint8_t { Grid, Brace, Zoom, Lock };
@@ -31,10 +44,13 @@ enum class SeqSub : uint8_t { Grid, Brace, Zoom, Lock };
 enum class PadPage : uint8_t {
     Sequencer,
     Trim,
+    Mix,
     Pitch,
+    Launch,
     Chop,
     Envs,
     Filter,
+    FiltEnv,
     Browser,
     Global,
     Project,
@@ -59,9 +75,27 @@ inline const char* primary_label(PrimaryMode m) {
 inline const char* sample_sub_label(SampleSub s) {
     switch (s) {
     case SampleSub::Trim: return "TRIM";
-    case SampleSub::Env: return "ENV";
-    case SampleSub::Pitch: return "PITCH";
+    case SampleSub::Mix: return "MIX";
+    case SampleSub::Env: return "AMP ENV";
+    case SampleSub::Pitch: return "TUNE";
+    case SampleSub::Launch: return "PLAY";
+    case SampleSub::Filter: return "FILTER";
+    case SampleSub::FiltEnv: return "FILT ENV";
+    case SampleSub::Chop: return "CHOP";
+    }
+    return "?";
+}
+
+// Compact soft-button captions (fit B1–B3 chips).
+inline const char* sample_soft_chip(SampleSub s) {
+    switch (s) {
+    case SampleSub::Trim: return "TRIM";
+    case SampleSub::Mix: return "MIX";
+    case SampleSub::Env: return "AMP";
+    case SampleSub::Pitch: return "TUNE";
+    case SampleSub::Launch: return "PLAY";
     case SampleSub::Filter: return "FILT";
+    case SampleSub::FiltEnv: return "FENV";
     case SampleSub::Chop: return "CHOP";
     }
     return "?";
@@ -80,9 +114,12 @@ inline const char* seq_sub_label(SeqSub s) {
 inline PadPage page_for_sample_sub(SampleSub s) {
     switch (s) {
     case SampleSub::Trim: return PadPage::Trim;
+    case SampleSub::Mix: return PadPage::Mix;
     case SampleSub::Env: return PadPage::Envs;
     case SampleSub::Pitch: return PadPage::Pitch;
+    case SampleSub::Launch: return PadPage::Launch;
     case SampleSub::Filter: return PadPage::Filter;
+    case SampleSub::FiltEnv: return PadPage::FiltEnv;
     case SampleSub::Chop: return PadPage::Chop;
     }
     return PadPage::Trim;
@@ -92,15 +129,34 @@ inline const char* page_label(PadPage page) {
     switch (page) {
     case PadPage::Sequencer: return "SEQ";
     case PadPage::Trim: return "TRIM";
-    case PadPage::Pitch: return "PITCH";
+    case PadPage::Mix: return "MIX";
+    case PadPage::Pitch: return "TUNE";
+    case PadPage::Launch: return "PLAY";
     case PadPage::Chop: return "CHOP";
-    case PadPage::Envs: return "ENV";
-    case PadPage::Filter: return "FILT";
+    case PadPage::Envs: return "AMP ENV";
+    case PadPage::Filter: return "FILTER";
+    case PadPage::FiltEnv: return "FILT ENV";
     case PadPage::Browser: return "BROWSER";
     case PadPage::Global: return "GLOBAL";
     case PadPage::Project: return "PROJECT";
     }
     return "?";
+}
+
+// Stock: each soft button cycles its own column independently.
+inline SampleSub sample_soft_column_page(unsigned soft_index, unsigned step) {
+    static constexpr SampleSub col0[] = {SampleSub::Trim, SampleSub::Mix, SampleSub::Env};
+    static constexpr SampleSub col1[] = {SampleSub::Pitch, SampleSub::Launch};
+    static constexpr SampleSub col2[] = {SampleSub::Filter, SampleSub::FiltEnv};
+    soft_index = std::min(soft_index, 2u);
+    if (soft_index == 0) return col0[step % 3u];
+    if (soft_index == 1) return col1[step % 2u];
+    return col2[step % 2u];
+}
+
+inline unsigned sample_soft_column_len(unsigned soft_index) {
+    soft_index = std::min(soft_index, 2u);
+    return soft_index == 0 ? 3u : 2u;
 }
 
 // Per-step locks override pad defaults when set (Ash: unlocked steps use pad defaults).
@@ -205,12 +261,9 @@ struct ClipLane {
     SeqStep& step_at(unsigned i) { return steps[wrap_index(i)]; }
 };
 
-// Sample soft bank 0: TRIM|ENV|PITCH — bank 1: FILT|CHOP|(launch via B3).
-inline SampleSub sample_soft_choice(unsigned bank, unsigned soft_index) {
-    static constexpr SampleSub bank0[3] = {SampleSub::Trim, SampleSub::Env, SampleSub::Pitch};
-    static constexpr SampleSub bank1[3] = {SampleSub::Filter, SampleSub::Chop, SampleSub::Chop};
-    soft_index = std::min(soft_index, 2u);
-    return (bank & 1u) ? bank1[soft_index] : bank0[soft_index];
+// Deprecated bank helper (old forever-footer model). Prefer sample_soft_column_page.
+inline SampleSub sample_soft_choice(unsigned /*bank*/, unsigned soft_index) {
+    return sample_soft_column_page(soft_index, 0);
 }
 
 // Deprecated Shift-cycle helper (kept for host tests; UX no longer uses it).
@@ -222,6 +275,9 @@ inline PadPage cycle_focus_page(PadPage page) {
     case PadPage::Chop: return PadPage::Envs;
     case PadPage::Envs: return PadPage::Sequencer;
     case PadPage::Filter: return PadPage::Chop;
+    case PadPage::Mix: return PadPage::Envs;
+    case PadPage::Launch: return PadPage::Filter;
+    case PadPage::FiltEnv: return PadPage::Chop;
     default: return PadPage::Sequencer;
     }
 }
@@ -248,7 +304,9 @@ struct PadCell {
     std::shared_ptr<const LoadedSample> sample;
     VoiceParams voice {};
     ClipLane clip {};
-    LaunchMode launch_mode = LaunchMode::Toggle;
+    LaunchMode launch_mode = LaunchMode::Toggle; // SEQ clip launch (Toggle=clip)
+    // SAMPLE play (stock): one-shot default; Shift+Chop → note-on (gate while held).
+    bool sample_note_on = false;
     bool use_global_quant = true;
     LaunchQuant launch_quant = LaunchQuant::Step16th;
     bool held = false;
@@ -267,7 +325,14 @@ struct PadCell {
         return s && s->ok();
     }
 
-    void sync_edit_to_voice() { voice.level = level; }
+    // Copy pad level into VoiceParams and push to every active voice slot.
+    // Never note_on/note_off — editing SAMPLE must not choke or restart clips.
+    void sync_edit_to_voice() {
+        voice.level = level;
+        for (auto& v : voices) {
+            if (v.active()) v.live_params(voice);
+        }
+    }
 
     void load(std::shared_ptr<const LoadedSample> s) {
         store_sample(std::move(s));

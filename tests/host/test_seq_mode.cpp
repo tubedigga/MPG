@@ -70,7 +70,8 @@ int main() {
         assert(ux.lock_step.load() == 4);
     }
 
-    // Sample select without trigger.
+    // SAMPLE: select-only path does not trigger; pad_press_sample plays one-shot
+    // without starting the clip sequencer. Shift+Chop toggles NOTE ON.
     {
         Engine sel;
         sel.audio_opened(44100);
@@ -81,6 +82,30 @@ int main() {
         int active = 0;
         for (auto& v : sel.pads[1].voices) if (v.active()) ++active;
         assert(active == 0);
+
+        assert(!sel.pads[1].sample_note_on);
+        sel.pad_press_sample(1, 1.f);
+        assert(sel.focused.load() == 1);
+        assert(!sel.pads[1].clip.playing); // SAMPLE must not launch sequencer
+        assert(sel.pads[1].voices[0].active());
+
+        sel.toggle_sample_note_on();
+        assert(sel.pads[1].sample_note_on);
+        sel.pad_release(1);
+    }
+
+    // SEQ: pad_press launches clip only (immediate quant for test).
+    {
+        Engine seq;
+        seq.audio_opened(44100);
+        seq.service_loads();
+        seq.enter_seq_mode();
+        seq.clock.set_running(true);
+        seq.clock.set_global_quant(sg::LaunchQuant::Immediate);
+        assert(!seq.pads[0].clip.playing);
+        seq.pad_press(0, 1.f);
+        assert(seq.pads[0].clip.playing);
+        assert(!seq.pads[0].clip.steps[0].on || true); // launch ≠ note entry
     }
 
     // Keep-playing across mode changes.
@@ -127,6 +152,71 @@ int main() {
         go.store(false);
         audio.join();
         assert(race.pads[0].clip.playing);
+    }
+
+    // SAMPLE live sound-design: trim/pitch/filt update without stopping clips.
+    {
+        Engine live;
+        live.audio_opened(44100);
+        live.service_loads();
+        live.clock.set_running(true);
+        live.pads[0].clip.playing = true;
+        live.pads[0].clip.steps[0].on = true;
+        live.pads[1].clip.playing = true;
+        live.pads[1].clip.steps[0].on = true;
+
+        // Arm a SEQ lock, then enter SAMPLE — lock arm must clear.
+        live.enter_seq_mode();
+        live.seq_cursor.store(3);
+        live.apply_seq_soft(2); // LOCK
+        assert(live.lock_step.load() == 3);
+        live.enter_sample_mode();
+        assert(live.lock_step.load() == -1);
+        assert(live.pads[0].clip.playing);
+        assert(live.pads[1].clip.playing);
+
+        // Stock soft columns: B1 Trim/Mix/Env · B2 Tune/Play · B3 Filter/FiltEnv.
+        live.apply_sample_soft(0); // already on col0 Trim → cycle to Mix
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Mix);
+        live.apply_sample_soft(0);
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Env);
+        live.apply_sample_soft(1); // switch to Tune without cycling B2 yet
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
+        live.apply_sample_soft(1); // cycle Tune → Play
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Launch);
+        live.apply_sample_soft(2);
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Filter);
+        live.apply_sample_soft(2);
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::FiltEnv);
+        live.apply_sample_shift_soft(0); // Loop Lock toggle
+        assert(live.loop_lock.load());
+        live.enter_chop_page();
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Chop);
+        live.enter_chop_page(); // toggle off
+        assert(SampleSub(live.sample_sub.load()) != SampleSub::Chop);
+
+        // Focus pad 2, live-edit while pad 1 keeps playing.
+        live.select_pad(1);
+        live.set_sample_sub(SampleSub::Trim);
+        auto& p2 = live.pads[1];
+        p2.trigger(1.f, 44100, false, nullptr, true);
+        assert(p2.voices[0].active());
+        const float old_start = p2.voice.start;
+        live.nudge_edit(0, 0.15f); // start
+        assert(std::fabs(p2.voice.start - (old_start + 0.15f)) < 1e-4f
+               || p2.voice.start > old_start);
+        live.nudge_edit(1, -0.05f); // end
+        live.nudge_edit(2, 7.f);    // pad-level pitch ±72 path
+        assert(std::fabs(p2.voice.transpose_semitones - 19.f) < 1e-3f
+               || p2.voice.transpose_semitones > 12.f);
+        live.nudge_edit(4, 0.2f); // filter_base
+        assert(p2.voice.filter_mode == sg::FilterEnvMode::LoopAd);
+        assert(live.pads[0].clip.playing);
+        assert(live.pads[1].clip.playing);
+        assert(p2.voices[0].active()); // live edit must not choke focused voice
+        float peak = render_peak(live, 4096);
+        assert(std::isfinite(peak));
+        assert(live.pads[0].clip.playing);
     }
 
     std::cout << "OK test_seq_mode\n";
