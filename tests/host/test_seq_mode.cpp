@@ -957,10 +957,33 @@ int main() {
         assert(sg::PadPage(fx.page.load()) != sg::PadPage::PadFx);
     }
 
+    // Pad press routing: only SEQ (no overlay) toggles clips. Pad FX → sample
+    // one-shot. SAMPLE → sample. Browser/Global/Project leave sequences alone.
+    {
+        using sg::PadPressAction;
+        using sg::pad_press_action;
+        assert(pad_press_action(sg::PadPage::PadFx, sg::PrimaryMode::Sample)
+               == PadPressAction::SampleOneShot);
+        assert(pad_press_action(sg::PadPage::PadFx, sg::PrimaryMode::Seq)
+               == PadPressAction::SampleOneShot);
+        assert(pad_press_action(sg::PadPage::Trim, sg::PrimaryMode::Sample)
+               == PadPressAction::SampleOneShot);
+        assert(pad_press_action(sg::PadPage::Sequencer, sg::PrimaryMode::Seq)
+               == PadPressAction::SeqToggle);
+        assert(pad_press_action(sg::PadPage::Browser, sg::PrimaryMode::Sample)
+               == PadPressAction::None);
+        assert(pad_press_action(sg::PadPage::Browser, sg::PrimaryMode::Seq)
+               == PadPressAction::None);
+        assert(pad_press_action(sg::PadPage::Global, sg::PrimaryMode::Seq)
+               == PadPressAction::None);
+        assert(pad_press_action(sg::PadPage::Project, sg::PrimaryMode::Sample)
+               == PadPressAction::None);
+    }
+
     // Hold Pad FX + pad: select that pad's FX without launch/stop/retrigger.
-    // Short press still toggles. Bare pad_press still launches. All 16 Bank A pads.
-    // Shift+pad shortcut indices are selects while the button is held (the app
-    // checks pad_fx_hold_selects before the half/double switch).
+    // Short press still toggles. Bare pad on Pad FX → sample (not clip). All 16
+    // Bank A pads. Shift+pad shortcut indices are selects while the button is
+    // held (the app checks pad_fx_hold_selects before the half/double switch).
     {
         sg::PadFxHoldGesture open;
         assert(sg::pad_fx_button_edge(open, false, true)); // short press opens on the down edge
@@ -1012,13 +1035,15 @@ int main() {
         assert(!sg::pad_fx_button_edge(hold, true, false));
         assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
 
+        // Engine pad_press is still the SEQ API (tests arm clips directly).
+        // Surface routing must NOT call it while Pad FX is open — see
+        // pad_press_action above + Pad FX sample-trigger block below.
         fx.pad_press(0, 1.f);
         fx.pad_press(3, 1.f);
         assert(fx.pads[0].clip.playing && fx.pads[0].clip_want_on);
         assert(fx.pads[3].clip.playing && fx.pads[3].clip_want_on);
         assert(!fx.pads[1].clip.playing);
-        // pad_press focuses the launched pad. The editor page follows that pad,
-        // so put Params on the focused pad before the hold-selects.
+        // Focus follows pad_press; put Params on the focused pad before hold-selects.
         fx.set_pad_fx_view(sg::PadFxView::Params);
         assert(fx.focused.load() == 3);
         assert(fx.focus().fx_view == sg::PadFxView::Params);
@@ -1092,14 +1117,29 @@ int main() {
         assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
         assert(!fx.pads[1].clip.playing);
 
-        // Bare pad while the editor is open still launches and stops.
-        fx.pad_press(1, 1.f);
-        assert(fx.focused.load() == 1);
-        assert(fx.pads[1].clip.playing && fx.pads[1].clip_want_on);
-        assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
-        fx.pad_press(1, 1.f);
-        assert(!fx.pads[1].clip.playing && !fx.pads[1].clip_want_on);
-        assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
+        // Bare pad while Pad FX is open: surface routes to pad_press_sample.
+        // Clip launch/stop must stay untouched; audition may fire.
+        {
+            load_demos(fx);
+            assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+            assert(sg::pad_press_action(sg::PadPage::PadFx, sg::PrimaryMode::Seq)
+                   == sg::PadPressAction::SampleOneShot);
+            const bool c0 = fx.pads[0].clip.playing;
+            const bool w0 = fx.pads[0].clip_want_on;
+            const bool c3 = fx.pads[3].clip.playing;
+            const bool w3 = fx.pads[3].clip_want_on;
+            assert(!fx.pads[1].clip.playing && !fx.pads[1].clip_want_on);
+            fx.pad_press_sample(1, 1.f);
+            assert(fx.focused.load() == 1);
+            assert(!fx.pads[1].clip.playing && !fx.pads[1].clip_want_on);
+            assert(fx.pads[0].clip.playing == c0 && fx.pads[0].clip_want_on == w0);
+            assert(fx.pads[3].clip.playing == c3 && fx.pads[3].clip_want_on == w3);
+            bool audit = false;
+            for (unsigned i = sg::k_clip_voices; i < sg::k_max_voices; ++i)
+                if (fx.pads[1].voices[i].active()) audit = true;
+            assert(audit);
+            fx.pad_release(1);
+        }
 
         fx.set_pad_fx_view(sg::PadFxView::Mixer);
         assert(fx.pads[1].fx_view == sg::PadFxView::Mixer);

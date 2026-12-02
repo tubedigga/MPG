@@ -422,4 +422,23 @@ inline bool pad_fx_hold_selects(const PadFxHoldGesture& g, int pad) {
     return g.held && pad >= 0 && pad < int(k_num_pads);
 }
 
+// Bare pad-press destination after Mute / Erase / copy / hold-Pad-FX / Shift /
+// Chop handlers. Only SEQ (no overlay) toggles clips. Pad FX = live one-shots.
+// Browser / Global / Project leave sequences alone (Ash).
+enum class PadPressAction : uint8_t {
+    SampleOneShot, // pad_press_sample — SAMPLE + Pad FX
+    SeqToggle,     // pad_press — SEQ clip launch/stop only
+    None,          // overlays other than Pad FX
+};
+
+inline PadPressAction pad_press_action(PadPage page, PrimaryMode primary) {
+    if (page == PadPage::PadFx)
+        return PadPressAction::SampleOneShot;
+    if (page == PadPage::Browser || page == PadPage::Global || page == PadPage::Project)
+        return PadPressAction::None;
+    if (primary == PrimaryMode::Seq)
+        return PadPressAction::SeqToggle;
+    return PadPressAction::SampleOneShot;
+}
+
 } // namespace sg
