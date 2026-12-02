@@ -74,6 +74,12 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
         engine_.clock.nudge_tempo(float(delta));
         return;
     }
+    // Chop: wheel does not pitch and does not scroll slices (Ash) — pad press
+    // selects/edits the slice that pad owns.
+    if (page == sg::PadPage::Chop || engine_.in_chop_mode()) {
+        engine_.set_status("CHOP — press pad to select slice");
+        return;
+    }
     // Sample mode: pitch nudge on focused pad.
     engine_.nudge_edit(2, float(delta));
 }
@@ -95,11 +101,16 @@ void SampleGlitchApp::handle_wheel_press() {
         engine_.assign_pad_fx_from_catalog();
         return;
     }
-    // Ash: wheel press toggles the note, including while Shift is held,
-    // so a note can be dropped and its lock set without releasing Shift.
-    // Shift+wheel still scrolls; Shift+K1/K2/K3 stay param / value / rotate.
+    // SEQ first — always. Lock param (incl. AutoChop) must never eat wheel-click;
+    // Shift+click still toggles notes so a lock can be set without releasing Shift
+    // (Ash PR #25). Chop overlay / sample_sub Chop are irrelevant here.
     if (engine_.in_seq_mode() || sg::PadPage(engine_.page.load()) == sg::PadPage::Sequencer) {
         engine_.seq_wheel_click(engine_.shift.load());
+        return;
+    }
+    // Not SEQ: Chop mode does not use wheel click for slice select (pads do).
+    if (engine_.in_chop_mode()) {
+        engine_.set_status("CHOP — press pad to select slice");
         return;
     }
     engine_.set_status("wheel press — enter notes on SEQ");
@@ -200,9 +211,9 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 }
             }
 
-            // Chop page: pad1 starts lazy play; pads 2–16 drop chops (Ash stock-like).
-            if (sg::PadPage(engine_.page.load()) == sg::PadPage::Chop
-                && engine_.in_sample_mode()) {
+            // Chop overlay: pads assign/select/play slices of the focused sample only.
+            // Do not launch normal clip/sample hits while Chop is active (Ash).
+            if (engine_.in_chop_mode() && engine_.in_sample_mode()) {
                 engine_.chop_pad_press(event.pad);
                 return;
             }
@@ -425,7 +436,12 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             }
             engine_.set_pad_fx_view(sg::PadFxView::Slots);
         }
-        else if (page == sg::PadPage::Chop) engine_.equal_chop_split(2);
+        else if (page == sg::PadPage::Chop) {
+            // Soft B1 steps equal count down through 2..16 (not capped at 8).
+            const unsigned cur = engine_.focus().chop_count >= 2
+                ? engine_.focus().chop_count : 4u;
+            engine_.equal_chop_split(cur <= 2 ? 16u : cur - 1u);
+        }
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
         else if (page == sg::PadPage::Project) engine_.begin_save();
@@ -450,7 +466,12 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             break;
         }
         if (page == sg::PadPage::PadFx) engine_.set_pad_fx_view(sg::PadFxView::Params);
-        else if (page == sg::PadPage::Chop) engine_.equal_chop_split(4);
+        else if (page == sg::PadPage::Chop) {
+            // Soft B2 steps equal count up through 2..16.
+            const unsigned cur = engine_.focus().chop_count >= 2
+                ? engine_.focus().chop_count : 2u;
+            engine_.equal_chop_split(cur >= 16 ? 2u : cur + 1u);
+        }
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.confirm_erase_auto();
         else if (page == sg::PadPage::Project) engine_.load_project();
@@ -466,7 +487,10 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             break;
         }
         if (page == sg::PadPage::PadFx) engine_.set_pad_fx_view(sg::PadFxView::Mixer);
-        else if (page == sg::PadPage::Chop) engine_.equal_chop_split(shift ? 16u : 8u);
+        else if (page == sg::PadPage::Chop) {
+            // Soft B3 = jump presets: 8 · Shift = 16 (K3 still does continuous 2..16).
+            engine_.equal_chop_split(shift ? 16u : 8u);
+        }
         else if (page == sg::PadPage::Project) engine_.new_project();
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
@@ -847,8 +871,11 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         }
         switch (page) {
         case sg::PadPage::Trim:
-        case sg::PadPage::Chop:
             set_start(t);
+            break;
+        case sg::PadPage::Chop:
+            // Edit selected slice start (pad-owned); not whole-sample pitch/trim.
+            engine_.set_chop_edge(false, t);
             break;
         case sg::PadPage::Mix:
             pad.level = t;
@@ -918,8 +945,10 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         }
         switch (page) {
         case sg::PadPage::Trim:
-        case sg::PadPage::Chop:
             set_end(t);
+            break;
+        case sg::PadPage::Chop:
+            engine_.set_chop_edge(true, t);
             break;
         case sg::PadPage::Mix:
             // Send amount into shared send 1 (default Delay). 0 = dry, 1 = full send.
@@ -1003,10 +1032,9 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             push_live();
             break;
         case sg::PadPage::Chop: {
-            // K3 = equal split 2/4/8/16 (Ash).
-            static constexpr unsigned splits[] = {2u, 4u, 8u, 16u};
-            const int sel = std::clamp(int(t * 3.999f), 0, 3);
-            engine_.equal_chop_split(splits[sel]);
+            // K3 = equal split continuous 2..16 (Ash: not capped at 8 / not 2/4/8 only).
+            const unsigned n = unsigned(std::clamp(int(t * 14.999f) + 2, 2, 16));
+            engine_.equal_chop_split(n);
             break;
         }
         case sg::PadPage::Mix:
@@ -1088,6 +1116,9 @@ void SampleGlitchApp::lights(SurfaceLights& lights, Clock::time_point) {
     lights.button(SurfaceButton::KnobFx, ButtonLight::Dim); // global send unimplemented
     lights.button(SurfaceButton::TapTempo,
                   engine_.tempo_overlay.load() ? ButtonLight::Bright : ButtonLight::Dim);
+    // Chop LED lit while Chop overlay is active (Ash).
+    lights.button(SurfaceButton::Chop,
+                  engine_.in_chop_mode() ? ButtonLight::Bright : ButtonLight::Dim);
     // Mute LED only while held — Off on release (Ash: stuck Dim looked like mute-on).
     lights.button(SurfaceButton::Mute,
                   mute_held_ ? ButtonLight::Bright : ButtonLight::Off);
@@ -1098,13 +1129,31 @@ void SampleGlitchApp::lights(SurfaceLights& lights, Clock::time_point) {
     lights.button(SurfaceButton::PadBank, ButtonLight::Dim);
 
     // Focused pad = clearly bright; unfocused = dim — edit target must be obvious (Ash).
+    // Chop overlay: light pads that own slices; selected / playing brighter.
     const int focus_i = engine_.focused.load();
+    const bool chop_on = engine_.in_chop_mode();
+    const auto& chop_src = engine_.focus();
     for (unsigned pad = 0; pad < surface_pad_lights; ++pad) {
         if (pad >= sg::k_num_pads) { lights.pad(pad, Rgb {}); continue; }
         const auto& p = engine_.pads[pad];
         const bool focus = int(pad) == focus_i;
         Rgb c {};
-        if (p.audio_muted.load())
+        if (chop_on) {
+            const int slice = chop_src.slice_for_pad(int(pad));
+            const bool assigned = slice >= 0;
+            const bool selected = assigned && slice == chop_src.chop_selected;
+            const bool playing = assigned && chop_src.voices[sg::k_clip_voices].active()
+                && selected;
+            const bool lazy_seed = chop_src.chop_lazy_armed && assigned;
+            if (playing || (lazy_seed && selected))
+                c = Rgb {255, 120, 40}; // playing / lazy source
+            else if (selected)
+                c = Rgb {255, 210, 70}; // editing this slice
+            else if (assigned)
+                c = Rgb {90, 160, 255}; // owns a chop
+            else
+                c = Rgb {12, 12, 16}; // empty in overlay
+        } else if (p.audio_muted.load())
             c = focus ? Rgb {72, 72, 88} : Rgb {16, 16, 20}; // muted; focus still readable
         else if (p.held)
             c = focus ? Rgb {255, 95, 115} : Rgb {90, 28, 38};
@@ -1232,16 +1281,26 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
     g.drawVerticalLine(x_at(viz.end), float(y), float(y + h));
     g.setColour(juce::Colours::white); // loop
     g.drawVerticalLine(x_at(viz.loop_point), float(y + 2), float(y + h - 2));
-    // Chop markers (white ticks) when pad has slices.
+    // Chop markers + selected-slice highlight (Ash: pad press shows which chop).
     if (pad.chop_count > 0) {
+        if (pad.chop_selected >= 0 && unsigned(pad.chop_selected) < pad.chop_count) {
+            float a = 0.f, b = 1.f;
+            pad.chop_bounds(unsigned(pad.chop_selected), a, b);
+            const int x0 = x_at(a);
+            const int x1 = x_at(b);
+            g.setColour(juce::Colour(0x55ff4500));
+            g.fillRect(x0, y, std::max(1, x1 - x0), h);
+        }
         g.setColour(juce::Colour(0xffff4500));
         for (unsigned i = 0; i < pad.chop_count; ++i) {
             const int cx = x_at(pad.chops[i]);
+            const bool sel = int(i) == pad.chop_selected;
+            g.setColour(sel ? juce::Colours::white : juce::Colour(0xffff4500));
             g.drawVerticalLine(cx, float(y), float(y + h));
             if (i < 9) {
                 char num[4];
                 std::snprintf(num, sizeof(num), "%u", i + 1);
-                g.setFont(9.0f);
+                g.setFont(sel ? 11.0f : 9.0f);
                 g.setColour(juce::Colours::white);
                 g.drawSingleLineText(num, cx + 2, y + 10);
                 g.setColour(juce::Colour(0xffff4500));
@@ -1284,8 +1343,8 @@ void SampleGlitchApp::draw_sample_column_chips(juce::Graphics& g) {
     // any other Shift labels on SAMPLE pages (Ash) — Shift+B1 Loop Lock is status-only.
     const int active_col = int(engine_.soft_active_col.load() % 3u);
     if (sg::SampleSub(engine_.sample_sub.load()) == sg::SampleSub::Chop) {
-        // Chop softs = equal splits (Ash).
-        draw_soft_labels(g, "EQ 2\n*..", "EQ 4\n.*.", "EQ 8\n..*", 0);
+        // Chop softs: step equal 2..16 down/up; B3 presets 8 / Shift+16.
+        draw_soft_labels(g, "EQ −\n*..", "EQ +\n.*.", "EQ 8\n..*", 0);
         return;
     }
     char c0[24], c1[24], c2[24];
@@ -1543,15 +1602,20 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
     }
 
     if (page == sg::PadPage::Chop) {
-        // Wave owns the page; show chop count / lazy hint.
+        // Wave owns the page; show chop count / selected slice / lazy hint.
         g.setColour(juce::Colours::white);
         g.setFont(11.0f);
-        char chop_lab[40];
-        if (pad.chop_count > 0)
+        char chop_lab[48];
+        if (pad.chop_lazy_armed)
+            std::snprintf(chop_lab, sizeof(chop_lab), "lazy… %u", pad.chop_count);
+        else if (pad.chop_selected >= 0 && pad.chop_count > 0)
+            std::snprintf(chop_lab, sizeof(chop_lab), "slice %d/%u",
+                          pad.chop_selected + 1, pad.chop_count);
+        else if (pad.chop_count > 0)
             std::snprintf(chop_lab, sizeof(chop_lab), "%u chops", pad.chop_count);
         else
-            std::snprintf(chop_lab, sizeof(chop_lab), "pad1=play");
-        g.drawText(chop_lab, 200, 48, 110, 14, juce::Justification::centredRight, false);
+            std::snprintf(chop_lab, sizeof(chop_lab), "pad=lazy");
+        g.drawText(chop_lab, 180, 48, 130, 14, juce::Justification::centredRight, false);
         if (engine_.auto_record.load()) {
             g.setColour(juce::Colour(0xffff4500));
             g.setFont(10.0f);
@@ -1745,12 +1809,20 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
         const bool has_this_lock = st.has_auto(lock_ap);
         juce::Colour fill = in_br ? juce::Colour(0xff1a1a1a) : juce::Colour(0xff0a0a0a);
         int bar_h = on ? slot_h : 4;
-        // Lock curves stay drawn on notes without Shift (Ash). Shift only edits.
+        // Lock curves stay drawn without Shift (Ash). Shift only edits.
+        // Always reflect note on/off — AutoChop (and any lock) must not hide
+        // wheel-click toggles behind a lock-coloured bar (Ash PR #25).
         if (has_this_lock) {
             const float unit = sg::auto_param_to_unit(
                 lock_ap, sg::seq_step_auto_value(st, lock_ap, pad.voice));
             bar_h = std::max(3, int(float(slot_h) * std::clamp(unit, 0.05f, 1.f)));
-            fill = lock_col;
+            if (on) fill = lock_col;
+            else {
+                // Empty step with a lock value (K2/shape on empty): ghost the bar
+                // so wheel-click adding/removing the note stays obvious.
+                bar_h = std::max(3, bar_h / 3);
+                fill = lock_col.withMultipliedAlpha(in_br ? 0.28f : 0.16f);
+            }
         } else if (shift_locks) {
             const float unit = sg::auto_param_to_unit(
                 lock_ap, sg::seq_step_auto_value(st, lock_ap, pad.voice));
@@ -1941,12 +2013,16 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
             std::snprintf(k3, sizeof(k3), "SHP\n%s", sg::filter_mode_name(voice.filter_mode));
         }
         break;
-    case sg::PadPage::Chop:
-        std::snprintf(k1, sizeof(k1), "ST\n%.2f", double(voice.start));
-        std::snprintf(k2, sizeof(k2), "EN\n%.2f", double(voice.end));
+    case sg::PadPage::Chop: {
+        float a = voice.start, b = voice.end;
+        if (pad.chop_selected >= 0 && pad.chop_count > 0)
+            pad.chop_bounds(unsigned(pad.chop_selected), a, b);
+        std::snprintf(k1, sizeof(k1), "ST\n%.2f", double(a));
+        std::snprintf(k2, sizeof(k2), "EN\n%.2f", double(b));
         std::snprintf(k3, sizeof(k3), "EQ\n%u",
                       pad.chop_count >= 2 ? pad.chop_count : 0u);
         break;
+    }
     case sg::PadPage::Trim:
     default:
         // Shift: zoom start / zoom end only — no zoom-level knob (Ash).

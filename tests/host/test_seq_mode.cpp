@@ -104,6 +104,36 @@ int main() {
         sh.seq_wheel_click(false);
         assert(sh.focus().clip.steps[5].on);
         assert(sh.lock_step.load() == 3); // bare click does not re-arm
+
+        // AutoChop as lock param must not eat wheel-click (Ash PR #25).
+        sh.lock_param.store(uint8_t(sg::AutoChop));
+        assert(sh.current_lock_param() == sg::AutoChop);
+        sh.focus().load(std::make_shared<sg::LoadedSample>(sg::synth_demo("kick")));
+        sh.equal_chop_split(8);
+        sh.seq_cursor.store(6);
+        sh.focus().clip.steps[6] = {};
+        sh.focus().clip.steps[6].set_auto(sg::AutoChop, 3.f); // lock on empty step
+        assert(!sh.focus().clip.steps[6].on);
+        sh.seq_wheel_click(true); // Shift+click
+        assert(sh.focus().clip.steps[6].on);
+        assert(sh.focus().clip.steps[6].has_auto(sg::AutoChop));
+        sh.seq_wheel_click(true); // remove
+        assert(!sh.focus().clip.steps[6].on);
+        assert(sh.focus().clip.steps[6].has_auto(sg::AutoChop)); // lock stays
+        sh.seq_wheel_click(false); // bare click still toggles with AutoChop selected
+        assert(sh.focus().clip.steps[6].on);
+        // Entering SEQ clears Chop overlay so Chop LED / mode cannot linger.
+        sh.enter_sample_mode();
+        sh.enter_chop_page();
+        assert(sh.in_chop_mode());
+        sh.enter_seq_mode();
+        assert(sh.in_seq_mode());
+        assert(!sh.in_chop_mode());
+        sh.lock_param.store(uint8_t(sg::AutoChop));
+        sh.seq_cursor.store(7);
+        sh.focus().clip.steps[7] = {};
+        sh.seq_wheel_click(false);
+        assert(sh.focus().clip.steps[7].on);
     }
 
     // Erase+Seq clear lane (Erase alone must not clear steps — no erase-step API).
@@ -1771,27 +1801,54 @@ int main() {
         assert(std::fabs(pad.chops[0]) < 1e-4f);
         assert(std::fabs(pad.chops[1] - 0.25f) < 1e-4f);
         assert(std::fabs(pad.chops[3] - 0.75f) < 1e-4f);
+        assert(pad.chop_pad[0] == 0 && pad.chop_pad[3] == 3);
         float a = 0.f, b = 0.f;
         assert(pad.chop_bounds(1, a, b));
         assert(std::fabs(a - 0.25f) < 1e-4f);
         assert(std::fabs(b - 0.5f) < 1e-4f);
 
-        np->equal_chop_split(16);
-        assert(pad.chop_count == 16);
+        // Equal 2..16 continuous (not capped at 8 / not powers-of-two only).
+        for (unsigned n : {2u, 3u, 5u, 8u, 9u, 12u, 15u, 16u}) {
+            np->equal_chop_split(n);
+            assert(pad.chop_count == n);
+            assert(pad.slice_for_pad(0) == 0);
+            assert(pad.slice_for_pad(int(n - 1)) == int(n - 1));
+            float sa = 0.f, sb = 0.f;
+            assert(pad.chop_bounds(n - 1, sa, sb));
+            assert(std::fabs(sa - float(n - 1) / float(n)) < 1e-4f);
+            assert(std::fabs(sb - 1.f) < 1e-4f);
+        }
         np->equal_chop_split(2);
         assert(pad.chop_count == 2);
 
-        // Lazy chop: pad1 arms, pad2 drops at playhead.
+        // Lazy chop: first pad arms + owns slice 1; further pad drops at playhead.
+        pad.clear_chops();
         np->enter_chop_page();
+        assert(np->in_chop_mode());
         np->chop_pad_press(0);
         assert(pad.chop_lazy_armed);
         assert(pad.chop_count >= 1);
-        // Simulate playhead mid-sample then drop.
+        assert(pad.slice_for_pad(0) == 0);
         if (pad.voices[sg::k_clip_voices].active()) {
-            // Force a mid position by adding a synthetic chop.
-            assert(pad.add_chop_at(0.33f) >= 0);
+            assert(pad.add_chop_at(0.33f, 2) >= 0);
             assert(pad.chop_count >= 2);
+            assert(pad.slice_for_pad(2) >= 0);
         }
+        // After chops exist, pad press selects/plays that slice (not one-pad only).
+        pad.chop_lazy_armed = false;
+        for (auto& v : pad.voices) v.force_stop();
+        np->chop_pad_press(0);
+        assert(pad.chop_selected == 0);
+        assert(pad.voices[sg::k_clip_voices].active());
+        float sa = 0.f, sb = 0.f;
+        assert(pad.chop_bounds(0, sa, sb));
+        assert(sb <= 0.34f + 1e-3f); // bounded — not through rest of sample
+
+        // Leaving Chop clears overlay selection; chops remain for P-locks / re-entry.
+        np->enter_chop_page();
+        assert(!np->in_chop_mode());
+        assert(pad.chop_count >= 2);
+        assert(pad.chop_selected < 0);
 
         assert(std::string(sg::auto_param_lock_label(sg::AutoChop)) == "chop #");
         pad.clip.ensure_length(8);
@@ -1803,6 +1860,49 @@ int main() {
         np->pads[0].clip.steps[0].on = true;
         float peak = render_peak(*np, 2048);
         assert(std::isfinite(peak));
+    }
+
+    // AutoChop end bounds: slice N must stop at next chop (Ash: chop 12/16 played rest).
+    {
+        Engine ch;
+        ch.audio_opened(44100);
+        auto tone = std::make_shared<sg::LoadedSample>();
+        tone->name = "tone";
+        tone->sample_rate = 44100;
+        tone->mono.assign(44100, 0.4f); // 1s steady — slice length is unambiguous
+        auto& pad = ch.focus();
+        pad.load(tone);
+        ch.equal_chop_split(16);
+        assert(pad.chop_count == 16);
+        float a = 0.f, b = 0.f;
+        assert(pad.chop_bounds(11, a, b)); // chop 12 of 16
+        assert(std::fabs(a - 11.f / 16.f) < 1e-4f);
+        assert(std::fabs(b - 12.f / 16.f) < 1e-4f);
+
+        sg::VoiceParams params = pad.voice;
+        params.end = 1.f; // full-sample end — the live_params bug source
+        sg::SeqStep st {};
+        st.on = true;
+        st.set_auto(sg::AutoChop, 11.f);
+        pad.apply_chop_lock(params, &st);
+        assert(std::fabs(params.start - a) < 1e-4f);
+        assert(std::fabs(params.end - b) < 1e-4f);
+        assert(params.loop_mode == sg::LoopMode::OneShot);
+
+        pad.clip.ensure_length(16);
+        pad.clip.loop_start = 0;
+        pad.clip.loop_end = 15;
+        pad.clip.steps[0] = st;
+        pad.clip.playing = true;
+        ch.clock.set_running(true);
+        ch.clock.set_global_quant(sg::LaunchQuant::Immediate);
+        pad.trigger_clip(1.f, 44100, &st);
+        assert(pad.voices[0].active());
+        // One slice ≈ 44100/16 ≈ 2756 frames. 4500 frames >> slice, << rest-of-sample
+        // from chop 12 (~12000). Must be silent/inactive if end bounds stick under
+        // per-buffer live_params.
+        (void)render_peak(ch, 4500);
+        assert(!pad.voices[0].active());
     }
 
     // Elektron-style brace rotate: events move, brace bounds stay (Ash).
