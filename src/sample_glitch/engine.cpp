@@ -720,9 +720,11 @@ void Engine::pad_release(int pad_index) {
 }
 
 void Engine::toggle_sample_note_on() {
+    // Shift+Chop — SAMPLE pages never draw status_text(), so use the same mid
+    // confirm toast as Metro / Shift+pad length (Ash: ~1s on/off flash).
     auto& p = focus();
     p.sample_note_on = !p.sample_note_on;
-    set_status(std::string(p.name) + (p.sample_note_on ? " NOTE ON (gate)" : " ONE SHOT"));
+    flash_confirm(p.sample_note_on ? "NOTE ON" : "ONE SHOT");
 }
 
 void Engine::seq_pad_note_entry(int pad_index, float velocity) {
@@ -923,7 +925,8 @@ void Engine::apply_sample_shift_soft(unsigned soft_index) {
             focus().voice.loop_point = focus().voice.start;
             focus().sync_edit_to_voice();
         }
-        set_status(on ? "Loop Lock ON" : "Loop Lock OFF");
+        // Same brief confirm toast as NOTE ON / Metro (status_text invisible on SAMPLE).
+        flash_confirm(on ? "Loop Lock ON" : "Loop Lock OFF");
         return;
     }
     if (soft_index == 1) {

@@ -201,7 +201,7 @@ int main() {
     }
 
     // SAMPLE: select-only path does not trigger; pad_press_sample plays one-shot
-    // without starting the clip sequencer. Shift+Chop toggles NOTE ON.
+    // without starting the clip sequencer. Shift+Chop toggles NOTE ON + confirm toast.
     {
         Engine sel;
         sel.audio_opened(44100);
@@ -222,9 +222,51 @@ int main() {
             if (sel.pads[1].voices[i].active()) audit_on = true;
         assert(audit_on);
 
+        assert(sel.confirm_ns.load() == 0);
+        sel.toggle_sample_note_on();
+        assert(sel.pads[1].sample_note_on);
+        assert(sel.confirm_ns.load() != 0);
+        assert(std::string(sel.confirm_text.data()) == "NOTE ON");
+        sel.toggle_sample_note_on();
+        assert(!sel.pads[1].sample_note_on);
+        assert(std::string(sel.confirm_text.data()) == "ONE SHOT");
         sel.toggle_sample_note_on();
         assert(sel.pads[1].sample_note_on);
         sel.pad_release(1);
+    }
+
+    // NOTE ON gates SAMPLE audition on pad release; ONE SHOT launch does not.
+    {
+        Engine gate;
+        gate.audio_opened(44100);
+        load_demos(gate);
+        gate.enter_sample_mode();
+        auto& p = gate.pads[0];
+        p.voice.loop_mode = sg::LoopMode::Forward;
+        p.voice.amp_mode = sg::AmpEnvMode::Adsr;
+        p.voice.amp_attack_ms = 1.f;
+        p.voice.amp_decay_ms = 10.f;
+        p.voice.amp_sustain = 1.f;
+        p.voice.amp_release_ms = 20.f;
+        p.voice.start = 0.f;
+        p.voice.end = 1.f;
+        p.sync_edit_to_voice();
+
+        p.sample_note_on = false;
+        gate.pad_press_sample(0, 1.f);
+        assert(render_peak(gate, 2205) > 1e-4f);
+        gate.pad_release(0);
+        assert(render_peak(gate, 4410) > 1e-4f); // still sounding after release
+        assert(p.voices[sg::k_clip_voices].active());
+        for (auto& v : p.voices) v.force_stop();
+
+        p.sample_note_on = true;
+        gate.pad_press_sample(0, 1.f);
+        assert(render_peak(gate, 2205) > 1e-4f);
+        gate.pad_release(0);
+        (void)render_peak(gate, 4410); // cover amp release (~20ms) + settle
+        assert(render_peak(gate, 4410) < 1e-4f); // gated off
+        assert(!p.voices[sg::k_clip_voices].active());
     }
 
     // SEQ: pad_press launches clip only (immediate quant for test).
@@ -2020,6 +2062,14 @@ int main() {
         assert(std::string(conf.confirm_text.data()) == "half speed");
         conf.double_speed();
         assert(std::string(conf.confirm_text.data()) == "double speed");
+        conf.toggle_metronome();
+        assert(std::string(conf.confirm_text.data()) == "Metro on");
+        conf.toggle_sample_note_on();
+        assert(std::string(conf.confirm_text.data()) == "NOTE ON");
+        conf.apply_sample_shift_soft(0); // Loop Lock
+        assert(std::string(conf.confirm_text.data()) == "Loop Lock ON");
+        conf.apply_sample_shift_soft(0);
+        assert(std::string(conf.confirm_text.data()) == "Loop Lock OFF");
     }
 
     // SEQ grid playhead color: yellow, distinct from edit/lock blues (Ash).
