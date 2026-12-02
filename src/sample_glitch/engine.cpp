@@ -1686,6 +1686,15 @@ void Engine::toggle_step_at_cursor() {
     set_status(std::string("step ") + std::to_string(step + 1) + (on ? " ON" : " OFF"));
 }
 
+void Engine::seq_wheel_click(bool shift_held) {
+    // Click adds/toggles the note at the hover step, including while Shift is
+    // held, so the note can be dropped and its lock set without releasing Shift.
+    // Shift+wheel still scrolls; Shift+K1/K2/K3 stay param / value / rotate.
+    if (shift_held)
+        arm_lock_step_at_cursor();
+    toggle_step_at_cursor();
+}
+
 void Engine::clear_focused_lane() {
     break_undo_coalesce();
     push_undo();

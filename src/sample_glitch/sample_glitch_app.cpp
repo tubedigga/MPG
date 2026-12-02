@@ -84,13 +84,11 @@ void SampleGlitchApp::handle_wheel_press() {
         engine_.assign_pad_fx_from_catalog();
         return;
     }
-    // Ash: wheel press toggles note. Shift+press arms step locks.
+    // Ash: wheel press toggles the note, including while Shift is held,
+    // so a note can be dropped and its lock set without releasing Shift.
+    // Shift+wheel still scrolls; Shift+K1/K2/K3 stay param / value / rotate.
     if (engine_.in_seq_mode() || sg::PadPage(engine_.page.load()) == sg::PadPage::Sequencer) {
-        if (engine_.shift.load()) {
-            engine_.arm_lock_step_at_cursor();
-            return;
-        }
-        engine_.toggle_step_at_cursor();
+        engine_.seq_wheel_click(engine_.shift.load());
         return;
     }
     engine_.set_status("wheel press — enter notes on SEQ");
