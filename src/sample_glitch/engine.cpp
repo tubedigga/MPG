@@ -1921,6 +1921,7 @@ void Engine::set_seq_zoom_from_knob(float t01) {
 void Engine::nudge_edit(int which, float delta) {
     auto& pad = focus();
     auto& v = pad.voice;
+    // Start/end nudges pull loop into range via sync_edit_to_voice → clamp_trim_markers.
     if (which == 0) v.start = std::clamp(v.start + delta, 0.f, 1.f);
     else if (which == 1) v.end = std::clamp(v.end + delta, 0.f, 1.f);
     else if (which == 2) v.transpose_semitones = std::clamp(v.transpose_semitones + delta, -72.f, 72.f);

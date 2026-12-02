@@ -120,6 +120,16 @@ struct VoiceParams {
     float reverb_mix = 0.f; // send 2 (default Reverb)
 };
 
+// Keep loop inside the trim window. Start always begins playback; loop is only
+// the return point after the first pass reaches end (Ash — never past end).
+inline void clamp_trim_markers(VoiceParams& v) {
+    v.start = std::clamp(v.start, 0.f, 1.f);
+    v.end = std::clamp(v.end, 0.f, 1.f);
+    const float lo = std::min(v.start, v.end);
+    const float hi = std::max(v.start, v.end);
+    v.loop_point = std::clamp(v.loop_point, lo, hi);
+}
+
 inline float playback_rate(const VoiceParams& p, float pitch_env_semis = 0.f) {
     float semis = p.octave * 12.f + p.transpose_semitones + p.fine_cents / 100.f + pitch_env_semis;
     semis = std::clamp(semis, -72.f, 72.f);
@@ -139,6 +149,7 @@ public:
         const LoadedSample* raw = (sample_hold_ && sample_hold_->ok()) ? sample_hold_.get() : nullptr;
         sample_ptr_.store(raw, std::memory_order_release);
         params_ = params;
+        clamp_trim_markers(params_);
         velocity_ = std::clamp(velocity, 0.f, 1.f);
         host_sr_ = host_sr ? host_sr : 44100;
         active_.store(raw != nullptr, std::memory_order_release);
@@ -152,6 +163,7 @@ public:
         filt_bp_ = 0.f;
         last_cutoff01_ = std::clamp(params_.filter_base, 0.f, 1.f);
         dir_ = params_.reverse ? -1.f : 1.f;
+        crossed_end_ = false;
         if (!raw) return;
         const float n = float(raw->mono.size());
         if (!(n > 1.f) || !std::isfinite(n)) {
@@ -159,6 +171,7 @@ public:
             sample_ptr_.store(nullptr, std::memory_order_release);
             return;
         }
+        // Start is always the play origin — never snap to loop on note-on.
         const float start = std::clamp(params_.start, 0.f, 1.f);
         const float end = std::clamp(params_.end, 0.f, 1.f);
         pos_ = start * (n - 1.f);
@@ -195,6 +208,7 @@ public:
     // every sample in process().
     void live_params(const VoiceParams& params) {
         params_ = params;
+        clamp_trim_markers(params_);
         if (params_.reverse)
             dir_ = -std::fabs(dir_ == 0.f ? 1.f : dir_);
         else if (dir_ < 0.f && params_.loop_mode != LoopMode::PingPong)
@@ -216,15 +230,17 @@ public:
             active_.store(false, std::memory_order_release);
             return 0.f;
         }
-        const float start = std::clamp(params_.start, 0.f, 1.f);
-        const float end = std::clamp(params_.end, 0.f, 1.f);
-        const float loop_u = std::clamp(params_.loop_point, 0.f, 1.f);
+        // Defense in depth: loop stays inside [start, end] even if a caller skipped clamp.
+        clamp_trim_markers(params_);
+        const float start = params_.start;
+        const float end = params_.end;
+        const float loop_u = params_.loop_point;
         const float a = start * (n - 1.f);
         const float b = end * (n - 1.f);
         float lo = std::min(a, b), hi = std::max(a, b);
         if (hi <= lo + 1.f) hi = std::min(n - 1.f, lo + 1.f);
-        // Blue loop marker (Trim K3): whenever looping, region is loop-point→end
-        // (or start→end when loop_point sits at/near start). Same for Forward + Ping-pong.
+        // Blue loop marker (Trim K3): return point after first pass start→end.
+        // Loop at/near end collapses to start→end (stock-style full-region loop).
         float loop_ret = std::clamp(loop_u * (n - 1.f), lo, hi);
         if (loop_ret >= hi - 0.5f) loop_ret = lo;
 
@@ -241,15 +257,38 @@ public:
             if (dir_ < 0 && pos_ <= lo) { active_.store(false, std::memory_order_release); return 0.f; }
             break;
         case LoopMode::Forward:
-            // Loop-point→end (or start→end if loop_point == start).
-            if (pos_ > hi) pos_ = loop_ret;
-            if (pos_ < loop_ret) pos_ = loop_ret;
+            // First pass: start→end. After wrap: loop→end→loop…
+            // Do not snap pos up to loop_ret before the first end crossing — that
+            // ignored start whenever start < loop (Ash).
+            if (pos_ > hi) {
+                pos_ = loop_ret;
+                crossed_end_ = true;
+            }
+            if (crossed_end_ && pos_ < loop_ret) pos_ = loop_ret;
+            if (pos_ < lo) pos_ = lo;
             break;
         case LoopMode::PingPong: {
-            // Bounce loop-point↔end (same region as Forward).
-            const float ping_lo = loop_ret;
-            if (pos_ >= hi) { pos_ = hi; dir_ = -std::fabs(dir_ == 0.f ? 1.f : dir_); }
-            if (pos_ <= ping_lo) { pos_ = ping_lo; dir_ = std::fabs(dir_ == 0.f ? 1.f : dir_); }
+            // First pass travels start→end; after that, bounce loop↔end.
+            if (!crossed_end_) {
+                if (pos_ >= hi) {
+                    pos_ = hi;
+                    dir_ = -std::fabs(dir_ == 0.f ? 1.f : dir_);
+                    crossed_end_ = true;
+                } else if (pos_ <= lo) {
+                    pos_ = lo;
+                    dir_ = std::fabs(dir_ == 0.f ? 1.f : dir_);
+                }
+            } else {
+                const float ping_lo = loop_ret;
+                if (pos_ >= hi) {
+                    pos_ = hi;
+                    dir_ = -std::fabs(dir_ == 0.f ? 1.f : dir_);
+                }
+                if (pos_ <= ping_lo) {
+                    pos_ = ping_lo;
+                    dir_ = std::fabs(dir_ == 0.f ? 1.f : dir_);
+                }
+            }
             break;
         }
         }
@@ -495,6 +534,7 @@ private:
     float pos_ = 0.f;
     float scrub_end_ = 0.f;
     float dir_ = 1.f;
+    bool crossed_end_ = false; // false until first hit of trim end (start always plays first)
     uint32_t age_ = 0;
     AmpPhase amp_phase_ = AmpPhase::Attack;
     float amp_phase_pos_ = 0.f;

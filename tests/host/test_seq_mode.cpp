@@ -564,6 +564,53 @@ int main() {
         assert(p.voice.loop_mode == sg::LoopMode::OneShot);
     }
 
+    // Trim markers: loop clamped into [start, end]; start always begins playback.
+    {
+        // Exact clamp: loop_point = clamp(loop, min(start,end), max(start,end)).
+        sg::VoiceParams markers;
+        markers.start = 0.f;
+        markers.end = 0.5f;
+        markers.loop_point = 1.f; // old sample end — past trimmed end
+        sg::clamp_trim_markers(markers);
+        assert(std::fabs(markers.loop_point - 0.5f) < 1e-6f);
+        assert(std::fabs(markers.start) < 1e-6f);
+        assert(std::fabs(markers.end - 0.5f) < 1e-6f);
+
+        markers.start = 0.3f;
+        markers.end = 0.8f;
+        markers.loop_point = 0.1f; // before start
+        sg::clamp_trim_markers(markers);
+        assert(std::fabs(markers.loop_point - 0.3f) < 1e-6f);
+
+        Engine trim;
+        trim.audio_opened(44100);
+        trim.service_loads();
+        auto& tp = trim.pads[0];
+        tp.voice.start = 0.f;
+        tp.voice.end = 0.5f;
+        tp.voice.loop_point = 1.f;
+        tp.sync_edit_to_voice(); // moving end/start must pull loop inside
+        assert(std::fabs(tp.voice.loop_point - 0.5f) < 1e-6f);
+
+        // Start always plays first — Forward must not snap to loop before end.
+        tp.voice.start = 0.f;
+        tp.voice.end = 0.8f;
+        tp.voice.loop_point = 0.4f;
+        tp.voice.loop_mode = sg::LoopMode::Forward;
+        tp.voice.amp_mode = sg::AmpEnvMode::Adsr;
+        tp.voice.amp_sustain = 1.f;
+        tp.voice.level = 1.f;
+        tp.sync_edit_to_voice();
+        trim.pad_press_sample(0, 1.f);
+        auto& tv = tp.voices[sg::k_clip_voices];
+        assert(tv.active());
+        assert(tv.norm_pos() < 0.05f); // at start
+        // A few samples at unity rate — still near start, not snapped to 0.4.
+        for (int i = 0; i < 16; ++i) (void)tv.process();
+        assert(tv.norm_pos() < 0.2f);
+        assert(tv.norm_pos() < 0.35f); // must not jump to loop_point
+    }
+
     // Stock-style knob automation: Record writes playhead step; Erase clears param.
     {
         Engine aut;
@@ -2193,6 +2240,7 @@ int main() {
 
         unsetenv("SAMPLE_GLITCH_CARD");
         fs::remove_all(root);
+    }
 
     // Transport bar phase: clock position inside the brace, not clip.playing.
     // 120 BPM @ 44100 → 22050 samples/beat, 5512.5 samples per 16th.
