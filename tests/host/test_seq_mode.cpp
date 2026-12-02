@@ -1102,13 +1102,15 @@ int main() {
         cp.pads[1].clip.steps[4].on = true;
         auto s0 = cp.pads[0].sample_ptr();
         auto s1 = cp.pads[1].sample_ptr();
-        // SEQ copy: sequence only.
+        // SEQ copy: sequence only. Latch stays until paste (release Shift on hardware).
         cp.enter_seq_mode();
         cp.focused.store(0);
         cp.arm_copy();
         assert(cp.copy_armed());
         assert(std::string(cp.confirm_text.data()) == "copy sequence");
+        assert(cp.status_text().find("release Shift") != std::string::npos);
         assert(cp.paste_copy_to(1));
+        assert(!cp.copy_armed()); // disarmed after paste
         assert(cp.pads[1].clip.steps[0].on);
         assert(cp.pads[1].clip.steps[0].has_auto(sg::AutoStart));
         assert(!cp.pads[1].clip.steps[4].on);
@@ -1123,7 +1125,9 @@ int main() {
         cp.focused.store(0);
         cp.arm_copy();
         assert(std::string(cp.confirm_text.data()) == "copy sample");
+        assert(cp.status_text().find("release Shift") != std::string::npos);
         assert(cp.paste_copy_to(1));
+        assert(!cp.copy_armed());
         assert(cp.pads[1].sample_ptr() == cp.pads[0].sample_ptr());
         // Sequence on dest untouched by sample copy.
         assert(!cp.pads[1].clip.steps[0].on);

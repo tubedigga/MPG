@@ -228,17 +228,20 @@ void Engine::flash_confirm(std::string_view text) {
 }
 
 void Engine::arm_copy() {
-    // Independent SAMPLE vs SEQ copy (Ash). Never copies the other domain.
+    // Shift+Erase latches copy from focused pad. Release Shift, then pad pastes
+    // (no launch / no Shift+pad). SAMPLE=sample only; SEQ=sequence only (Ash).
     const int src = std::clamp(focused.load(), 0, int(k_num_pads) - 1);
     copy_source_pad.store(src);
     if (in_sample_mode()) {
         copy_kind.store(uint8_t(CopyKind::Sample));
         flash_confirm("copy sample");
+        set_status("copy sample — release Shift · pad to paste");
         return;
     }
     if (in_seq_mode()) {
         copy_kind.store(uint8_t(CopyKind::Sequence));
         flash_confirm("copy sequence");
+        set_status("copy sequence — release Shift · pad to paste");
         return;
     }
     copy_kind.store(uint8_t(CopyKind::None));

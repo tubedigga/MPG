@@ -72,7 +72,7 @@ Filter page CUT bar shows **filter_base** only (not live env-modulated cutoff). 
 
 ## Copy (Shift+Erase)
 
-Shift+Erase was free (bare Erase stays Erase+knob / Erase+SEQ). Arms a mode-aware copy from the focused pad, then the next pad is the destination:
+Shift+Erase was free (bare Erase stays Erase+knob / Erase+SEQ). **Shift+Erase** copies the focused pad and latches copy — **release Shift**, then the **next pad press pastes** (does not launch and does not run Shift+pad shortcuts):
 
 | Mode | Prompt | Copies | Leaves alone |
 | --- | --- | --- | --- |

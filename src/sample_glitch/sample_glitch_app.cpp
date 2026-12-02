@@ -125,6 +125,13 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 return;
             }
 
+            // Shift+Erase latches copy; release Shift, then next pad pastes.
+            // Must beat Shift+pad shortcuts and launch/trigger (Ash).
+            if (engine_.copy_armed() && event.pad >= 0 && event.pad < int(sg::k_num_pads)) {
+                engine_.paste_copy_to(event.pad);
+                return;
+            }
+
             if (engine_.shift.load() && event.pad >= 0) {
                 // Ash: Shift+pad = ONLY stock shortcuts — never start/stop.
                 switch (event.pad) {
@@ -149,12 +156,6 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 default:
                     return;
                 }
-            }
-
-            // Shift+Erase copy: next pad is destination (sample-only or seq-only).
-            if (engine_.copy_armed() && event.pad >= 0 && event.pad < int(sg::k_num_pads)) {
-                engine_.paste_copy_to(event.pad);
-                return;
             }
 
             // Chop page: pad1 starts lazy play; pads 2–16 drop chops (Ash stock-like).
@@ -236,7 +237,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     if (button == SurfaceButton::Erase) {
         erase_held_ = pressed;
         if (!pressed) return;
-        // Shift+Erase was free — arm SAMPLE/SEQ-independent copy (Ash).
+        // Shift+Erase latches copy; release Shift, then pad pastes (Ash).
         // Bare Erase+SEQ clears lane; Erase+knob clears that param's automation.
         if (engine_.shift.load()) {
             engine_.arm_copy();
@@ -246,7 +247,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             engine_.clear_focused_lane();
             return;
         }
-        engine_.set_status("Erase+knob = clear auto · Erase+SEQ = clear lane · Shift+Erase = copy");
+        engine_.set_status("Erase+knob = clear auto · Erase+SEQ = clear lane · Shift+Erase = copy latch");
         return;
     }
     if (button == SurfaceButton::Seq) {
