@@ -81,7 +81,7 @@ void Engine::refresh_card() {
 }
 
 void Engine::open_browser() {
-    // Remember prior screen so Soft B1 Back can restore SAMPLE/SEQ.
+    // Remember prior screen so Soft B1 Back at library root can restore SAMPLE/SEQ.
     browser_return_primary.store(primary.load());
     browser_return_page.store(page.load());
     browser_return_sample_sub.store(sample_sub.load());
@@ -105,6 +105,17 @@ void Engine::open_browser() {
 }
 
 void Engine::browser_back() {
+    // Soft B1 Back: climb one folder when nested; leave browser only at root.
+    bool at_root = true;
+    {
+        std::lock_guard<std::mutex> guard(browser_lock);
+        at_root = browser_root.empty() || browser_folder.empty()
+                  || browser_folder == browser_root;
+    }
+    if (!at_root) {
+        browser_up();
+        return;
+    }
     for (auto& p : pads) p.clear_browser_preview();
     const auto pri = PrimaryMode(browser_return_primary.load());
     if (pri == PrimaryMode::Seq) {
@@ -333,7 +344,7 @@ void Engine::browser_activate() {
         set_status("cannot open selection");
         return;
     }
-    // Commit assign; stay in browser — Soft B1 Back returns to prior screen.
+    // Commit assign; stay in browser — Soft B1 Back climbs folders / exits at root.
     const int pad = focused.load();
     flash_assign_banner(chosen.name, pad);
     queue_load_file(pad, chosen.path);

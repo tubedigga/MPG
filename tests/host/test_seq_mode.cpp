@@ -534,13 +534,14 @@ int main() {
         assert(std::fabs(sg::playback_rate(p, 24.f) - std::exp2((13.f + 24.f) / 12.f)) < 1e-3f);
     }
 
-    // Browser: Sample Library root, nested enter, assign stays, B1 Back restores.
+    // Browser: Sample Library root, nested enter, assign stays, B1 Back climbs then exits.
     {
         namespace fs = std::filesystem;
         const fs::path root = fs::temp_directory_path() / "sg-browser-enter-test";
         fs::remove_all(root);
-        fs::create_directories(root / "Sample Library" / "Kicks");
+        fs::create_directories(root / "Sample Library" / "Kicks" / "Deep");
         {
+            std::ofstream(root / "Sample Library" / "Kicks" / "Deep" / "deep.wav") << "x";
             std::ofstream(root / "Sample Library" / "Kicks" / "a.wav") << "x";
             std::ofstream(root / "Sample Library" / "top.wav") << "x";
         }
@@ -585,14 +586,56 @@ int main() {
                 }
             }
         }
-        br.browser_activate(); // queue load — stay in browser; B1 Back exits
+        br.browser_activate(); // queue load — stay in browser; B1 Back climbs folders
         assert(sg::PadPage(br.page.load()) == sg::PadPage::Browser);
         assert(br.assign_banner_pad.load() == br.focused.load() + 1);
         assert(std::string(br.assign_banner_name.data()).find(".wav") != std::string::npos
                || br.assign_banner_name[0] != '\0');
         br.service_loads(); // clear pending File so later previews can queue
         assert(br.assign_banner_pad.load() == br.focused.load() + 1);
+        // Nested: Soft B1 Back goes up one level, does not leave the browser.
         br.browser_back();
+        assert(sg::PadPage(br.page.load()) == sg::PadPage::Browser);
+        assert(br.browser_folder == br.browser_root);
+        // At library root, Soft B1 Back restores the prior SAMPLE page.
+        br.browser_back();
+        assert(sg::PadPage(br.page.load()) == sg::PadPage::Filter);
+
+        // Two levels deep: Back climbs Kicks → root → exit.
+        br.open_browser();
+        {
+            std::lock_guard<std::mutex> guard(br.browser_lock);
+            kicks_idx = -1;
+            for (int i = 0; i < int(br.browser_entries.size()); ++i) {
+                if (br.browser_entries[size_t(i)].is_folder
+                    && br.browser_entries[size_t(i)].name == "Kicks")
+                    kicks_idx = i;
+            }
+        }
+        assert(kicks_idx >= 0);
+        br.browser_cursor.store(kicks_idx);
+        br.browser_activate();
+        int deep_idx = -1;
+        {
+            std::lock_guard<std::mutex> guard(br.browser_lock);
+            for (int i = 0; i < int(br.browser_entries.size()); ++i) {
+                if (br.browser_entries[size_t(i)].is_folder
+                    && br.browser_entries[size_t(i)].name == "Deep")
+                    deep_idx = i;
+            }
+        }
+        assert(deep_idx >= 0);
+        br.browser_cursor.store(deep_idx);
+        br.browser_activate();
+        assert(br.browser_folder.find("Deep") != std::string::npos);
+        br.browser_back(); // Deep → Kicks
+        assert(sg::PadPage(br.page.load()) == sg::PadPage::Browser);
+        assert(br.browser_folder.find("Kicks") != std::string::npos);
+        assert(br.browser_folder.find("Deep") == std::string::npos);
+        br.browser_back(); // Kicks → Sample Library root
+        assert(sg::PadPage(br.page.load()) == sg::PadPage::Browser);
+        assert(br.browser_folder == br.browser_root);
+        br.browser_back(); // root → prior SAMPLE page
         assert(sg::PadPage(br.page.load()) == sg::PadPage::Filter);
 
         // Re-enter: wheel preview on files; ".." back-out.
@@ -609,12 +652,20 @@ int main() {
         assert(kicks_idx >= 0);
         br.browser_cursor.store(kicks_idx);
         br.browser_activate();
+        int wav_idx = -1;
         {
             std::lock_guard<std::mutex> guard(br.browser_lock);
             assert(!br.browser_entries.empty());
             assert(br.browser_entries.front().name == "..");
+            for (int i = 0; i < int(br.browser_entries.size()); ++i) {
+                if (!br.browser_entries[size_t(i)].is_folder
+                    && br.browser_entries[size_t(i)].name == "a.wav")
+                    wav_idx = i;
+            }
         }
-        br.browser_move(1); // onto a.wav → preview queued
+        assert(wav_idx >= 0);
+        br.browser_cursor.store(wav_idx);
+        br.maybe_preview_cursor(); // onto a.wav → preview queued
         {
             std::lock_guard<std::mutex> guard(br.load_lock);
             assert(br.pending_load.kind == sg::LoadRequestKind::Preview);

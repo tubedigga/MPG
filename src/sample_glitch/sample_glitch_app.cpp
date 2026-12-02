@@ -434,7 +434,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             engine_.save_cancel();
             break;
         }
-        // Browser: Soft B1 = Back to the mode/screen before Sample Select.
+        // Browser: Soft B1 = up one folder; exit only at Sample Library root.
         if (page == sg::PadPage::PadFx) {
             auto& pfx = engine_.focus();
             if (pfx.fx_view == sg::PadFxView::Slots) {
@@ -2170,7 +2170,7 @@ void SampleGlitchApp::draw_project(juce::Graphics& g) {
 
 void SampleGlitchApp::draw_browser(juce::Graphics& g) {
     // Full-screen readable list. No Up/Enter/Load soft chrome — wheel navigates.
-    // Soft press exits to SAMPLE (handled in buttons).
+    // Soft B1 Back climbs folders; exits only at Sample Library root.
     std::string folder;
     std::vector<sg::BrowserEntry> entries;
     int cursor = 0;

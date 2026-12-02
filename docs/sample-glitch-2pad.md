@@ -103,7 +103,7 @@ Suite: Off / Delay / Reverb / Sample / Drive / Chorus / Ring. Sample is a real s
 
 ## Sample Select
 
-Root = SD **`Sample Library`** (capital S, space, Library) — not empty `Samples/`. Nested folders supported. Wheel scroll previews the focused file as the **whole raw WAV** (not a short slice; not the pad’s trim/pitch/filter/FX). Wheel click enters folder / `..` / assigns WAV and shows **sample name + “assign to pad N”** on screen. **Right knob (K3)** = preview volume (labeled bottom-right) — no Shift+wheel volume. Soft **B1 Back** returns to the previous SAMPLE/SEQ screen after browse/assign.
+Root = SD **`Sample Library`** (capital S, space, Library) — not empty `Samples/`. Nested folders supported. Wheel scroll previews the focused file as the **whole raw WAV** (not a short slice; not the pad’s trim/pitch/filter/FX). Wheel click enters folder / `..` / assigns WAV and shows **sample name + “assign to pad N”** on screen. **Right knob (K3)** = preview volume (labeled bottom-right) — no Shift+wheel volume. Soft **B1 Back** goes up one directory; only at the Sample Library root does it leave the browser to the previous SAMPLE/SEQ screen.
 
 ## Project (Shift+Pad 16)
 
