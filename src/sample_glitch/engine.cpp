@@ -1776,13 +1776,13 @@ void Engine::clear_pad_sample(int pad) {
     }
     auto& p = pads[size_t(pad)];
     p.release_all();
+    p.release_sample_holds();
     p.store_sample(nullptr);
     std::atomic_store_explicit(&live_samples[size_t(pad)], std::shared_ptr<const LoadedSample> {},
                                std::memory_order_release);
     p.library_path.clear();
     p.ram_edited = false;
     p.clear_chops();
-    p.clear_browser_preview();
     // Sequence lane + pad voice params stay (Ash: clear assignment only).
     set_status(p.name + " sample cleared");
 }
@@ -2467,6 +2467,7 @@ void Engine::new_project() {
     for (unsigned i = 0; i < k_num_pads; ++i) {
         auto& p = pads[i];
         p.release_all();
+        p.release_sample_holds(); // service thread — free retired preview/pad buffers
         p.store_sample(nullptr);
         std::atomic_store_explicit(&live_samples[i], std::shared_ptr<const LoadedSample> {},
                                    std::memory_order_release);
@@ -2509,7 +2510,6 @@ void Engine::new_project() {
         p.mute_want.store(false);
         p.mute_when.store(0);
         p.preview_gain.store(0.85f);
-        p.clear_browser_preview();
         p.sync_edit_to_voice();
     }
     clock.set_tempo(120.f);

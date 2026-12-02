@@ -143,17 +143,26 @@ public:
     // Hold a shared_ptr so a service-thread sample swap cannot UAF the audio thread.
     // process() only reads an atomic raw pointer — never touches shared_ptr refcounts
     // on the audio thread (refcount races were a SIGSEGV reboot candidate).
+    //
+    // Replacing sample_hold_ must NOT free the buffer a concurrent process() may
+    // still be reading via sample_ptr_. Null the published pointer first, keep the
+    // previous buffer(s) in retire slots, finish arming, then publish. Two retire
+    // generations cover a process() that loaded the old pointer before the null.
     void note_on(std::shared_ptr<const LoadedSample> sample, const VoiceParams& params,
                  float velocity, unsigned host_sr) {
+        active_.store(false, std::memory_order_release);
+        sample_ptr_.store(nullptr, std::memory_order_release);
+
+        retire2_ = std::move(retire1_);
+        retire1_ = std::move(sample_hold_);
         sample_hold_ = std::move(sample);
+
         const LoadedSample* raw = (sample_hold_ && sample_hold_->ok()) ? sample_hold_.get() : nullptr;
-        sample_ptr_.store(raw, std::memory_order_release);
         params_ = params;
         clamp_trim_markers(params_);
         velocity_ = std::clamp(velocity, 0.f, 1.f);
         host_sr_ = host_sr ? host_sr : 44100;
-        active_.store(raw != nullptr, std::memory_order_release);
-        gate_ = raw != nullptr;
+        gate_ = false;
         age_ = 0;
         amp_phase_ = AmpPhase::Attack;
         amp_phase_pos_ = 0.f;
@@ -164,11 +173,12 @@ public:
         last_cutoff01_ = std::clamp(params_.filter_base, 0.f, 1.f);
         dir_ = params_.reverse ? -1.f : 1.f;
         crossed_end_ = false;
+        pos_ = 0.f;
+        scrub_end_ = 0.f;
         if (!raw) return;
         const float n = float(raw->mono.size());
         if (!(n > 1.f) || !std::isfinite(n)) {
-            active_.store(false, std::memory_order_release);
-            sample_ptr_.store(nullptr, std::memory_order_release);
+            sample_hold_.reset();
             return;
         }
         // Start is always the play origin — never snap to loop on note-on.
@@ -176,6 +186,10 @@ public:
         const float end = std::clamp(params_.end, 0.f, 1.f);
         pos_ = start * (n - 1.f);
         scrub_end_ = end * (n - 1.f);
+        gate_ = true;
+        // Publish only after pos_/params_ are fully armed.
+        sample_ptr_.store(raw, std::memory_order_release);
+        active_.store(true, std::memory_order_release);
     }
 
     void note_off() {
@@ -188,10 +202,21 @@ public:
     }
 
     // Soft-kill for voice steal / clip stop — frees the slot immediately.
+    // Keeps sample_hold_ / retire_* alive: process() may still hold a raw pointer
+    // loaded before this null. The next note_on() retires the buffer safely.
     void force_stop() {
         gate_ = false;
         active_.store(false, std::memory_order_release);
         sample_ptr_.store(nullptr, std::memory_order_release);
+    }
+
+    // Service / UI thread only — drop deferred sample buffers after audio has
+    // observed force_stop (e.g. New Project). Never call from the audio thread.
+    void release_sample_holds() {
+        force_stop();
+        sample_hold_.reset();
+        retire1_.reset();
+        retire2_.reset();
     }
 
     uint32_t age() const { return age_; }
@@ -525,6 +550,11 @@ private:
     }
 
     std::shared_ptr<const LoadedSample> sample_hold_;
+    // Previous sample_hold_ generations. note_on moves hold → retire1 → retire2
+    // so a concurrent process() that still holds the old raw pointer cannot UAF
+    // when Sample Select scroll-auditions replace the preview (Ash blank-boot crash).
+    std::shared_ptr<const LoadedSample> retire1_;
+    std::shared_ptr<const LoadedSample> retire2_;
     std::atomic<const LoadedSample*> sample_ptr_ {nullptr};
     VoiceParams params_ {};
     float velocity_ = 1.f;

@@ -4,9 +4,9 @@
 #include "sample_glitch/sample_io.h"
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <filesystem>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -2566,6 +2566,81 @@ int main() {
         st->pad_press_sample(0, 1.f);
         st->pad_press_sample(1, 0.9f);
         assert(render_peak(*st, 44100) >= 0.01f);
+    }
+
+    // Blank cold boot + Sample Select scroll audition is the first sound.
+    // Replacing preview_voice used to free the playing buffer under the audio
+    // thread (heap UAF → SAMPLE reset). Concurrent render + rapid preview swaps
+    // must stay live and audible with no pads loaded.
+    {
+        auto blank = std::make_unique<Engine>();
+        blank->audio_opened(44100);
+        assert(!blank->pads[0].has_sample());
+        assert(!blank->pads[1].has_sample());
+
+        const auto dir = std::filesystem::temp_directory_path() / "sg_blank_preview_uaf";
+        std::filesystem::create_directories(dir);
+        std::string err;
+        std::vector<std::string> paths;
+        for (int i = 0; i < 6; ++i) {
+            auto p = dir / ("scroll_" + std::to_string(i) + ".wav");
+            // ≥1s so a live audio thread cannot finish the file before we assert.
+            std::vector<float> mono(44100u + unsigned(i) * 2000u, 0.28f);
+            assert(sg::write_wav_mono(p.string(), mono, 44100, err));
+            paths.push_back(p.string());
+        }
+
+        std::atomic<bool> go {true};
+        std::atomic<float> live_peak {0.f};
+        std::thread audio([&] {
+            std::vector<float> buf(128 * 2);
+            while (go.load(std::memory_order_relaxed)) {
+                blank->render(buf.data(), 128);
+                float local = 0.f;
+                for (float s : buf) local = std::max(local, std::fabs(s));
+                float cur = live_peak.load(std::memory_order_relaxed);
+                while (local > cur
+                       && !live_peak.compare_exchange_weak(cur, local,
+                                                           std::memory_order_relaxed)) {
+                }
+            }
+        });
+
+        for (int round = 0; round < 240; ++round) {
+            blank->queue_preview_file(0, paths[size_t(round % int(paths.size()))]);
+            assert(blank->service_loads());
+            if (round % 5 == 0) blank->pads[0].clear_browser_preview();
+            if (round % 11 == 0) {
+                blank->queue_preview_file(1, paths[size_t((round + 1) % int(paths.size()))]);
+                assert(blank->service_loads());
+            }
+        }
+
+        // Final audition while the audio thread is still running — first sound
+        // on a blank project must be audible and must not reset the device.
+        live_peak.store(0.f, std::memory_order_relaxed);
+        blank->queue_preview_file(0, paths[0]);
+        assert(blank->service_loads());
+        assert(blank->pads[0].browser_preview_);
+        assert(blank->pads[0].preview_voice.active());
+        assert(!blank->pads[0].has_sample()); // still blank — preview only
+        for (int spins = 0; spins < 200 && live_peak.load() < 0.02f; ++spins)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        assert(live_peak.load() > 0.02f);
+        assert(blank->pads[0].preview_voice.active());
+
+        go.store(false, std::memory_order_relaxed);
+        audio.join();
+
+        assert(render_peak(*blank, 4096) > 0.02f);
+        assert(blank->pads[0].preview_voice.active());
+
+        blank->browser_back();
+        assert(!blank->pads[0].preview_voice.active());
+        assert(!blank->pads[0].browser_preview_);
+        assert(!blank->pads[0].has_sample());
+
+        std::filesystem::remove_all(dir);
     }
 
     std::cout << "OK test_seq_mode\n";

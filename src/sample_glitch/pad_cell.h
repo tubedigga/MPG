@@ -1084,6 +1084,14 @@ struct PadCell {
     void release_all() {
         release_clip_voices();
         for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
+        clear_browser_preview();
+    }
+
+    // Service / UI thread only — free deferred Voice sample buffers after stop.
+    void release_sample_holds() {
+        for (auto& v : voices) v.release_sample_holds();
+        preview_voice.release_sample_holds();
+        browser_preview_ = false;
     }
 
     // Clip/seq hit — mono choke inside the pad pool so fast loops never stack.
@@ -1127,7 +1135,10 @@ struct PadCell {
     // moving to another file stops the previous preview only.
     void trigger_preview(std::shared_ptr<const LoadedSample> preview, float /*velocity*/,
                          unsigned host_sr) {
-        if (!preview || !preview->ok()) return;
+        if (!preview || !preview->ok()) {
+            clear_browser_preview();
+            return;
+        }
         VoiceParams params {};
         params.start = 0.f;
         params.end = 1.f;
@@ -1146,8 +1157,10 @@ struct PadCell {
         params.pitch_env_mode = PitchEnvMode::Off;
         params.pitch_env_amount = 0.f;
         params.level = 1.f;
-        browser_preview_ = true;
+        // note_on retires any prior preview buffer before publishing the new one
+        // (scroll audition must not UAF the audio thread — Ash blank-boot reset).
         preview_voice.note_on(std::move(preview), params, 1.f, host_sr);
+        browser_preview_ = preview_voice.active();
     }
 
     void set_preview_gain(float g) { preview_gain.store(std::clamp(g, 0.05f, 1.f)); }
