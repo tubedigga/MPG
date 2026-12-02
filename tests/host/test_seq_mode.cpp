@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Host tests: SAMPLE/SEQ, wheel notes, Erase+SEQ clear, keep-playing.
 #include "sample_glitch/engine.h"
+#include "sample_glitch/sample_io.h"
 #include <atomic>
 #include <cassert>
 #include <cmath>
@@ -1154,6 +1155,87 @@ int main() {
         // Sequence on dest untouched by sample copy.
         assert(!cp.pads[1].clip.steps[0].on);
         assert(cp.pads[1].clip.steps[4].on);
+    }
+
+    // Full-state undo/redo after sample copy (Ash): restore sample, seq, params, FX.
+    {
+        auto* eng = new Engine();
+        eng->audio_opened(44100);
+        eng->service_loads();
+        auto& p1 = eng->pads[0];
+        auto& p2 = eng->pads[1];
+        // Force distinct samples so undo can prove sample restore.
+        p1.load(std::make_shared<const sg::LoadedSample>(sg::synth_demo("kick")));
+        p2.load(std::make_shared<const sg::LoadedSample>(sg::synth_demo("glitch")));
+        p1.clip.ensure_length(16);
+        p2.clip.ensure_length(16);
+        for (unsigned i = 0; i < 16; ++i) {
+            p1.clip.steps[i] = {};
+            p2.clip.steps[i] = {};
+        }
+        // Distinct seq / voice / FX on pad 2 before the copy.
+        p2.clip.steps[4].on = true;
+        p2.clip.steps[4].set_auto(sg::AutoStart, 0.33f);
+        p2.voice.start = 0.12f;
+        p2.voice.end = 0.88f;
+        p2.level = 0.42f;
+        p2.inserts[0].type = sg::InsertFx::Reverb;
+        p2.inserts[0].a = 0.61f;
+        p2.inserts[1].type = sg::InsertFx::Delay;
+        p2.fx_slot = 1;
+        p2.fx_catalog = int(sg::InsertFx::Delay);
+        auto s1 = p1.sample_ptr();
+        auto s2 = p2.sample_ptr();
+        assert(s1 && s2 && s1 != s2);
+
+        eng->enter_sample_mode();
+        eng->focused.store(0);
+        eng->arm_copy();
+        assert(eng->paste_copy_to(1));
+        assert(p2.sample_ptr() == s1);
+        // Sample copy leaves dest seq/FX alone; voice follows source.
+        assert(p2.clip.steps[4].on);
+        assert(p2.inserts[0].type == sg::InsertFx::Reverb);
+
+        assert(eng->undo());
+        assert(std::string(eng->confirm_text.data()) == "Undo sample copy");
+        assert(eng->confirm_ns.load() != 0);
+        // Full restore of pad 2 pre-copy state.
+        assert(p2.sample_ptr() == s2);
+        assert(p2.clip.steps[4].on);
+        assert(p2.clip.steps[4].has_auto(sg::AutoStart));
+        assert(std::fabs(p2.voice.start - 0.12f) < 1e-4f);
+        assert(std::fabs(p2.voice.end - 0.88f) < 1e-4f);
+        assert(std::fabs(p2.level - 0.42f) < 1e-4f);
+        assert(p2.inserts[0].type == sg::InsertFx::Reverb);
+        assert(std::fabs(p2.inserts[0].a - 0.61f) < 1e-4f);
+        assert(p2.inserts[1].type == sg::InsertFx::Delay);
+        assert(p2.fx_slot == 1);
+
+        assert(eng->redo());
+        assert(std::string(eng->confirm_text.data()) == "Redo sample copy");
+        assert(p2.sample_ptr() == s1);
+        assert(p2.clip.steps[4].on); // seq still dest's
+        assert(p2.inserts[0].type == sg::InsertFx::Reverb);
+
+        // Sequence copy undo restores dest sequence without wiping sample/FX.
+        eng->enter_seq_mode();
+        eng->focused.store(0);
+        p1.clip.steps[0].on = true;
+        eng->arm_copy();
+        assert(eng->paste_copy_to(1));
+        assert(p2.clip.steps[0].on);
+        assert(!p2.clip.steps[4].on);
+        assert(eng->undo());
+        assert(std::string(eng->confirm_text.data()) == "Undo sequence copy");
+        assert(!p2.clip.steps[0].on);
+        assert(p2.clip.steps[4].on);
+        assert(p2.sample_ptr() == s1); // sample from prior redo stays
+        assert(p2.inserts[0].type == sg::InsertFx::Reverb);
+        assert(eng->redo());
+        assert(std::string(eng->confirm_text.data()) == "Redo sequence copy");
+        assert(p2.clip.steps[0].on);
+        delete eng;
     }
 
     // Shift+pad commit confirm toast (Ash).

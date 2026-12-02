@@ -268,12 +268,14 @@ bool Engine::paste_copy_to(int dest_pad) {
         return true; // stay armed
     }
     break_undo_coalesce();
-    push_undo();
+    push_undo(kind == CopyKind::Sample ? "sample copy" : "sequence copy");
     auto& from = pads[size_t(src)];
     auto& to = pads[size_t(dest_pad)];
     if (kind == CopyKind::Sample) {
         // Sample only — leave destination sequence untouched.
-        to.store_sample(from.sample_ptr());
+        auto sample = from.sample_ptr();
+        to.store_sample(sample);
+        std::atomic_store_explicit(&live_samples[size_t(dest_pad)], sample, std::memory_order_release);
         to.library_path = from.library_path;
         to.ram_edited = from.ram_edited;
         to.voice = from.voice;
@@ -1330,6 +1332,13 @@ UndoFrame Engine::capture_undo_frame() const {
         s.chop_count = p.chop_count;
         s.level = p.level;
         s.sample_note_on = p.sample_note_on;
+        s.sample = p.sample_ptr();
+        s.library_path = p.library_path;
+        s.ram_edited = p.ram_edited;
+        s.launch_mode = p.launch_mode;
+        s.inserts = p.inserts;
+        s.fx_slot = p.fx_slot;
+        s.fx_catalog = p.fx_catalog;
     }
     return frame;
 }
@@ -1357,6 +1366,14 @@ void Engine::apply_undo_frame(const UndoFrame& frame) {
         p.chop_count = s.chop_count;
         p.level = s.level;
         p.sample_note_on = s.sample_note_on;
+        p.store_sample(s.sample);
+        std::atomic_store_explicit(&live_samples[i], s.sample, std::memory_order_release);
+        p.library_path = s.library_path;
+        p.ram_edited = s.ram_edited;
+        p.launch_mode = s.launch_mode;
+        p.inserts = s.inserts;
+        p.fx_slot = s.fx_slot;
+        p.fx_catalog = s.fx_catalog;
         p.sync_edit_to_voice();
     }
     clamp_seq_cursor();
@@ -1365,9 +1382,17 @@ void Engine::apply_undo_frame(const UndoFrame& frame) {
     undo_coalesce_ = false;
 }
 
-void Engine::push_undo() {
+void Engine::push_undo(const char* label) {
     if (undo_suppress_) return;
-    undo_stack_.push_back(capture_undo_frame());
+    UndoFrame frame = capture_undo_frame();
+    frame.label.fill('\0');
+    if (label && label[0]) {
+        const size_t n = std::min(std::strlen(label), frame.label.size() - 1);
+        std::memcpy(frame.label.data(), label, n);
+    } else {
+        std::memcpy(frame.label.data(), "edit", 4);
+    }
+    undo_stack_.push_back(std::move(frame));
     while (undo_stack_.size() > k_undo_depth) undo_stack_.pop_front();
     redo_stack_.clear();
     undo_coalesce_ = true;
@@ -1387,12 +1412,15 @@ bool Engine::undo() {
         set_status("UNDO — empty");
         return false;
     }
-    redo_stack_.push_back(capture_undo_frame());
-    while (redo_stack_.size() > k_undo_depth) redo_stack_.pop_front();
     const UndoFrame frame = undo_stack_.back();
     undo_stack_.pop_back();
+    UndoFrame current = capture_undo_frame();
+    current.label = frame.label; // same action name for Redo toast
+    redo_stack_.push_back(std::move(current));
+    while (redo_stack_.size() > k_undo_depth) redo_stack_.pop_front();
     apply_undo_frame(frame);
-    set_status(std::string("UNDO (") + std::to_string(undo_stack_.size()) + " left)");
+    const char* name = frame.label.data()[0] ? frame.label.data() : "edit";
+    flash_confirm(std::string("Undo ") + name);
     return true;
 }
 
@@ -1401,12 +1429,15 @@ bool Engine::redo() {
         set_status("REDO — empty");
         return false;
     }
-    undo_stack_.push_back(capture_undo_frame());
-    while (undo_stack_.size() > k_undo_depth) undo_stack_.pop_front();
     const UndoFrame frame = redo_stack_.back();
     redo_stack_.pop_back();
+    UndoFrame current = capture_undo_frame();
+    current.label = frame.label;
+    undo_stack_.push_back(std::move(current));
+    while (undo_stack_.size() > k_undo_depth) undo_stack_.pop_front();
     apply_undo_frame(frame);
-    set_status(std::string("REDO (") + std::to_string(redo_stack_.size()) + " left)");
+    const char* name = frame.label.data()[0] ? frame.label.data() : "edit";
+    flash_confirm(std::string("Redo ") + name);
     return true;
 }
 

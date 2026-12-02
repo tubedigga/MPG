@@ -27,12 +27,21 @@ struct UndoPadState {
     unsigned chop_count = 0;
     float level = 1.f;
     bool sample_note_on = false;
+    // Full pad restore (Ash): sample + FX + launch, not just seq/voice.
+    std::shared_ptr<const LoadedSample> sample {};
+    std::string library_path;
+    bool ram_edited = false;
+    LaunchMode launch_mode = LaunchMode::Toggle;
+    std::array<InsertSlot, k_insert_slots> inserts {};
+    uint8_t fx_slot = 0;
+    int fx_catalog = 1;
 };
 
 struct UndoFrame {
     std::array<UndoPadState, k_num_pads> pads {};
     int focused = 0;
     uint8_t lock_param = 0;
+    std::array<char, 40> label {{'e','d','i','t','\0'}}; // shown in Undo/Redo toast
 };
 
 enum class LoadRequestKind : uint8_t { None, File, Demo, Preview };
@@ -241,7 +250,8 @@ public:
     void end_seq_shift_locks();                      // Shift up → brace; leave accidental browser
     AutoParam current_lock_param() const;
     // Stock Shift+− / Shift++ undo & redo (incl. SEQ). Bounded stack = k_undo_depth.
-    void push_undo();       // new discrete checkpoint; clears redo
+    // label appears in the 1–2s Undo/Redo info box (Ash).
+    void push_undo(const char* label = "edit");
     void ensure_undo_point(); // coalesce continuous knob gestures into one frame
     void break_undo_coalesce();
     bool undo();
