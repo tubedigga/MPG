@@ -114,8 +114,10 @@ struct VoiceParams {
     float filter_loop_ms = 90.f;
 
     float level = 0.9f;
-    float delay_mix = 0.f;  // stub / secondary
-    float reverb_mix = 0.f; // stub / secondary
+    // Mix page send amounts (0..1) into the two shared returns. Not insert mix.
+    // Voice::process does not read these — the pad tap does, after level.
+    float delay_mix = 0.f;  // send 1 (default Delay)
+    float reverb_mix = 0.f; // send 2 (default Reverb)
 };
 
 inline float playback_rate(const VoiceParams& p, float pitch_env_semis = 0.f) {

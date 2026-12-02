@@ -46,7 +46,7 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 | --- | --- |
 | **Hold SEQ + pad** | Select that pad’s sequence for editing — does **not** start or stop it (mirrors hold SAMPLE + pad). Bare pad still launches/stops. |
 | **Stop → Play** | Resumes pads that were launched; unlaunched pads stay stopped (no re-hit needed). |
-| **Wheel** | Move hover (no wrap — stops at first/last sequence step, not brace). Press toggles note. Same while Shift held. |
+| **Wheel** | Move hover (no wrap — stops at first/last sequence step, not brace), including while Shift is held. Press toggles a note at the hover step **with or without Shift** — hold Shift, drop a note, then set its lock with K1/K2 without releasing Shift. |
 | **Shift + − / +** | Stock **undo / redo** (depth 32; Sample manual states no limit). Never cycles lock params. |
 | **Shift + K1** | **PARAM SELECT** — pick lock param. Large param name in the bar next to SEQ. |
 | **Shift + K2** | Write that lock’s value on the hover step (K2 label shows the value). |
@@ -88,10 +88,11 @@ Press **Tap Tempo** in any mode to latch a mid-screen BPM overlay; press again t
 
 | Button | Behaviour |
 | --- | --- |
-| **Pad FX** | Per-pad **insert editor** (toggle). Soft **B1 SLOTS / B2 PARAMS / B3 MIX**. Wheel scrolls FX catalog; click assigns into the selected slot (4 inserts). **±** reorders slots; B1 again cycles selected slot. Params automatable (RECORD). White-on-black FUI (`docs/ui-refs/`). SampQOL-style layout — refine later. |
+| **Pad FX** | Per-pad **insert editor**. A short press toggles it (open, or back to the SAMPLE/SEQ screen you came from). Soft **B1 SLOTS / B2 PARAMS / B3 MIX**. Wheel scrolls FX catalog; click assigns into the selected slot (4 inserts). **±** reorders slots; B1 again cycles selected slot. Params automatable (RECORD). White-on-black FUI (`docs/ui-refs/`). SampQOL-style layout — refine later. |
+| **Hold Pad FX + pad** | Select that pad’s effects — stay on Pad FX, same slots / params / mix page. Does **not** start, stop, or retrigger the clip, and does **not** run Shift+pad shortcuts (half/double and the rest). Releasing Pad FX leaves you on the new pad. A pad press **without** holding Pad FX still launches/stops. All **16** Bank A pads. |
 | **Knob FX** | Stock **global send** — unimplemented for now (**never** jumps to Amp). |
 
-Suite: Off / Delay / Reverb / Crush / Drive / Decimate / Chorus / Ring.
+Suite: Off / Delay / Reverb / Sample / Drive / Chorus / Ring. Sample is a real sample-and-hold (no lowpass, no interpolation). RATE runs from the engine sample rate down to 200 Hz. Old Crush and Decimate slots read as Sample.
 
 ## Sample Select
 
@@ -110,4 +111,4 @@ Files land in `MPG/projects/<name>.txt`.
 
 ## Layout (~2″)
 
-Soft chips → waveform → mid status/graph → large knob values. **FUI:** bright white on black (`docs/ui-refs/`); red/orange only for record, alerts, FX highlight. **Trim**: larger wave + **single** current loop mode; **Shift+K1/K2** = zoom start/end (no zoom-level knob; keep zoomed marker on-screen); **Shift+B2** = normalize start–end; **Shift+Pad13** = trim to start–end in RAM (library file safe; project save writes copy). **Chop**: stock-like — pad1 plays, further pads drop chops (max 16); soft EQ 2/4/8, Shift+B3 or K3 = 16. SEQ lock **chop #** picks slice per step. **Mix**: shrunk wave + mixer/VU. **Tune (B2):** SEM/FIN/OCT; **Shift** = pitch-env amount / ms / mode. **Filter (B3):** CUT/RES/TYPE; **FiltEnv** A/D/shape, Shift S/R/depth. **Pad FX:** Slots knobs no-op (never brace); Params labels always on; catalog hover orange. **SEQ:** lock curves stay on notes without Shift; velocity + chop # are lock params; Shift+K1/K2 = param/value (PARAM SELECT labels); Shift+/- = undo/redo. **Focused pad LED** clearly bright; unfocused pads dim. **Mute LED** only while held.
+Soft chips → waveform → mid status/graph → large knob values. **FUI:** bright white on black (`docs/ui-refs/`); red/orange only for record, alerts, FX highlight. **Trim**: larger wave + **single** current loop mode; **Shift+K1/K2** = zoom start/end (no zoom-level knob; keep zoomed marker on-screen); **Shift+B2** = normalize start–end; **Shift+Pad13** = trim to start–end in RAM (library file safe; project save writes copy). **Chop**: stock-like — pad1 plays, further pads drop chops (max 16); soft EQ 2/4/8, Shift+B3 or K3 = 16. SEQ lock **chop #** picks slice per step. **Mix**: shrunk wave + mixer/VU. **Tune (B2):** SEM/FIN/OCT; **Shift** = pitch-env amount / ms / mode. **Filter (B3):** CUT/RES/TYPE; **FiltEnv** A/D/shape, Shift S/R/depth. **Pad FX:** hold + pad selects that pad’s FX without launch; Slots knobs no-op (never brace); Params labels always on; catalog hover orange. **SEQ:** lock curves stay on notes without Shift; velocity + chop # are lock params; Shift+K1/K2 = param/value (PARAM SELECT labels); Shift+/- = undo/redo. **Focused pad LED** clearly bright; unfocused pads dim. **Mute LED** only while held.

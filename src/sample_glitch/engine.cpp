@@ -69,6 +69,15 @@ Engine::Engine() {
         }
         pads[i].sync_edit_to_voice();
     }
+    // Mix knobs feed these. Send 1 starts as Delay, send 2 as Reverb.
+    sends[0].set_type(InsertFx::Delay);
+    sends[0].set_b(0.55f);
+    sends[0].set_c(0.55f);
+    sends[0].prime();
+    sends[1].set_type(InsertFx::Reverb);
+    sends[1].set_b(0.70f);
+    sends[1].set_c(0.35f);
+    sends[1].prime();
     refresh_card();
     queue_demo_if_empty();
 }
@@ -435,6 +444,12 @@ bool Engine::service_loads() {
     }
     if (req.kind == LoadRequestKind::Preview) {
         if (req.pad >= 0 && req.pad < int(k_num_pads)) {
+            // One audition at a time. Stop only other pads' preview voices —
+            // clip and pad slots keep running.
+            for (int i = 0; i < int(k_num_pads); ++i) {
+                if (i == req.pad) continue;
+                pads[size_t(i)].clear_browser_preview();
+            }
             pads[size_t(req.pad)].set_preview_gain(preview_volume.load());
             pads[size_t(req.pad)].trigger_preview(
                 loaded, preview_volume.load(), clock.sample_rate());
@@ -577,15 +592,24 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
         }
 
         float mix = 0.f;
+        float send_a = 0.f;
+        float send_b = 0.f;
         for (size_t pi = 0; pi < pads.size(); ++pi) {
-            const float s = pads[pi].render_voices(sr);
+            float tap_a = 0.f;
+            float tap_b = 0.f;
+            const float s = pads[pi].render_voices(sr, &tap_a, &tap_b);
             mix += s;
+            send_a += tap_a;
+            send_b += tap_b;
             // Peak hold with fast decay for Mix VU meters.
             const float abs_s = std::fabs(s);
             float pk = pad_peak[pi].load(std::memory_order_relaxed);
             pk = abs_s > pk ? abs_s : pk * 0.995f;
             pad_peak[pi].store(pk, std::memory_order_relaxed);
         }
+        // One shared return per Mix send. Pads only contribute an amount.
+        mix += sends[0].process(send_a, sr);
+        mix += sends[1].process(send_b, sr);
 
         // Metronome: audible quarter-note click while latched + clock running (Ash).
         if (metronome.load(std::memory_order_relaxed) && clock.running() && spb > 1.0) {
@@ -800,7 +824,8 @@ void Engine::set_sample_sub(SampleSub sub) {
     switch (sub) {
     case SampleSub::Trim: soft_col0.store(0); soft_active_col.store(0); break;
     case SampleSub::Mix: soft_col0.store(1); soft_active_col.store(0); break;
-    case SampleSub::Env: soft_col0.store(2); soft_active_col.store(0); break;
+    case SampleSub::Sends: soft_col0.store(2); soft_active_col.store(0); break;
+    case SampleSub::Env: soft_col0.store(3); soft_active_col.store(0); break;
     case SampleSub::Pitch: soft_col1.store(0); soft_active_col.store(1); break;
     case SampleSub::PitchEnv: soft_col1.store(0); soft_active_col.store(1); break;
     case SampleSub::Launch: soft_col1.store(0); soft_active_col.store(1); break;
@@ -1149,6 +1174,23 @@ void Engine::enter_filter_page() {
     set_sample_sub(SampleSub::Filter);
 }
 
+void Engine::select_pad_fx(int pad_index) {
+    // Hold Pad FX + pad. Focus only — clip launch, stop, and retrigger stay put.
+    // Keep the slots / params / mixer page the editor was already on.
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    const bool on_fx = PadPage(page.load()) == PadPage::PadFx;
+    const auto view = on_fx ? focus().fx_view : PadFxView::Slots;
+    focused.store(pad_index);
+    auto& p = pads[size_t(pad_index)];
+    p.fx_view = view;
+    if (!on_fx) {
+        pad_fx_return_primary.store(primary.load());
+        pad_fx_return_sample_sub.store(sample_sub.load());
+        page.store(uint8_t(PadPage::PadFx));
+    }
+    set_status(p.name + " FX");
+}
+
 void Engine::enter_pad_fx_page() {
     // Toggle: Pad FX opens insert editor; again returns to prior SAMPLE/SEQ screen.
     if (PadPage(page.load()) == PadPage::PadFx) {
@@ -1179,12 +1221,14 @@ void Engine::set_pad_fx_view(PadFxView v) {
 void Engine::nudge_pad_fx_catalog(int delta) {
     if (delta == 0) return;
     auto& p = focus();
-    int n = int(InsertFx::Count);
-    int cur = p.fx_catalog + delta;
-    while (cur < 0) cur += n;
-    while (cur >= n) cur -= n;
-    p.fx_catalog = cur;
-    set_status(std::string("FX ") + insert_fx_name(InsertFx(cur)));
+    // Compact catalog: skip the retired Decimate id so the wheel never lands on it.
+    const int n = int(k_insert_fx_catalog_count);
+    int idx = insert_fx_catalog_index(insert_fx_from_raw(
+        uint8_t(std::clamp(p.fx_catalog, 0, 255))));
+    idx = (idx + delta) % n;
+    if (idx < 0) idx += n;
+    p.fx_catalog = int(insert_fx_catalog_at(unsigned(idx)));
+    set_status(std::string("FX ") + insert_fx_name(InsertFx(p.fx_catalog)));
 }
 
 void Engine::assign_pad_fx_from_catalog() {
@@ -1659,6 +1703,15 @@ void Engine::toggle_step_at_cursor() {
     focus().clip.toggle_step(step);
     const bool on = focus().clip.step_at(step).on;
     set_status(std::string("step ") + std::to_string(step + 1) + (on ? " ON" : " OFF"));
+}
+
+void Engine::seq_wheel_click(bool shift_held) {
+    // Click adds/toggles the note at the hover step, including while Shift is
+    // held, so the note can be dropped and its lock set without releasing Shift.
+    // Shift+wheel still scrolls; Shift+K1/K2/K3 stay param / value / rotate.
+    if (shift_held)
+        arm_lock_step_at_cursor();
+    toggle_step_at_cursor();
 }
 
 void Engine::clear_focused_lane() {

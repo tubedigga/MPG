@@ -29,6 +29,8 @@ private:
     void handle_wheel_press();
     void draw_sample_mode(juce::Graphics& g);
     void draw_seq_mode(juce::Graphics& g);
+    // One solid orange transport bar at the top of every page.
+    void draw_transport_bar(juce::Graphics& g);
     // Soft page labels sit under physical B1/B2/B3 at the TOP of the screen.
     void draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3);
     void draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3,
@@ -68,6 +70,8 @@ private:
     bool seq_held_ = false;
     // Hold SAMPLE + pad = select without triggering (stock).
     bool sample_held_ = false;
+    // Hold Pad FX + pad = select that pad's FX (no launch/stop). Short press still toggles.
+    sg::PadFxHoldGesture pad_fx_hold_ {};
     // Hold Mute + pad = audio mute/unmute (sequence keeps running).
     bool mute_held_ = false;
     // SEQ Shift lock session: block accidental Sample Select → browser.

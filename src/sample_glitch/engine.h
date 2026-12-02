@@ -3,6 +3,7 @@
 #pragma once
 #include "sample_glitch/card_roots.h"
 #include "sample_glitch/pad_cell.h"
+#include "sample_glitch/send_bus.h"
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -63,13 +64,16 @@ public:
 
     MasterClock clock;
     std::array<PadCell, k_num_pads> pads {};
+    // Shared Mix sends. [0] = Mix K2 (default Delay), [1] = Mix K3 (default Reverb).
+    // One FX each, summed across pads — not a chain per pad.
+    std::array<SendBus, k_send_count> sends {};
     std::atomic<int> focused {0};
     // Ash final UX: SAMPLE + SEQ are primary; page follows mode/sub/overlays.
     std::atomic<uint8_t> primary {uint8_t(PrimaryMode::Sample)};
     std::atomic<uint8_t> sample_sub {uint8_t(SampleSub::Trim)};
     std::atomic<uint8_t> seq_sub {uint8_t(SeqSub::Grid)};
     // Stock SAMPLE soft columns: each Bi cycles its own page independently.
-    // Indices: B1 0..2 (Trim/Mix/Env), B2 0 (Tune only), B3 0..1 (Filter/FiltEnv).
+    // Indices: B1 0..3 (Trim/Mix/Send/Amp), B2 0 (Tune only), B3 0..1 (Filter/FiltEnv).
     std::atomic<uint8_t> soft_col0 {0};
     std::atomic<uint8_t> soft_col1 {0};
     std::atomic<uint8_t> soft_col2 {0};
@@ -251,12 +255,19 @@ public:
     void enter_envs_page();
     void enter_filter_page();
     void enter_pad_fx_page(); // Pad FX button — insert editor (toggle)
+    // Hold Pad FX + pad: focus that pad's inserts. No launch, stop, or retrigger.
+    // Stays on Pad FX and keeps the current slots / params / mixer view.
+    void select_pad_fx(int pad);
     void set_pad_fx_view(PadFxView v);
     void nudge_pad_fx_catalog(int delta);
     void assign_pad_fx_from_catalog(); // wheel click on Slots view
     void reorder_pad_fx_slot(int direction); // ±
     void arm_lock_step_at_cursor();
     void toggle_step_at_cursor(); // wheel press ONLY: add/toggle note at hover
+    // SEQ data-wheel click. Toggles the note at the hover step whether or not
+    // Shift is held (Ash): drop a note, then set its lock without releasing Shift.
+    // Shift+wheel scroll and Shift+K1/K2/K3 are separate paths.
+    void seq_wheel_click(bool shift_held);
     void clear_focused_lane();    // Erase+Seq ONLY: clear all notes on focused pad lane
     void toggle_auto_record();    // RECORD arm — never stops clips / never flips SAMPLE/SEQ
     void record_auto(AutoParam param, float value); // write to playhead step if recording
@@ -353,5 +364,42 @@ private:
     float metro_click_amp_ = 0.28f;
     int64_t metro_last_beat_ = -1;
 };
+
+// Hold Pad FX + pad. Mirrors hold SAMPLE / hold SEQ (select, don't trigger),
+// but the button is also a short-press toggle, so a close waits until release.
+// A pad tap during the hold cancels that close and stays on the new pad's FX.
+struct PadFxHoldGesture {
+    bool held = false;
+    bool close_on_release = false;
+};
+
+// Returns true when the caller should run the short-press toggle (enter_pad_fx_page).
+// Opening still happens on the press. Closing happens on release, and only if no
+// pad was chosen and the editor is still up — so the hold can pick a pad first.
+inline bool pad_fx_button_edge(PadFxHoldGesture& g, bool on_pad_fx_page, bool pressed) {
+    g.held = pressed;
+    if (!pressed) {
+        const bool toggle = g.close_on_release && on_pad_fx_page;
+        g.close_on_release = false;
+        return toggle;
+    }
+    if (on_pad_fx_page) {
+        g.close_on_release = true;
+        return false;
+    }
+    g.close_on_release = false;
+    return true;
+}
+
+// Pad tap consumed the hold: stay on Pad FX after release.
+inline void pad_fx_hold_consumed_pad(PadFxHoldGesture& g) {
+    g.close_on_release = false;
+}
+
+// True for every Bank A pad while Pad FX is held. The surface checks this
+// before Shift+pad shortcuts, so the tap does not half/double or launch.
+inline bool pad_fx_hold_selects(const PadFxHoldGesture& g, int pad) {
+    return g.held && pad >= 0 && pad < int(k_num_pads);
+}
 
 } // namespace sg

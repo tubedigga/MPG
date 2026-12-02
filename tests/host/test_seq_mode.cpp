@@ -56,6 +56,49 @@ int main() {
     engine.toggle_step_at_cursor();
     assert(!engine.focus().clip.steps[2].on);
 
+    // Shift held: data-wheel click still adds a note (Ash).
+    // Scroll stays on the wheel; K1 selects the param; K2 writes the hover step.
+    {
+        Engine sh;
+        sh.audio_opened(44100);
+        sh.service_loads();
+        sh.enter_seq_mode();
+        sh.shift.store(true);
+        sh.set_seq_sub(sg::SeqSub::Brace);
+        sh.begin_seq_shift_locks();
+        assert(sg::SeqSub(sh.seq_sub.load()) == sg::SeqSub::Lock);
+        sh.lock_param.store(uint8_t(sg::AutoStart));
+        sh.seq_cursor.store(3);
+        sh.focus().clip.ensure_length(16);
+        sh.focus().clip.steps[3] = {};
+        sh.seq_wheel_click(true);
+        assert(sh.focus().clip.steps[3].on);
+        assert(sh.seq_cursor.load() == 3); // click is not a scroll
+        assert(sh.lock_step.load() == 3);
+        assert(sg::SeqSub(sh.seq_sub.load()) == sg::SeqSub::Lock);
+        assert(sh.shift.load());
+        // Set the lock on that step without releasing Shift.
+        sh.set_lock_value_from_unit(0.4f);
+        assert(sh.focus().clip.steps[3].on);
+        assert(sh.focus().clip.steps[3].has_auto(sg::AutoStart));
+        assert(std::fabs(sh.focus().clip.steps[3].start - 0.4f) < 1e-4f);
+        // K1 still only selects the param and leaves the note in place.
+        sh.set_lock_param_from_knob(1.f);
+        assert(sh.current_lock_param() == sg::AutoFxC);
+        assert(sh.focus().clip.steps[3].on);
+        assert(sh.focus().clip.steps[3].has_auto(sg::AutoStart));
+        // Second Shift+click toggles the note off. Scroll does not add a note.
+        sh.seq_wheel_click(true);
+        assert(!sh.focus().clip.steps[3].on);
+        sh.move_seq_cursor(2);
+        assert(sh.seq_cursor.load() == 5);
+        assert(!sh.focus().clip.steps[5].on);
+        // Unshifted click still toggles the hover step.
+        sh.seq_wheel_click(false);
+        assert(sh.focus().clip.steps[5].on);
+        assert(sh.lock_step.load() == 3); // bare click does not re-arm
+    }
+
     // Erase+Seq clear lane (Erase alone must not clear steps — no erase-step API).
     engine.focus().clip.steps[0].on = true;
     engine.focus().clip.steps[2].on = true;
@@ -230,9 +273,15 @@ int main() {
         assert(sounding == 1);
         assert(live.pads[0].clip.playing);
 
-        // Soft columns: B1 Trim/Mix/Env · B2 Tune only · B3 Filter/FiltEnv.
+        // Soft columns: B1 Trim/Mix/Send/Amp · B2 Tune only · B3 Filter/FiltEnv.
+        assert(sg::sample_soft_column_len(0) == 4u);
+        assert(sg::sample_soft_column_page(0, 2) == SampleSub::Sends);
+        assert(sg::page_for_sample_sub(SampleSub::Sends) == PadPage::Sends);
         live.apply_sample_soft(0); // already on col0 Trim → cycle to Mix
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Mix);
+        live.apply_sample_soft(0); // Mix → Send
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Sends);
+        assert(sg::PadPage(live.page.load()) == PadPage::Sends);
         live.apply_sample_soft(0);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Env);
         live.apply_sample_soft(1); // switch to Tune
@@ -306,13 +355,15 @@ int main() {
         // Without a card, default_folder may be empty — still opens browser page.
     }
 
-    // Soft column chips: labeled page + three-dot cues.
+    // Soft column chips: labeled page + dot cues (B1 has four pages).
     {
         char chip[24];
         sg::format_sample_column_chip(chip, sizeof(chip), 0, 0);
         assert(std::string(chip).find("TRIM") != std::string::npos);
         assert(std::string(chip).find('*') != std::string::npos);
         sg::format_sample_column_chip(chip, sizeof(chip), 0, 2);
+        assert(std::string(chip).find("SEND") != std::string::npos);
+        sg::format_sample_column_chip(chip, sizeof(chip), 0, 3);
         assert(std::string(chip).find("AMP") != std::string::npos);
         sg::format_sample_column_chip(chip, sizeof(chip), 1, 0);
         assert(std::string(chip).find("TUNE") != std::string::npos);
@@ -653,17 +704,397 @@ int main() {
         fx.enter_sample_mode();
         fx.enter_pad_fx_page();
         assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
-        fx.focus().fx_catalog = int(sg::InsertFx::Crush);
+        fx.focus().fx_catalog = int(sg::InsertFx::Sample);
         fx.assign_pad_fx_from_catalog();
-        assert(fx.focus().inserts[0].type == sg::InsertFx::Crush);
+        assert(fx.focus().inserts[0].type == sg::InsertFx::Sample);
         fx.focus().fx_slot = 0;
         fx.focus().inserts[1].type = sg::InsertFx::Delay;
         fx.reorder_pad_fx_slot(1);
         assert(fx.focus().fx_slot == 1);
-        assert(fx.focus().inserts[1].type == sg::InsertFx::Crush);
+        assert(fx.focus().inserts[1].type == sg::InsertFx::Sample);
         assert(fx.focus().inserts[0].type == sg::InsertFx::Delay);
+        // Wheel skips the retired Decimate id (between Drive and Chorus).
+        fx.focus().fx_catalog = int(sg::InsertFx::Drive);
+        fx.nudge_pad_fx_catalog(1);
+        assert(fx.focus().fx_catalog == int(sg::InsertFx::Chorus));
+        fx.nudge_pad_fx_catalog(-1);
+        assert(fx.focus().fx_catalog == int(sg::InsertFx::Drive));
         fx.enter_pad_fx_page(); // toggle off
         assert(sg::PadPage(fx.page.load()) != sg::PadPage::PadFx);
+    }
+
+    // Hold Pad FX + pad: select that pad's FX without launch/stop/retrigger.
+    // Short press still toggles. Bare pad_press still launches. All 16 Bank A pads.
+    // Shift+pad shortcut indices are selects while the button is held (the app
+    // checks pad_fx_hold_selects before the half/double switch).
+    {
+        sg::PadFxHoldGesture open;
+        assert(sg::pad_fx_button_edge(open, false, true)); // short press opens on the down edge
+        assert(open.held);
+        assert(!sg::pad_fx_button_edge(open, true, false)); // release does not close it again
+        assert(!open.held);
+
+        sg::PadFxHoldGesture shut;
+        assert(!sg::pad_fx_button_edge(shut, true, true)); // don't leave on the press
+        assert(shut.held && shut.close_on_release);
+        assert(sg::pad_fx_button_edge(shut, true, false)); // short press closes on release
+        assert(!shut.held && !shut.close_on_release);
+
+        // Already left the page some other way: release must not reopen Pad FX.
+        sg::PadFxHoldGesture left;
+        assert(!sg::pad_fx_button_edge(left, true, true));
+        assert(!sg::pad_fx_button_edge(left, false, false));
+
+        sg::PadFxHoldGesture hold;
+        assert(!sg::pad_fx_button_edge(hold, true, true));
+        for (int pad = 0; pad < int(sg::k_num_pads); ++pad)
+            assert(sg::pad_fx_hold_selects(hold, pad));
+        // Stock Shift+pad pads: 2 half, 3 double, 6 half speed, 7 double speed, 13 trim, 16 project.
+        assert(sg::pad_fx_hold_selects(hold, 1));
+        assert(sg::pad_fx_hold_selects(hold, 2));
+        assert(sg::pad_fx_hold_selects(hold, 5));
+        assert(sg::pad_fx_hold_selects(hold, 6));
+        assert(sg::pad_fx_hold_selects(hold, 12));
+        assert(sg::pad_fx_hold_selects(hold, 15));
+        assert(!sg::pad_fx_hold_selects(hold, -1));
+        assert(!sg::pad_fx_hold_selects(hold, int(sg::k_num_pads)));
+        sg::pad_fx_hold_consumed_pad(hold);
+        assert(!hold.close_on_release);
+        assert(!sg::pad_fx_button_edge(hold, true, false)); // release stays on the new pad
+        assert(!hold.held);
+        for (int pad = 0; pad < int(sg::k_num_pads); ++pad)
+            assert(!sg::pad_fx_hold_selects(hold, pad));
+
+        Engine fx;
+        fx.audio_opened(44100);
+        fx.service_loads();
+        fx.enter_seq_mode();
+        fx.clock.set_running(true);
+        fx.clock.set_global_quant(sg::LaunchQuant::Immediate);
+        assert(sg::pad_fx_button_edge(hold, false, true));
+        fx.enter_pad_fx_page();
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+        assert(fx.in_seq_mode());
+        assert(!sg::pad_fx_button_edge(hold, true, false));
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+
+        fx.pad_press(0, 1.f);
+        fx.pad_press(3, 1.f);
+        assert(fx.pads[0].clip.playing && fx.pads[0].clip_want_on);
+        assert(fx.pads[3].clip.playing && fx.pads[3].clip_want_on);
+        assert(!fx.pads[1].clip.playing);
+        // pad_press focuses the launched pad. The editor page follows that pad,
+        // so put Params on the focused pad before the hold-selects.
+        fx.set_pad_fx_view(sg::PadFxView::Params);
+        assert(fx.focused.load() == 3);
+        assert(fx.focus().fx_view == sg::PadFxView::Params);
+        fx.pads[0].clip.step_index = 4;
+        fx.pads[0].clip.last_tick_step = 3;
+        fx.pads[4].clip.steps[0].on = true;
+        fx.pads[7].inserts[0].type = sg::InsertFx::Delay;
+        fx.pads[7].fx_slot = 2;
+        fx.pads[7].fx_catalog = int(sg::InsertFx::Reverb);
+        fx.pads[7].fx_view = sg::PadFxView::Mixer; // different page until we land on it
+        const unsigned len7 = fx.pads[7].clip.safe_length();
+
+        assert(!sg::pad_fx_button_edge(hold, true, true)); // hold while editor is open
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+        int voices = 0;
+        for (auto& p : fx.pads)
+            for (auto& v : p.voices)
+                if (v.active()) ++voices;
+
+        for (int pad = 0; pad < int(sg::k_num_pads); ++pad) {
+            assert(sg::pad_fx_hold_selects(hold, pad));
+            bool playing[sg::k_num_pads];
+            bool want[sg::k_num_pads];
+            bool held_pad[sg::k_num_pads];
+            unsigned length[sg::k_num_pads];
+            unsigned step[sg::k_num_pads];
+            int last_tick[sg::k_num_pads];
+            for (int i = 0; i < int(sg::k_num_pads); ++i) {
+                playing[i] = fx.pads[i].clip.playing;
+                want[i] = fx.pads[i].clip_want_on;
+                held_pad[i] = fx.pads[i].held;
+                length[i] = fx.pads[i].clip.safe_length();
+                step[i] = fx.pads[i].clip.step_index;
+                last_tick[i] = fx.pads[i].clip.last_tick_step;
+            }
+            const bool note = fx.pads[4].clip.steps[0].on;
+            fx.select_pad_fx(pad);
+            sg::pad_fx_hold_consumed_pad(hold);
+            assert(fx.focused.load() == pad);
+            assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+            assert(fx.in_seq_mode());
+            assert(fx.focus().fx_view == sg::PadFxView::Params);
+            assert(fx.status_text().find("FX") != std::string::npos);
+            assert(fx.pads[7].inserts[0].type == sg::InsertFx::Delay);
+            assert(fx.pads[7].fx_slot == 2);
+            assert(fx.pads[7].fx_catalog == int(sg::InsertFx::Reverb));
+            assert(fx.pads[7].clip.safe_length() == len7);
+            assert(fx.pads[4].clip.steps[0].on == note);
+            for (int i = 0; i < int(sg::k_num_pads); ++i) {
+                assert(fx.pads[i].clip.playing == playing[i]);
+                assert(fx.pads[i].clip_want_on == want[i]);
+                assert(fx.pads[i].held == held_pad[i]);
+                assert(fx.pads[i].clip.safe_length() == length[i]); // no half/double
+                assert(fx.pads[i].clip.step_index == step[i]);
+                assert(fx.pads[i].clip.last_tick_step == last_tick[i]);
+            }
+            if (pad < 7)
+                assert(fx.pads[7].fx_view == sg::PadFxView::Mixer);
+            for (int i = 0; i < pad; ++i)
+                assert(fx.pads[i].fx_view == sg::PadFxView::Params);
+            int voices_after = 0;
+            for (auto& p : fx.pads)
+                for (auto& v : p.voices)
+                    if (v.active()) ++voices_after;
+            assert(voices_after == voices); // no retrigger
+        }
+        assert(!sg::pad_fx_button_edge(hold, true, false)); // release leaves the new pad's FX
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+        assert(fx.focused.load() == int(sg::k_num_pads) - 1);
+        assert(fx.focus().fx_view == sg::PadFxView::Params);
+        assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
+        assert(!fx.pads[1].clip.playing);
+
+        // Bare pad while the editor is open still launches and stops.
+        fx.pad_press(1, 1.f);
+        assert(fx.focused.load() == 1);
+        assert(fx.pads[1].clip.playing && fx.pads[1].clip_want_on);
+        assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
+        fx.pad_press(1, 1.f);
+        assert(!fx.pads[1].clip.playing && !fx.pads[1].clip_want_on);
+        assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
+
+        fx.set_pad_fx_view(sg::PadFxView::Mixer);
+        assert(fx.pads[1].fx_view == sg::PadFxView::Mixer);
+        fx.select_pad_fx(2);
+        assert(fx.focused.load() == 2);
+        assert(fx.focus().fx_view == sg::PadFxView::Mixer);
+        assert(fx.pads[1].fx_view == sg::PadFxView::Mixer);
+        assert(fx.pads[0].clip.playing);
+        fx.set_pad_fx_view(sg::PadFxView::Slots);
+        fx.select_pad_fx(9);
+        assert(fx.focused.load() == 9);
+        assert(fx.focus().fx_view == sg::PadFxView::Slots);
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+        assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
+
+        fx.select_pad_fx(-1);
+        fx.select_pad_fx(int(sg::k_num_pads));
+        assert(fx.focused.load() == 9);
+
+        // Short press still returns to the SEQ screen underneath.
+        sg::PadFxHoldGesture back;
+        assert(!sg::pad_fx_button_edge(back, true, true));
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+        assert(sg::pad_fx_button_edge(back, true, false));
+        fx.enter_pad_fx_page();
+        assert(fx.in_seq_mode());
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::Sequencer);
+        assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
+    }
+
+    // Sample replaces Crush and Decimate: real zero-order hold.
+    // A high tone at a low rate is a staircase, stays finite, and is not smoothed.
+    {
+        assert(std::string(sg::insert_fx_name(sg::InsertFx::Sample)) == "SAMPLE");
+        assert(std::string(sg::insert_fx_chip(sg::InsertFx::Sample)) == "SMP");
+        const char *na = nullptr, *nb = nullptr, *nc = nullptr;
+        sg::insert_fx_knob_names(sg::InsertFx::Sample, na, nb, nc);
+        assert(std::string(na) == "MIX");
+        assert(std::string(nb) == "RATE");
+
+        bool saw_sample = false;
+        for (unsigned i = 0; i < sg::k_insert_fx_catalog_count; ++i) {
+            const std::string name(sg::insert_fx_name(sg::k_insert_fx_catalog[i]));
+            assert(name != "CRUSH");
+            assert(name != "DECIM");
+            if (name == "SAMPLE") saw_sample = true;
+            assert(uint8_t(sg::k_insert_fx_catalog[i]) != sg::k_insert_fx_legacy_decimate);
+        }
+        assert(saw_sample);
+        assert(sg::k_insert_fx_catalog_count == 7u);
+
+        // Crush id 3 is the Sample enumerator. Decimate id 5 maps to Sample.
+        // Chorus and Ring keep their ids. An unknown byte is Off (empty).
+        assert(sg::insert_fx_from_raw(3) == sg::InsertFx::Sample);
+        assert(uint8_t(sg::InsertFx::Sample) == 3u);
+        assert(sg::insert_fx_from_raw(sg::k_insert_fx_legacy_decimate) == sg::InsertFx::Sample);
+        assert(sg::insert_fx_from_raw(1) == sg::InsertFx::Delay);
+        assert(sg::insert_fx_from_raw(2) == sg::InsertFx::Reverb);
+        assert(sg::insert_fx_from_raw(4) == sg::InsertFx::Drive);
+        assert(sg::insert_fx_from_raw(6) == sg::InsertFx::Chorus);
+        assert(sg::insert_fx_from_raw(7) == sg::InsertFx::Ring);
+        assert(sg::insert_fx_from_raw(255) == sg::InsertFx::Off);
+        assert(std::string(sg::insert_fx_name(static_cast<sg::InsertFx>(5))) == "SAMPLE");
+        assert(std::string(sg::insert_fx_name(static_cast<sg::InsertFx>(99))) == "OFF");
+
+        constexpr unsigned sr = 44100;
+        assert(sg::k_sample_insert_min_hz >= 200.f && sg::k_sample_insert_min_hz <= 400.f);
+        assert(sg::sample_insert_rate_hz(1.f, sr) == float(sr));
+        assert(sg::sample_insert_hold(1.f, sr) == 1u);
+        const float lo_hz = sg::sample_insert_rate_hz(0.f, sr);
+        assert(lo_hz >= 200.f && lo_hz <= 400.f);
+        const unsigned hold = sg::sample_insert_hold(0.f, sr);
+        assert(hold > 65u); // wider than the old 1..65 fake decimate
+        const float actual_hz = float(sr) / float(hold);
+        assert(actual_hz >= 150.f && actual_hz <= 400.f);
+
+        constexpr unsigned N = 4096;
+        std::vector<float> tone(N);
+        for (unsigned i = 0; i < N; ++i)
+            tone[i] = 0.55f * std::sin(6.2831853f * 8000.f * float(i) / float(sr));
+
+        sg::InsertSlot slot {};
+        slot.type = sg::InsertFx::Sample;
+        slot.a = 1.f;
+        slot.b = 0.f; // lowest rate
+        slot.c = 1.f; // must not smooth
+
+        sg::InsertChain chain;
+        std::vector<float> y(N);
+        int non_grab_diff = 0;
+        int mean_diff_blocks = 0;
+        for (unsigned i = 0; i < N; ++i) {
+            y[i] = chain.process_slot(tone[i], slot, sr);
+            assert(std::isfinite(y[i]));
+            assert(std::fabs(y[i]) <= 0.55f + 1e-5f);
+            const unsigned grab = (i / hold) * hold;
+            assert(std::fabs(y[i] - tone[grab]) < 1e-6f);
+            if (i != grab && std::fabs(tone[i] - y[i]) > 1e-3f) ++non_grab_diff;
+            if (i % hold == hold - 1u) {
+                double sum = 0.0;
+                for (unsigned k = grab; k <= i; ++k) sum += double(tone[k]);
+                if (std::fabs(double(y[grab]) - sum / double(hold)) > 0.05) ++mean_diff_blocks;
+            }
+        }
+        assert(non_grab_diff > int(N) / 2);
+        assert(mean_diff_blocks > 4);
+
+        // A one-pole of the same tone moves inside a hold. The staircase does not.
+        float lp = 0.f;
+        int lp_moves = 0;
+        int zoh_moves = 0;
+        for (unsigned i = 1; i < N; ++i) {
+            const float prev = lp;
+            lp += 0.15f * (tone[i] - lp);
+            if (std::fabs(lp - prev) > 1e-4f) ++lp_moves;
+            if (std::fabs(y[i] - y[i - 1]) > 1e-6f) ++zoh_moves;
+            if (std::fabs(y[i] - y[i - 1]) > 1e-6f) assert(i % hold == 0u);
+        }
+        assert(lp_moves > int(N) / 2);
+        assert(zoh_moves > 0);
+        assert(zoh_moves < int(N) / 8);
+
+        chain.reset();
+        slot.b = 1.f; // full engine rate
+        for (unsigned i = 0; i < N; ++i) {
+            const float s = chain.process_slot(tone[i], slot, sr);
+            assert(std::isfinite(s));
+            assert(std::fabs(s - tone[i]) < 1e-6f);
+        }
+
+        chain.reset();
+        slot.a = 0.f; // dry mix
+        slot.b = 0.f;
+        for (unsigned i = 0; i < 64; ++i)
+            assert(std::fabs(chain.process_slot(tone[i], slot, sr) - tone[i]) < 1e-6f);
+
+        // Saved Decimate id (5) sounds as Sample and stays finite.
+        sg::InsertChain legacy_chain;
+        sg::InsertChain live_chain;
+        sg::InsertSlot old_slot {};
+        old_slot.type = static_cast<sg::InsertFx>(sg::k_insert_fx_legacy_decimate);
+        old_slot.a = 1.f;
+        old_slot.b = 0.f;
+        old_slot.c = 1.f;
+        sg::InsertSlot new_slot = old_slot;
+        new_slot.type = sg::InsertFx::Sample;
+        for (unsigned i = 0; i < N; ++i) {
+            const float a = legacy_chain.process_slot(tone[i], old_slot, sr);
+            const float b = live_chain.process_slot(tone[i], new_slot, sr);
+            assert(std::isfinite(a));
+            assert(std::fabs(a - b) < 1e-6f);
+        }
+
+        // A corrupt id is an empty slot: dry, finite, no crash.
+        sg::InsertChain junk;
+        sg::InsertSlot bad {};
+        bad.type = static_cast<sg::InsertFx>(99);
+        bad.a = 1.f;
+        bad.b = 0.f;
+        for (unsigned i = 0; i < 32; ++i) {
+            const float s = junk.process_slot(tone[i], bad, sr);
+            assert(std::isfinite(s));
+            assert(std::fabs(s - tone[i]) < 1e-6f);
+        }
+
+        // Host path: the same high tone through a pad, Sample at the low rate.
+        auto host = std::make_unique<Engine>();
+        host->audio_opened(sr);
+        host->clock.set_running(false);
+        host->main_volume.store(127);
+        auto wav = std::make_shared<sg::LoadedSample>();
+        wav->name = "tone";
+        wav->sample_rate = sr;
+        wav->mono.resize(8192);
+        for (size_t i = 0; i < wav->mono.size(); ++i)
+            wav->mono[i] = 0.55f * std::sin(6.2831853f * 8000.f * float(i) / float(sr));
+        auto& pad = host->pads[0];
+        pad.store_sample(wav);
+        pad.level = 1.f;
+        pad.clip.playing = false;
+        pad.voice.loop_mode = sg::LoopMode::OneShot;
+        pad.voice.start = 0.f;
+        pad.voice.end = 1.f;
+        pad.voice.transpose_semitones = 0.f;
+        pad.voice.fine_cents = 0.f;
+        pad.voice.octave = 0.f;
+        pad.voice.pitch_env_mode = sg::PitchEnvMode::Off;
+        pad.voice.pitch_env_amount = 0.f;
+        pad.voice.amp_mode = sg::AmpEnvMode::Adsr;
+        pad.voice.amp_attack_ms = 0.f;
+        pad.voice.amp_decay_ms = 0.f;
+        pad.voice.amp_sustain = 1.f;
+        pad.voice.amp_release_ms = 50.f;
+        pad.voice.filter_mode = sg::FilterEnvMode::Off;
+        pad.voice.filter_base = 1.f;
+        pad.voice.filter_reso = 0.f;
+        pad.voice.filter_type = sg::FilterType::LowPass;
+        pad.voice.filter_amount = 0.f;
+        pad.voice.level = 1.f;
+        for (unsigned i = 0; i < sg::k_insert_slots; ++i)
+            pad.inserts[i] = {};
+        pad.inserts[0].type = sg::InsertFx::Sample;
+        pad.inserts[0].a = 1.f;
+        pad.inserts[0].b = 0.f;
+        pad.inserts[0].c = 1.f;
+        host->pad_press_sample(0, 1.f);
+
+        constexpr unsigned frames = 3000;
+        std::vector<float> buf(frames * 2u, 0.f);
+        for (unsigned done = 0; done < frames;) {
+            const unsigned n = std::min(128u, frames - done);
+            host->render(buf.data() + done * 2, n);
+            done += n;
+        }
+        const unsigned host_hold = sg::sample_insert_hold(0.f, sr);
+        int stepped = 0;
+        for (unsigned i = 0; i < frames; ++i) {
+            const float s = buf[2u * i];
+            assert(std::isfinite(s));
+            assert(std::isfinite(buf[2u * i + 1]));
+            assert(std::fabs(s) <= 0.55f + 1e-4f);
+            assert(std::fabs(s - buf[2u * i + 1]) < 1e-6f);
+            // Playback steps off index 0, so the first held sample is tone[1].
+            const unsigned grab = 1u + (i / host_hold) * host_hold;
+            assert(grab < wav->mono.size());
+            assert(std::fabs(s - wav->mono[grab]) < 1e-4f);
+            if ((i % host_hold) != 0u && std::fabs(s - wav->mono[1u + i]) > 1e-3f) ++stepped;
+        }
+        assert(stepped > int(frames) / 2);
     }
 
     // Tap Tempo overlay: latch, wheel / fine, dismiss.
@@ -731,6 +1162,112 @@ int main() {
         assert(render_peak(pv, 2048) > 1e-4f);
         pv.focus().clear_browser_preview();
         assert(!pv.focus().browser_preview_);
+        assert(!pv.focus().preview_voice.active());
+    }
+
+    // Browser preview is an extra voice. A running sequence used to choke it
+    // because the audition sat in the pad voice pool (voices[k_clip_voices])
+    // and every step calls trigger_clip, which force-stops that whole pool.
+    // With pads already sounding, the preview must run to the end of the file
+    // and those pad voices must still be active. Leaving the browser stops
+    // only the preview.
+    {
+        Engine br;
+        br.audio_opened(44100);
+        br.clock.set_tempo(120.f);
+
+        auto pad_tone = std::make_shared<sg::LoadedSample>();
+        pad_tone->name = "pad_tone";
+        pad_tone->sample_rate = 44100;
+        pad_tone->mono.assign(44100u * 3u, 0.22f);
+
+        br.pads[0].load(pad_tone);
+        br.pads[0].voice.loop_mode = sg::LoopMode::Forward;
+        br.pads[0].voice.start = 0.f;
+        br.pads[0].voice.end = 0.05f; // short pad region must not trim the preview
+        br.pads[0].voice.amp_mode = sg::AmpEnvMode::Adsr;
+        br.pads[0].voice.amp_sustain = 1.f;
+        br.pads[0].voice.amp_decay_ms = 1.f;
+        br.pads[0].clip.ensure_length(16);
+        br.pads[0].clip.loop_start = 0;
+        br.pads[0].clip.loop_end = 15;
+        br.pads[0].clip.clamp_brace();
+        for (unsigned s = 0; s < 16; ++s) {
+            br.pads[0].clip.steps[s] = {};
+            br.pads[0].clip.steps[s].on = true;
+            br.pads[0].clip.steps[s].velocity = 0.9f;
+        }
+        br.pads[0].clip.playing = true;
+        br.pads[0].clip_want_on = true;
+        br.pads[0].clip.last_tick_step = -1;
+
+        br.pads[1].load(pad_tone);
+        br.pads[1].voice.loop_mode = sg::LoopMode::OneShot;
+        br.pads[1].voice.start = 0.f;
+        br.pads[1].voice.end = 1.f;
+        br.pads[1].voice.amp_mode = sg::AmpEnvMode::Adsr;
+        br.pads[1].voice.amp_sustain = 1.f;
+        br.pads[1].voice.amp_decay_ms = 1.f;
+        br.pads[1].trigger_audition(1.f, 44100, true);
+        assert(br.pads[1].voices[sg::k_clip_voices].active());
+
+        br.clock.set_running(true);
+        br.clock.reset();
+
+        const auto wav = std::filesystem::temp_directory_path() / "sg_preview_full.wav";
+        const auto wav2 = std::filesystem::temp_directory_path() / "sg_preview_next.wav";
+        std::string err;
+        assert(sg::write_wav_mono(wav.string(), std::vector<float>(44100u, 0.35f), 44100, err));
+        assert(sg::write_wav_mono(wav2.string(), std::vector<float>(8000u, 0.3f), 44100, err));
+
+        br.focused.store(0);
+        br.queue_preview_file(0, wav.string());
+        assert(br.service_loads());
+        assert(br.pads[0].browser_preview_);
+        assert(br.pads[0].preview_voice.active());
+        // Did not steal the pad's audition slot, and did not cut the other pad.
+        assert(!br.pads[0].voices[sg::k_clip_voices].active());
+        assert(br.pads[1].voices[sg::k_clip_voices].active());
+        assert(br.pads[0].clip.playing);
+
+        // Half a second at 120 BPM is four 16ths — several sequence chokes.
+        assert(render_peak(br, 22050) > 0.05f);
+        assert(br.pads[0].clip.last_tick_step >= 2);
+        assert(br.pads[0].preview_voice.active());
+        const float mid = br.pads[0].preview_voice.norm_pos();
+        assert(mid > 0.35f && mid < 0.7f); // ~halfway through the 1s file, past pad trim
+        assert(br.pads[0].voices[0].active());
+        assert(br.pads[1].voices[sg::k_clip_voices].active());
+        assert(br.pads[0].clip.playing);
+
+        // Rest of the file. Preview ends because the sample ended, not because
+        // a step stole the voice. Pad + sequence voices are still up.
+        assert(render_peak(br, 26000) > 0.02f);
+        assert(!br.pads[0].preview_voice.active());
+        assert(br.pads[0].voices[0].active());
+        assert(br.pads[1].voices[sg::k_clip_voices].active());
+        assert(br.pads[0].clip.playing);
+
+        // Another file replaces only the preview voice.
+        br.queue_preview_file(0, wav2.string());
+        assert(br.service_loads());
+        assert(br.pads[0].preview_voice.active());
+        assert(br.pads[0].browser_preview_);
+        assert(br.pads[0].voices[0].active());
+        assert(br.pads[1].voices[sg::k_clip_voices].active());
+        assert(br.pads[0].clip.playing);
+
+        br.browser_back();
+        assert(!br.pads[0].preview_voice.active());
+        assert(!br.pads[0].browser_preview_);
+        assert(br.pads[0].voices[0].active());
+        assert(br.pads[1].voices[sg::k_clip_voices].active());
+        assert(br.pads[0].clip.playing);
+        assert(render_peak(br, 2048) > 0.02f);
+        assert(!br.pads[0].preview_voice.active());
+
+        std::filesystem::remove(wav);
+        std::filesystem::remove(wav2);
     }
 
     // Brace double duplicates inside brace and pushes later steps; trim condenses.
@@ -921,6 +1458,71 @@ int main() {
             if (i > 64) energy += std::fabs(y);
         }
         assert(energy > 1.f); // reverb must leave a tail (was silent)
+
+        // Full mix + positive Size must stay audible. Feedback used to exceed
+        // unity (coherent gain 1.512*fb), the delay line ran away to NaN, and
+        // the pad went silent. Sweep Size, including full, at every damp.
+        {
+            uint32_t rng = 3u;
+            for (float size : {0.25f, 0.5f, 0.75f, 1.f}) {
+                for (float damp : {0.f, 0.25f, 1.f}) {
+                    sg::InsertChain c;
+                    sg::InsertSlot s {};
+                    s.type = sg::InsertFx::Reverb;
+                    s.a = 1.f;
+                    s.b = size;
+                    s.c = damp;
+                    double during = 0.0, tail = 0.0, peak = 0.0;
+                    int zc = 0;
+                    float prev = 0.f;
+                    constexpr int N = 44100 * 3;
+                    constexpr int tail_n = 44100;
+                    for (int i = 0; i < N + tail_n; ++i) {
+                        float x = 0.f;
+                        if (i < N) {
+                            rng = rng * 1664525u + 1013904223u;
+                            x = ((((rng >> 8) & 0xffff) / 32768.f) - 1.f) * 0.35f;
+                        }
+                        const float y = c.process_slot(x, s, 44100);
+                        assert(std::isfinite(y));
+                        const double a = std::fabs(y);
+                        if (a > peak) peak = a;
+                        if (i < N) during += a;
+                        else tail += a;
+                        if (i > N && i < N + 8000 && prev * y < 0.f) ++zc;
+                        prev = y;
+                    }
+                    assert(during / N > 0.01); // still audible while the pad plays
+                    assert(peak < 2.0);        // feedback must not run away
+                    assert(tail > 50.0);       // cheap ring still decays out
+                    if (size >= 1.f) assert(zc > 100);
+                }
+            }
+        }
+
+        // Same case through the host render path: looped pad, mix full, Size full.
+        {
+            Engine rv;
+            rv.audio_opened(44100);
+            rv.service_loads();
+            rv.clock.set_running(false);
+            auto& pad = rv.pads[0];
+            pad.clip.playing = false;
+            pad.voice.loop_mode = sg::LoopMode::Forward;
+            pad.voice.filter_mode = sg::FilterEnvMode::Off;
+            pad.voice.filter_base = 1.f;
+            pad.voice.filter_reso = 0.f;
+            pad.voice.amp_sustain = 1.f;
+            pad.inserts[0].type = sg::InsertFx::Reverb;
+            pad.inserts[0].a = 1.f;
+            pad.inserts[0].b = 1.f;
+            pad.inserts[0].c = 0.25f;
+            for (unsigned i = 1; i < sg::k_insert_slots; ++i)
+                pad.inserts[i].type = sg::InsertFx::Off;
+            rv.pad_press_sample(0, 1.f);
+            const float peak = render_peak(rv, 44100 * 3);
+            assert(peak > 0.05f);
+        }
 
         Engine ed;
         ed.audio_opened(44100);
@@ -1392,6 +1994,7 @@ int main() {
         assert(u.undo_depth() <= sg::k_undo_depth);
     }
 
+
     // New Project wipes notes, samples, FX, tune, filter, and mix.
     {
         auto blank = std::make_unique<Engine>();
@@ -1590,6 +2193,176 @@ int main() {
 
         unsetenv("SAMPLE_GLITCH_CARD");
         fs::remove_all(root);
+
+    // Transport bar phase: clock position inside the brace, not clip.playing.
+    // 120 BPM @ 44100 → 22050 samples/beat, 5512.5 samples per 16th.
+    {
+        const double spb = 22050.0;
+        const double sixteenth = spb * 0.25;
+        assert(sg::brace_transport_fraction(0, spb, 16) == 0.f); // region start
+        assert(sg::brace_transport_fraction(0, spb, 1) == 0.f);
+        assert(sg::brace_transport_fraction(-5, spb, 16) == 0.f);
+        assert(sg::brace_transport_fraction(1000, spb, 0) == 0.f);
+
+        const int64_t halfway = int64_t(std::llround(8.0 * sixteenth)); // 8 of 16
+        const float mid = sg::brace_transport_fraction(halfway, spb, 16);
+        assert(std::fabs(mid - 0.5f) < 1e-4f);
+
+        // Loop point: a whole brace later is the start again.
+        const int64_t looped = int64_t(std::llround(16.0 * sixteenth));
+        assert(sg::brace_transport_fraction(looped, spb, 16) == 0.f);
+        const int64_t just_before = int64_t(std::llround(15.0 * sixteenth));
+        const float near_end = sg::brace_transport_fraction(just_before, spb, 16);
+        assert(near_end > 0.9f && near_end < 1.f);
+
+        // Editing brace length (start/end) retargets the same clock; it does not blank.
+        const int64_t six = int64_t(std::llround(6.0 * sixteenth));
+        const float wide = sg::brace_transport_fraction(six, spb, 16);
+        const float short_b = sg::brace_transport_fraction(six, spb, 8);
+        assert(std::fabs(wide - 0.375f) < 1e-4f);
+        assert(std::fabs(short_b - 0.75f) < 1e-4f);
+
+        Engine bar;
+        bar.audio_opened(44100);
+        bar.service_loads();
+        bar.enter_seq_mode();
+        bar.focus().clip.ensure_length(32);
+        bar.focus().clip.loop_start = 4;
+        bar.focus().clip.loop_end = 19; // length 16, same phase as above
+        bar.focus().clip.clamp_brace();
+        assert(bar.focus().clip.brace_length() == 16u);
+        bar.focus().clip_want_on = true;
+        bar.focus().clip.playing = true;
+        bar.start_clock();
+        render_peak(bar, unsigned(halfway));
+        const float live = sg::brace_transport_fraction(
+            bar.clock.sample_pos(), bar.clock.samples_per_beat(),
+            bar.focus().clip.brace_length());
+        assert(std::fabs(live - 0.5f) < 0.02f);
+        // Audio step is brace start + offset. At exactly 8 sixteenths the clock
+        // has advanced to the boundary; the last rendered step is still in range.
+        assert(bar.focus().clip.step_index >= 4u);
+        assert(bar.focus().clip.step_index <= 12u);
+
+        bar.stop_clock();
+        assert(!bar.focus().clip.playing); // old bottom flash hid on this flag
+        const auto frozen_pos = bar.clock.sample_pos();
+        const float frozen = sg::brace_transport_fraction(
+            frozen_pos, bar.clock.samples_per_beat(), bar.focus().clip.brace_length());
+        assert(frozen > 0.4f); // stopped at the last position, still showing
+        render_peak(bar, 8000); // clock stopped — position must not jump or clear
+        assert(bar.clock.sample_pos() == frozen_pos);
+        assert(!bar.focus().clip.playing);
+        const float still = sg::brace_transport_fraction(
+            bar.clock.sample_pos(), bar.clock.samples_per_beat(),
+            bar.focus().clip.brace_length());
+        assert(std::fabs(still - frozen) < 1e-6f);
+
+        // Retrigger keeps the frozen transport; the bar does not depend on playing.
+        bar.start_clock();
+        assert(bar.focus().clip.playing);
+        assert(bar.clock.sample_pos() == frozen_pos);
+        assert(std::fabs(sg::brace_transport_fraction(
+                   bar.clock.sample_pos(), bar.clock.samples_per_beat(),
+                   bar.focus().clip.brace_length()) - frozen) < 1e-6f);
+    }
+
+    // Mix delay/reverb are send levels into one shared FX per send.
+    // Send at 0 adds nothing. Send above 0 leaves a wet tail after the hit.
+    {
+        const float step = 1.f / float(sg::k_insert_fx_catalog_count - 1);
+        assert(sg::send_type_from_unit(0.f) == sg::InsertFx::Off);
+        assert(sg::send_type_from_unit(1.f) == sg::InsertFx::Ring);
+        assert(sg::send_type_from_unit(step) == sg::InsertFx::Delay);
+        assert(sg::send_type_from_unit(2.f * step) == sg::InsertFx::Reverb);
+        assert(sg::send_type_from_unit(3.f * step) == sg::InsertFx::Sample);
+
+        auto prep = []() {
+            auto e = std::make_unique<Engine>();
+            e->audio_opened(44100);
+            e->service_loads();
+            e->clock.set_running(false);
+            auto& pad = e->pads[0];
+            pad.level = 1.f;
+            pad.voice.level = 1.f;
+            pad.voice.start = 0.f;
+            pad.voice.end = 0.08f; // short loud hit, then silence for the tail
+            pad.voice.loop_mode = sg::LoopMode::OneShot;
+            pad.voice.filter_mode = sg::FilterEnvMode::Off;
+            pad.voice.filter_base = 1.f;
+            pad.voice.filter_reso = 0.f;
+            pad.voice.delay_mix = 0.f;
+            pad.voice.reverb_mix = 0.f;
+            for (auto& s : pad.inserts) s.type = sg::InsertFx::Off;
+            assert(e->sends[0].type_now() == sg::InsertFx::Delay);
+            assert(e->sends[1].type_now() == sg::InsertFx::Reverb);
+            return e;
+        };
+        auto render_mono = [](Engine& e, unsigned n) {
+            std::vector<float> out(n);
+            std::vector<float> buf(256);
+            unsigned got = 0;
+            while (got < n) {
+                const unsigned c = std::min(128u, n - got);
+                e.render(buf.data(), c);
+                for (unsigned i = 0; i < c; ++i) {
+                    assert(std::isfinite(buf[2 * i]));
+                    out[got + i] = buf[2 * i];
+                }
+                got += c;
+            }
+            return out;
+        };
+        auto abs_sum = [](const std::vector<float>& x, unsigned a, unsigned b) {
+            double s = 0.0;
+            for (unsigned i = a; i < b && i < x.size(); ++i) s += std::fabs(x[i]);
+            return s;
+        };
+
+        auto dry_e = prep();
+        dry_e->pad_press_sample(0, 1.f);
+        const auto dry = render_mono(*dry_e, 22000);
+        // Hit itself is audible; the later window is after the short sample.
+        assert(abs_sum(dry, 0, 2000) > 1.0);
+        assert(abs_sum(dry, 6000, 20000) < 1e-4);
+
+        auto both = prep();
+        both->pads[0].voice.delay_mix = 0.85f;
+        both->pads[0].voice.reverb_mix = 0.85f;
+        both->pad_press_sample(0, 1.f);
+        const auto wet = render_mono(*both, 22000);
+        assert(abs_sum(wet, 6000, 20000) > 2.0);
+
+        auto dly = prep();
+        dly->pads[0].voice.delay_mix = 0.9f;
+        dly->pads[0].voice.reverb_mix = 0.f;
+        dly->pad_press_sample(0, 1.f);
+        const auto delay_only = render_mono(*dly, 22000);
+        assert(abs_sum(delay_only, 12000, 18000) > 2.0);
+
+        auto rvb = prep();
+        rvb->pads[0].voice.delay_mix = 0.f;
+        rvb->pads[0].voice.reverb_mix = 0.9f;
+        rvb->pad_press_sample(0, 1.f);
+        const auto reverb_only = render_mono(*rvb, 22000);
+        assert(abs_sum(reverb_only, 6000, 20000) > 2.0);
+
+        // Send slot is not hard-wired: send 1 can be Drive from the insert catalog.
+        auto driven = prep();
+        driven->sends[0].set_type(sg::InsertFx::Drive);
+        driven->sends[1].set_type(sg::InsertFx::Off);
+        driven->sends[0].prime();
+        driven->sends[1].prime();
+        driven->pads[0].voice.delay_mix = 1.f;
+        driven->pads[0].voice.reverb_mix = 0.f;
+        driven->pad_press_sample(0, 1.f);
+        const auto drive = render_mono(*driven, 4000);
+        double diff = 0.0;
+        for (unsigned i = 0; i < drive.size() && i < dry.size(); ++i)
+            diff += std::fabs(drive[i] - dry[i]);
+        assert(diff > 1.0);
+        assert(driven->sends[0].type_now() == sg::InsertFx::Drive);
+
     }
 
     std::cout << "OK test_seq_mode\n";

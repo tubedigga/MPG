@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <memory>
@@ -20,6 +21,7 @@ constexpr unsigned k_max_steps = 512;
 constexpr unsigned k_max_voices = 8;
 // Split pools so SAMPLE audition stays polyphonic over a running clip.
 // Clip/seq uses [0, k_clip_voices); SAMPLE pad hits use the rest (steal oldest).
+// Browser preview is not in this pool — PadCell::preview_voice is an extra voice.
 constexpr unsigned k_clip_voices = 4;
 constexpr unsigned k_audit_voices = k_max_voices - k_clip_voices;
 constexpr unsigned k_max_chops = 16;
@@ -31,7 +33,7 @@ enum class LaunchMode : uint8_t { Toggle, Gate, OneShot }; // Toggle == clip
 enum class PrimaryMode : uint8_t { Sample, Seq };
 
 // Stock-aligned SAMPLE soft columns (B1/B2/B3 each cycle their own pages):
-//   B1: Trim → Mix → AmpEnv
+//   B1: Trim → Mix → Send → AmpEnv
 //   B2: Tune only (Play + Pitch Env pages dropped — Ash; Shift on Tune = pitch env)
 //   B3: Filter → FiltEnv
 // CHOP hardware button toggles Chop (replaces Trim knobs, stock-style).
@@ -45,6 +47,7 @@ enum class SampleSub : uint8_t {
     Filter,
     FiltEnv,
     Chop,
+    Sends, // page after Mix — shared send 1 / send 2 editor
 };
 
 // Seq tool state while Shift held (Lock = param edit). Soft B1–B3 = lock shapes.
@@ -89,6 +92,7 @@ enum class PadPage : uint8_t {
     Global,
     Project,
     PadFx, // Pad FX button — per-pad insert editor (Ash)
+    Sends, // after Mix — edit the two shared sends
     // Legacy aliases.
     Perform = Trim,
     SampleEdit = Envs,
@@ -121,6 +125,7 @@ inline const char* sample_sub_label(SampleSub s) {
     case SampleSub::Filter: return "FILTER";
     case SampleSub::FiltEnv: return "FILT ENV";
     case SampleSub::Chop: return "CHOP";
+    case SampleSub::Sends: return "SEND";
     }
     return "?";
 }
@@ -137,6 +142,7 @@ inline const char* sample_soft_chip(SampleSub s) {
     case SampleSub::Filter: return "FILTER";
     case SampleSub::FiltEnv: return "FENV";
     case SampleSub::Chop: return "CHOP";
+    case SampleSub::Sends: return "SEND";
     }
     return "?";
 }
@@ -162,6 +168,7 @@ inline PadPage page_for_sample_sub(SampleSub s) {
     case SampleSub::Filter: return PadPage::Filter;
     case SampleSub::FiltEnv: return PadPage::FiltEnv;
     case SampleSub::Chop: return PadPage::Chop;
+    case SampleSub::Sends: return PadPage::Sends;
     }
     return PadPage::Trim;
 }
@@ -182,40 +189,44 @@ inline const char* page_label(PadPage page) {
     case PadPage::Global: return "GLOBAL";
     case PadPage::Project: return "PROJECT";
     case PadPage::PadFx: return "PAD FX";
+    case PadPage::Sends: return "SEND";
     }
     return "?";
 }
 
 // Stock: each soft button cycles its own column independently.
 inline SampleSub sample_soft_column_page(unsigned soft_index, unsigned step) {
-    static constexpr SampleSub col0[] = {SampleSub::Trim, SampleSub::Mix, SampleSub::Env};
+    static constexpr SampleSub col0[] = {
+        SampleSub::Trim, SampleSub::Mix, SampleSub::Sends, SampleSub::Env};
     static constexpr SampleSub col1[] = {SampleSub::Pitch};
     static constexpr SampleSub col2[] = {SampleSub::Filter, SampleSub::FiltEnv};
     soft_index = std::min(soft_index, 2u);
-    if (soft_index == 0) return col0[step % 3u];
+    if (soft_index == 0) return col0[step % 4u];
     if (soft_index == 1) return col1[0];
     return col2[step % 2u];
 }
 
 inline unsigned sample_soft_column_len(unsigned soft_index) {
     soft_index = std::min(soft_index, 2u);
-    if (soft_index == 0) return 3u;
+    if (soft_index == 0) return 4u; // Trim / Mix / Send / Amp
     if (soft_index == 1) return 1u; // Tune only
     return 2u; // Filter/FiltEnv
 }
 
-// Stock-style column chip: page name + three-dot cue for which subpage is active.
-// Example: "TRIM\n*.."  "MIX\n.*."  "AMP\n..*"  (B2 three slots; B3 two: "*. " / ".* ").
+// Stock-style column chip: page name + dot cue for which subpage is active.
+// Three dots on B2/B3. B1 has four pages (Trim/Mix/Send/Amp): "*..." "..*." 
 inline void format_sample_column_chip(char* out, size_t n, unsigned soft_index, unsigned step) {
     soft_index = std::min(soft_index, 2u);
     const unsigned len = sample_soft_column_len(soft_index);
     const unsigned idx = len ? (step % len) : 0u;
     const SampleSub page = sample_soft_column_page(soft_index, idx);
-    char dots[4] = {' ', ' ', ' ', '\0'};
-    for (unsigned i = 0; i < 3; ++i) {
+    const unsigned slots = std::min(4u, std::max(3u, len));
+    char dots[5] = {' ', ' ', ' ', ' ', '\0'};
+    for (unsigned i = 0; i < slots; ++i) {
         if (i >= len) dots[i] = ' ';
         else dots[i] = (i == idx) ? '*' : '.';
     }
+    dots[slots] = '\0';
     std::snprintf(out, n, "%s\n%s", sample_soft_chip(page), dots);
 }
 
@@ -567,6 +578,25 @@ inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoicePara
     }
 }
 
+// Fill 0..1 through the focused pad's loop brace, from the master clock.
+// Same phase as clip playback: offset = fmod(sample_pos / 16th, brace length).
+// Not gated on clip.playing — a stopped clock keeps the last fraction, and
+// sample position 0 is the start of the region. Wraps when the region loops.
+inline float brace_transport_fraction(int64_t sample_pos, double samples_per_beat,
+                                      unsigned brace_len) {
+    if (brace_len == 0) return 0.f;
+    if (!(samples_per_beat > 0.0) || !std::isfinite(samples_per_beat)) return 0.f;
+    const double frames_per_16th = samples_per_beat * 0.25;
+    if (!(frames_per_16th > 1.0)) return 0.f;
+    if (sample_pos < 0) return 0.f;
+    const double step_f = double(sample_pos) / frames_per_16th;
+    if (!std::isfinite(step_f) || step_f < 0.0) return 0.f;
+    const double pos = std::fmod(step_f, double(brace_len));
+    const double frac = pos / double(brace_len);
+    if (!std::isfinite(frac)) return 0.f;
+    return float(std::clamp(frac, 0.0, 1.0));
+}
+
 struct ClipLane {
     unsigned length = 32;
     // Active clip loop brace (inclusive). Playback always wraps inside this range.
@@ -725,7 +755,8 @@ inline PadPage cycle_focus_page(PadPage page) {
     case PadPage::Chop: return PadPage::Envs;
     case PadPage::Envs: return PadPage::Sequencer;
     case PadPage::Filter: return PadPage::Chop;
-    case PadPage::Mix: return PadPage::Envs;
+    case PadPage::Mix: return PadPage::Sends;
+    case PadPage::Sends: return PadPage::Envs;
     case PadPage::Launch: return PadPage::Filter;
     case PadPage::FiltEnv: return PadPage::Chop;
     default: return PadPage::Sequencer;
@@ -795,6 +826,9 @@ struct PadCell {
     bool clip_want_on = false;
     float level = 0.9f;
     std::array<Voice, k_max_voices> voices {};
+    // Sample Select audition. Outside `voices` so a sequence hit cannot choke it
+    // and it cannot steal a pad or clip slot (Ash).
+    Voice preview_voice {};
 
     // Pad FX — 4 insert slots (Ash). Soft B1 slots / B2 params / B3 mixer.
     std::array<InsertSlot, k_insert_slots> inserts {};
@@ -914,11 +948,12 @@ struct PadCell {
         for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
     }
 
-    // Clip/seq hit — mono choke on the whole pad so fast loops never stack/double.
+    // Clip/seq hit — mono choke inside the pad pool so fast loops never stack.
+    // preview_voice is not in that pool: a running sequence must not stop,
+    // restart, or mute the browser audition.
     void trigger_clip(float velocity, unsigned host_sr, const SeqStep* step_locks = nullptr) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
-        browser_preview_ = false;
         sync_edit_to_voice();
         VoiceParams params = voice;
         if (step_locks) params = apply_step_locks(params, *step_locks);
@@ -943,39 +978,44 @@ struct PadCell {
     void trigger_audition(float velocity, unsigned host_sr, bool /*choke_audit*/ = true) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
-        browser_preview_ = false;
         sync_edit_to_voice();
         for (auto& v : voices) v.force_stop();
         voices[k_clip_voices].note_on(std::move(keep), voice, velocity, host_sr);
     }
 
-    // Browser preview — whole raw file; ignore pad trim/pitch/filter/FX (Ash).
-    // Gain is live via preview_gain (right knob); never writes pad edit state.
+    // Browser preview — the whole file Assign would load (raw buffer, start→end).
+    // Not pad trim, pitch, filter, or inserts. Extra voice: does not steal a
+    // pad/seq slot and does not stop those voices. Replacing this voice is how
+    // moving to another file stops the previous preview only.
     void trigger_preview(std::shared_ptr<const LoadedSample> preview, float /*velocity*/,
                          unsigned host_sr) {
         if (!preview || !preview->ok()) return;
-        VoiceParams params {}; // defaults: start→end, unity pitch, filter open
+        VoiceParams params {};
+        params.start = 0.f;
+        params.end = 1.f;
+        params.loop_point = 0.f;
+        params.reverse = false;
         params.loop_mode = LoopMode::OneShot;
         params.amp_mode = AmpEnvMode::Adsr;
         params.amp_attack_ms = 1.f;
         params.amp_decay_ms = 1.f;
-        params.amp_sustain = 1.f; // hold through whole file (OneShot ends at end)
+        params.amp_sustain = 1.f; // hold full level until the file ends
         params.amp_release_ms = 20.f;
         params.filter_mode = FilterEnvMode::Off;
         params.filter_base = 1.f;
         params.filter_amount = 0.f;
+        params.filter_reso = 0.f;
         params.pitch_env_mode = PitchEnvMode::Off;
         params.pitch_env_amount = 0.f;
         params.level = 1.f;
         browser_preview_ = true;
-        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
-        voices[k_clip_voices].note_on(std::move(preview), params, 1.f, host_sr);
+        preview_voice.note_on(std::move(preview), params, 1.f, host_sr);
     }
 
     void set_preview_gain(float g) { preview_gain.store(std::clamp(g, 0.05f, 1.f)); }
     void clear_browser_preview() {
         browser_preview_ = false;
-        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
+        preview_voice.force_stop();
     }
 
     // Legacy helper used by tests / seq audition when clip idle.
@@ -988,24 +1028,31 @@ struct PadCell {
         trigger_audition(velocity, host_sr, true);
     }
 
-    float render_voices(unsigned host_sr = 44100) {
+    // send_a / send_b are post-fader, post-insert taps (nullptr = ignore).
+    // Browser preview stays dry and does not feed the sends.
+    float render_voices(unsigned host_sr = 44100, float* send_a = nullptr,
+                        float* send_b = nullptr) {
         float pad_sum = 0.f;
-        float preview_sum = 0.f;
-        for (unsigned i = 0; i < k_clip_voices; ++i) {
+        for (unsigned i = 0; i < k_max_voices; ++i) {
             if (voices[i].active()) pad_sum += voices[i].process();
-        }
-        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) {
-            if (!voices[i].active()) continue;
-            const float s = voices[i].process();
-            if (browser_preview_) preview_sum += s;
-            else pad_sum += s;
         }
         pad_sum *= std::clamp(level, 0.f, 1.f);
         // Audio mute: dry silent into FX so delay/reverb tails can keep ringing.
+        // Preview is mixed after the chain so a mute cannot cut the audition.
         if (audio_muted.load(std::memory_order_relaxed) && !browser_preview_)
             pad_sum = 0.f;
         pad_sum = fx_chain.process(pad_sum, inserts, host_sr);
+        // Mix K2/K3 = send amount into the two shared returns. Level stays pad.level.
+        const float tap_a = browser_preview_ ? 0.f
+            : pad_sum * std::clamp(voice.delay_mix, 0.f, 1.f);
+        const float tap_b = browser_preview_ ? 0.f
+            : pad_sum * std::clamp(voice.reverb_mix, 0.f, 1.f);
+        if (send_a) *send_a = tap_a;
+        if (send_b) *send_b = tap_b;
         // Raw preview: no pad level / inserts; live gain from right knob.
+        // Own voice — a sequence choke of `voices` does not end it early.
+        float preview_sum = 0.f;
+        if (preview_voice.active()) preview_sum = preview_voice.process();
         return pad_sum + preview_sum * preview_gain.load();
     }
 
@@ -1019,8 +1066,9 @@ struct PadCell {
     }
 
     void assign_catalog_to_slot() {
-        const int t = std::clamp(fx_catalog, 0, int(InsertFx::Count) - 1);
-        inserts[fx_slot % k_insert_slots].type = InsertFx(t);
+        // Legacy Crush/Decimate bytes become Sample; anything else unknown is Off.
+        const int raw = std::clamp(fx_catalog, 0, 255);
+        inserts[fx_slot % k_insert_slots].type = insert_fx_from_raw(uint8_t(raw));
     }
 };
 
