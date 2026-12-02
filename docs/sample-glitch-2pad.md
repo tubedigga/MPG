@@ -43,7 +43,7 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 
 | Gesture | Behaviour |
 | --- | --- |
-| **Wheel** | Move hover / press toggles note (empty or occupied). Same while Shift held. |
+| **Wheel** | Move hover (no wrap — stops at first/last sequence step, not brace). Press toggles note. Same while Shift held. |
 | **Shift + − / +** | Stock **undo / redo** (depth 32; Sample manual states no limit). Never cycles lock params. |
 | **Shift + K1** | **PARAM SELECT** — pick lock param. Large param name in the bar next to SEQ. |
 | **Shift + K2** | Write that lock’s value on the hover step (K2 label shows the value). |

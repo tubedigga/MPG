@@ -1121,6 +1121,39 @@ int main() {
         assert(cur >= view && cur < view + zoom);
     }
 
+    // SEQ data wheel: no wrap — stop at first/last sequence step, not brace (Ash).
+    {
+        Engine w;
+        w.audio_opened(44100);
+        w.service_loads();
+        w.enter_seq_mode();
+        auto& pad = w.focus();
+        pad.clip.ensure_length(16);
+        pad.clip.loop_start = 4;
+        pad.clip.loop_end = 11;
+        pad.clip.clamp_brace();
+
+        w.set_seq_cursor(0);
+        w.move_seq_cursor(-1);
+        assert(w.seq_cursor_clamped() == 0); // past step 1 stays put
+        w.move_seq_cursor(-8);
+        assert(w.seq_cursor_clamped() == 0);
+
+        w.set_seq_cursor(15);
+        w.move_seq_cursor(1);
+        assert(w.seq_cursor_clamped() == 15); // last sequence step, not brace end
+        w.move_seq_cursor(8);
+        assert(w.seq_cursor_clamped() == 15);
+
+        // Still free to leave the brace toward either sequence end.
+        w.set_seq_cursor(4);
+        w.move_seq_cursor(-1);
+        assert(w.seq_cursor_clamped() == 3);
+        w.set_seq_cursor(11);
+        w.move_seq_cursor(1);
+        assert(w.seq_cursor_clamped() == 12);
+    }
+
     // Stock undo/redo (Shift+/-) + SEQ Shift K1/K2 lock edit (Ash).
     {
         Engine u;

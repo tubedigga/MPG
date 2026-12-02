@@ -1526,18 +1526,20 @@ int Engine::seq_cursor_clamped() const {
 
 void Engine::move_seq_cursor(int delta) {
     // HARD PATH (Ash wheel scroll): atomics only. No locks / status / sample.
+    // No wrap — stop at first/last sequence step (not brace). Backward past 1 stays (Ash).
     if (delta == 0) return;
     const int fi = std::clamp(focused.load(std::memory_order_relaxed), 0, int(k_num_pads) - 1);
     unsigned raw = pads[size_t(fi)].clip.length;
     const int len = int(raw == 0 || raw > k_max_steps ? 32u : raw);
+    if (len <= 0) return;
     int cur = seq_cursor.load(std::memory_order_relaxed);
     if (cur < 0 || cur >= len) cur = 0;
     // Keep delta tiny (surface sends ±1..±63); avoid wild jumps from bad MIDI.
     if (delta > 8) delta = 8;
     if (delta < -8) delta = -8;
     int next = cur + delta;
-    while (next < 0) next += len;
-    while (next >= len) next -= len;
+    if (next < 0) next = 0;
+    if (next >= len) next = len - 1;
     seq_cursor.store(next, std::memory_order_relaxed);
     follow_seq_view();
 }
