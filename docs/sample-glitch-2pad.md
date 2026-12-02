@@ -40,6 +40,12 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 | Playback | Step locks push live into sounding voices — no retrigger/choke. |
 | Isolation | One recorded knob = one param only. Sibling lanes never latch cutoff (or other params). |
 
+## SAMPLE
+
+| Gesture | Behaviour |
+| --- | --- |
+| **Hold Erase + pad** | Clear that pad’s **sample assignment** (focuses the pad; stops its voices; drops chops / library path). Sequence notes and pad voice params stay. Does **not** trigger the sample. |
+
 ## SEQ
 
 | Gesture | Behaviour |

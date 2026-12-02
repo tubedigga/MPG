@@ -140,6 +140,45 @@ int main() {
         assert(dst.name == keep_name);
     }
 
+    // SAMPLE Erase+pad clears sample assignment only — sequence stays (Ash).
+    {
+        Engine erase_samp;
+        erase_samp.audio_opened(44100);
+        erase_samp.service_loads();
+        erase_samp.enter_sample_mode();
+        erase_samp.select_pad(0);
+        auto& keep = erase_samp.pads[0];
+        auto& wipe = erase_samp.pads[3];
+        wipe.load(std::make_shared<sg::LoadedSample>(sg::synth_demo("snare")));
+        wipe.library_path = "keep-me-gone.wav";
+        wipe.ram_edited = true;
+        wipe.equal_chop_split(4);
+        wipe.voice.transpose_semitones = -5.f;
+        wipe.clip.ensure_length(16);
+        wipe.clip.steps[2].on = true;
+        wipe.clip.steps[2].set_auto(sg::AutoPitch, 3.f);
+        keep.clip.ensure_length(16);
+        keep.clip.steps[0].on = true;
+        assert(wipe.has_sample());
+        erase_samp.clear_pad_sample(3);
+        assert(erase_samp.focused.load() == 3);
+        assert(!wipe.has_sample());
+        assert(wipe.library_path.empty());
+        assert(!wipe.ram_edited);
+        assert(wipe.chop_count == 0);
+        assert(wipe.clip.steps[2].on); // sequence untouched
+        assert(wipe.clip.steps[2].has_auto(sg::AutoPitch));
+        assert(std::fabs(wipe.voice.transpose_semitones + 5.f) < 1e-4f);
+        assert(keep.clip.steps[0].on);
+        // SEQ path still notes-only after a sample clear.
+        erase_samp.enter_seq_mode();
+        wipe.load(std::make_shared<sg::LoadedSample>(sg::synth_demo("hat")));
+        assert(wipe.has_sample());
+        erase_samp.clear_pad_lane(3);
+        assert(wipe.has_sample());
+        assert(!wipe.clip.steps[2].on);
+    }
+
     // Soft B3 LOCK does not toggle notes.
     {
         Engine ux;

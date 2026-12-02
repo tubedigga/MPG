@@ -1717,7 +1717,7 @@ void Engine::seq_wheel_click(bool shift_held) {
 void Engine::clear_pad_lane(int pad) {
     if (pad < 0 || pad >= int(k_num_pads)) return;
     break_undo_coalesce();
-    push_undo();
+    push_undo("erase notes");
     focused.store(pad);
     auto& c = pads[size_t(pad)].clip;
     c.ensure_length(c.safe_length());
@@ -1729,6 +1729,30 @@ void Engine::clear_pad_lane(int pad) {
 
 void Engine::clear_focused_lane() {
     clear_pad_lane(focused.load());
+}
+
+void Engine::clear_pad_sample(int pad) {
+    if (pad < 0 || pad >= int(k_num_pads)) return;
+    break_undo_coalesce();
+    push_undo("erase sample");
+    focused.store(pad);
+    // Drop a queued file load aimed at this pad so it cannot reappear.
+    {
+        std::lock_guard<std::mutex> guard(load_lock);
+        if (pending_load.kind == LoadRequestKind::File && pending_load.pad == pad)
+            pending_load = {};
+    }
+    auto& p = pads[size_t(pad)];
+    p.release_all();
+    p.store_sample(nullptr);
+    std::atomic_store_explicit(&live_samples[size_t(pad)], std::shared_ptr<const LoadedSample> {},
+                               std::memory_order_release);
+    p.library_path.clear();
+    p.ram_edited = false;
+    p.clear_chops();
+    p.clear_browser_preview();
+    // Sequence lane + pad voice params stay (Ash: clear assignment only).
+    set_status(p.name + " sample cleared");
 }
 
 void Engine::set_loop_brace_start(unsigned step) {

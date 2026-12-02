@@ -142,12 +142,20 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 return;
             }
 
-            // SEQ: Erase + pad = clear that pad's sequence notes (no launch/stop;
-            // sample + pad params stay). Beats copy paste / Shift+pad / launch (Ash).
-            if (erase_held_ && engine_.in_seq_mode() && !engine_.is_overlay_page()
+            // Erase + pad (Ash):
+            //   SEQ    → clear that pad's sequence notes (sample/params stay)
+            //   SAMPLE → clear that pad's sample assignment (sequence stays)
+            // No launch/trigger. Beats copy paste / Shift+pad / pad press.
+            if (erase_held_ && !engine_.is_overlay_page()
                 && event.pad >= 0 && event.pad < int(sg::k_num_pads)) {
-                engine_.clear_pad_lane(event.pad);
-                return;
+                if (engine_.in_seq_mode()) {
+                    engine_.clear_pad_lane(event.pad);
+                    return;
+                }
+                if (engine_.in_sample_mode()) {
+                    engine_.clear_pad_sample(event.pad);
+                    return;
+                }
             }
 
             // Shift+Erase latches copy; release Shift, then next pad pastes.
@@ -288,7 +296,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             return;
         }
         engine_.set_status(
-            "Erase+pad = clear lane · Erase+SEQ = clear · Erase+knob = auto · Shift+Erase = copy");
+            "Erase+pad = sample/notes · Erase+SEQ = lane · Erase+knob = auto · Shift+Erase = copy");
         return;
     }
     if (button == SurfaceButton::Seq) {
