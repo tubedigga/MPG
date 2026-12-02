@@ -651,15 +651,21 @@ int main() {
         fx.enter_sample_mode();
         fx.enter_pad_fx_page();
         assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
-        fx.focus().fx_catalog = int(sg::InsertFx::Crush);
+        fx.focus().fx_catalog = int(sg::InsertFx::Sample);
         fx.assign_pad_fx_from_catalog();
-        assert(fx.focus().inserts[0].type == sg::InsertFx::Crush);
+        assert(fx.focus().inserts[0].type == sg::InsertFx::Sample);
         fx.focus().fx_slot = 0;
         fx.focus().inserts[1].type = sg::InsertFx::Delay;
         fx.reorder_pad_fx_slot(1);
         assert(fx.focus().fx_slot == 1);
-        assert(fx.focus().inserts[1].type == sg::InsertFx::Crush);
+        assert(fx.focus().inserts[1].type == sg::InsertFx::Sample);
         assert(fx.focus().inserts[0].type == sg::InsertFx::Delay);
+        // Wheel skips the retired Decimate id (between Drive and Chorus).
+        fx.focus().fx_catalog = int(sg::InsertFx::Drive);
+        fx.nudge_pad_fx_catalog(1);
+        assert(fx.focus().fx_catalog == int(sg::InsertFx::Chorus));
+        fx.nudge_pad_fx_catalog(-1);
+        assert(fx.focus().fx_catalog == int(sg::InsertFx::Drive));
         fx.enter_pad_fx_page(); // toggle off
         assert(sg::PadPage(fx.page.load()) != sg::PadPage::PadFx);
     }
@@ -835,6 +841,207 @@ int main() {
         assert(fx.in_seq_mode());
         assert(sg::PadPage(fx.page.load()) == sg::PadPage::Sequencer);
         assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
+    }
+
+    // Sample replaces Crush and Decimate: real zero-order hold.
+    // A high tone at a low rate is a staircase, stays finite, and is not smoothed.
+    {
+        assert(std::string(sg::insert_fx_name(sg::InsertFx::Sample)) == "SAMPLE");
+        assert(std::string(sg::insert_fx_chip(sg::InsertFx::Sample)) == "SMP");
+        const char *na = nullptr, *nb = nullptr, *nc = nullptr;
+        sg::insert_fx_knob_names(sg::InsertFx::Sample, na, nb, nc);
+        assert(std::string(na) == "MIX");
+        assert(std::string(nb) == "RATE");
+
+        bool saw_sample = false;
+        for (unsigned i = 0; i < sg::k_insert_fx_catalog_count; ++i) {
+            const std::string name(sg::insert_fx_name(sg::k_insert_fx_catalog[i]));
+            assert(name != "CRUSH");
+            assert(name != "DECIM");
+            if (name == "SAMPLE") saw_sample = true;
+            assert(uint8_t(sg::k_insert_fx_catalog[i]) != sg::k_insert_fx_legacy_decimate);
+        }
+        assert(saw_sample);
+        assert(sg::k_insert_fx_catalog_count == 7u);
+
+        // Crush id 3 is the Sample enumerator. Decimate id 5 maps to Sample.
+        // Chorus and Ring keep their ids. An unknown byte is Off (empty).
+        assert(sg::insert_fx_from_raw(3) == sg::InsertFx::Sample);
+        assert(uint8_t(sg::InsertFx::Sample) == 3u);
+        assert(sg::insert_fx_from_raw(sg::k_insert_fx_legacy_decimate) == sg::InsertFx::Sample);
+        assert(sg::insert_fx_from_raw(1) == sg::InsertFx::Delay);
+        assert(sg::insert_fx_from_raw(2) == sg::InsertFx::Reverb);
+        assert(sg::insert_fx_from_raw(4) == sg::InsertFx::Drive);
+        assert(sg::insert_fx_from_raw(6) == sg::InsertFx::Chorus);
+        assert(sg::insert_fx_from_raw(7) == sg::InsertFx::Ring);
+        assert(sg::insert_fx_from_raw(255) == sg::InsertFx::Off);
+        assert(std::string(sg::insert_fx_name(static_cast<sg::InsertFx>(5))) == "SAMPLE");
+        assert(std::string(sg::insert_fx_name(static_cast<sg::InsertFx>(99))) == "OFF");
+
+        constexpr unsigned sr = 44100;
+        assert(sg::k_sample_insert_min_hz >= 200.f && sg::k_sample_insert_min_hz <= 400.f);
+        assert(sg::sample_insert_rate_hz(1.f, sr) == float(sr));
+        assert(sg::sample_insert_hold(1.f, sr) == 1u);
+        const float lo_hz = sg::sample_insert_rate_hz(0.f, sr);
+        assert(lo_hz >= 200.f && lo_hz <= 400.f);
+        const unsigned hold = sg::sample_insert_hold(0.f, sr);
+        assert(hold > 65u); // wider than the old 1..65 fake decimate
+        const float actual_hz = float(sr) / float(hold);
+        assert(actual_hz >= 150.f && actual_hz <= 400.f);
+
+        constexpr unsigned N = 4096;
+        std::vector<float> tone(N);
+        for (unsigned i = 0; i < N; ++i)
+            tone[i] = 0.55f * std::sin(6.2831853f * 8000.f * float(i) / float(sr));
+
+        sg::InsertSlot slot {};
+        slot.type = sg::InsertFx::Sample;
+        slot.a = 1.f;
+        slot.b = 0.f; // lowest rate
+        slot.c = 1.f; // must not smooth
+
+        sg::InsertChain chain;
+        std::vector<float> y(N);
+        int non_grab_diff = 0;
+        int mean_diff_blocks = 0;
+        for (unsigned i = 0; i < N; ++i) {
+            y[i] = chain.process_slot(tone[i], slot, sr);
+            assert(std::isfinite(y[i]));
+            assert(std::fabs(y[i]) <= 0.55f + 1e-5f);
+            const unsigned grab = (i / hold) * hold;
+            assert(std::fabs(y[i] - tone[grab]) < 1e-6f);
+            if (i != grab && std::fabs(tone[i] - y[i]) > 1e-3f) ++non_grab_diff;
+            if (i % hold == hold - 1u) {
+                double sum = 0.0;
+                for (unsigned k = grab; k <= i; ++k) sum += double(tone[k]);
+                if (std::fabs(double(y[grab]) - sum / double(hold)) > 0.05) ++mean_diff_blocks;
+            }
+        }
+        assert(non_grab_diff > int(N) / 2);
+        assert(mean_diff_blocks > 4);
+
+        // A one-pole of the same tone moves inside a hold. The staircase does not.
+        float lp = 0.f;
+        int lp_moves = 0;
+        int zoh_moves = 0;
+        for (unsigned i = 1; i < N; ++i) {
+            const float prev = lp;
+            lp += 0.15f * (tone[i] - lp);
+            if (std::fabs(lp - prev) > 1e-4f) ++lp_moves;
+            if (std::fabs(y[i] - y[i - 1]) > 1e-6f) ++zoh_moves;
+            if (std::fabs(y[i] - y[i - 1]) > 1e-6f) assert(i % hold == 0u);
+        }
+        assert(lp_moves > int(N) / 2);
+        assert(zoh_moves > 0);
+        assert(zoh_moves < int(N) / 8);
+
+        chain.reset();
+        slot.b = 1.f; // full engine rate
+        for (unsigned i = 0; i < N; ++i) {
+            const float s = chain.process_slot(tone[i], slot, sr);
+            assert(std::isfinite(s));
+            assert(std::fabs(s - tone[i]) < 1e-6f);
+        }
+
+        chain.reset();
+        slot.a = 0.f; // dry mix
+        slot.b = 0.f;
+        for (unsigned i = 0; i < 64; ++i)
+            assert(std::fabs(chain.process_slot(tone[i], slot, sr) - tone[i]) < 1e-6f);
+
+        // Saved Decimate id (5) sounds as Sample and stays finite.
+        sg::InsertChain legacy_chain;
+        sg::InsertChain live_chain;
+        sg::InsertSlot old_slot {};
+        old_slot.type = static_cast<sg::InsertFx>(sg::k_insert_fx_legacy_decimate);
+        old_slot.a = 1.f;
+        old_slot.b = 0.f;
+        old_slot.c = 1.f;
+        sg::InsertSlot new_slot = old_slot;
+        new_slot.type = sg::InsertFx::Sample;
+        for (unsigned i = 0; i < N; ++i) {
+            const float a = legacy_chain.process_slot(tone[i], old_slot, sr);
+            const float b = live_chain.process_slot(tone[i], new_slot, sr);
+            assert(std::isfinite(a));
+            assert(std::fabs(a - b) < 1e-6f);
+        }
+
+        // A corrupt id is an empty slot: dry, finite, no crash.
+        sg::InsertChain junk;
+        sg::InsertSlot bad {};
+        bad.type = static_cast<sg::InsertFx>(99);
+        bad.a = 1.f;
+        bad.b = 0.f;
+        for (unsigned i = 0; i < 32; ++i) {
+            const float s = junk.process_slot(tone[i], bad, sr);
+            assert(std::isfinite(s));
+            assert(std::fabs(s - tone[i]) < 1e-6f);
+        }
+
+        // Host path: the same high tone through a pad, Sample at the low rate.
+        auto host = std::make_unique<Engine>();
+        host->audio_opened(sr);
+        host->clock.set_running(false);
+        host->main_volume.store(127);
+        auto wav = std::make_shared<sg::LoadedSample>();
+        wav->name = "tone";
+        wav->sample_rate = sr;
+        wav->mono.resize(8192);
+        for (size_t i = 0; i < wav->mono.size(); ++i)
+            wav->mono[i] = 0.55f * std::sin(6.2831853f * 8000.f * float(i) / float(sr));
+        auto& pad = host->pads[0];
+        pad.store_sample(wav);
+        pad.level = 1.f;
+        pad.clip.playing = false;
+        pad.voice.loop_mode = sg::LoopMode::OneShot;
+        pad.voice.start = 0.f;
+        pad.voice.end = 1.f;
+        pad.voice.transpose_semitones = 0.f;
+        pad.voice.fine_cents = 0.f;
+        pad.voice.octave = 0.f;
+        pad.voice.pitch_env_mode = sg::PitchEnvMode::Off;
+        pad.voice.pitch_env_amount = 0.f;
+        pad.voice.amp_mode = sg::AmpEnvMode::Adsr;
+        pad.voice.amp_attack_ms = 0.f;
+        pad.voice.amp_decay_ms = 0.f;
+        pad.voice.amp_sustain = 1.f;
+        pad.voice.amp_release_ms = 50.f;
+        pad.voice.filter_mode = sg::FilterEnvMode::Off;
+        pad.voice.filter_base = 1.f;
+        pad.voice.filter_reso = 0.f;
+        pad.voice.filter_type = sg::FilterType::LowPass;
+        pad.voice.filter_amount = 0.f;
+        pad.voice.level = 1.f;
+        for (unsigned i = 0; i < sg::k_insert_slots; ++i)
+            pad.inserts[i] = {};
+        pad.inserts[0].type = sg::InsertFx::Sample;
+        pad.inserts[0].a = 1.f;
+        pad.inserts[0].b = 0.f;
+        pad.inserts[0].c = 1.f;
+        host->pad_press_sample(0, 1.f);
+
+        constexpr unsigned frames = 3000;
+        std::vector<float> buf(frames * 2u, 0.f);
+        for (unsigned done = 0; done < frames;) {
+            const unsigned n = std::min(128u, frames - done);
+            host->render(buf.data() + done * 2, n);
+            done += n;
+        }
+        const unsigned host_hold = sg::sample_insert_hold(0.f, sr);
+        int stepped = 0;
+        for (unsigned i = 0; i < frames; ++i) {
+            const float s = buf[2u * i];
+            assert(std::isfinite(s));
+            assert(std::isfinite(buf[2u * i + 1]));
+            assert(std::fabs(s) <= 0.55f + 1e-4f);
+            assert(std::fabs(s - buf[2u * i + 1]) < 1e-6f);
+            // Playback steps off index 0, so the first held sample is tone[1].
+            const unsigned grab = 1u + (i / host_hold) * host_hold;
+            assert(grab < wav->mono.size());
+            assert(std::fabs(s - wav->mono[grab]) < 1e-4f);
+            if ((i % host_hold) != 0u && std::fabs(s - wav->mono[1u + i]) > 1e-3f) ++stepped;
+        }
+        assert(stepped > int(frames) / 2);
     }
 
     // Tap Tempo overlay: latch, wheel / fine, dismiss.

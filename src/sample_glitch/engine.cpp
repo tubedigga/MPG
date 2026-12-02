@@ -1196,12 +1196,14 @@ void Engine::set_pad_fx_view(PadFxView v) {
 void Engine::nudge_pad_fx_catalog(int delta) {
     if (delta == 0) return;
     auto& p = focus();
-    int n = int(InsertFx::Count);
-    int cur = p.fx_catalog + delta;
-    while (cur < 0) cur += n;
-    while (cur >= n) cur -= n;
-    p.fx_catalog = cur;
-    set_status(std::string("FX ") + insert_fx_name(InsertFx(cur)));
+    // Compact catalog: skip the retired Decimate id so the wheel never lands on it.
+    const int n = int(k_insert_fx_catalog_count);
+    int idx = insert_fx_catalog_index(insert_fx_from_raw(
+        uint8_t(std::clamp(p.fx_catalog, 0, 255))));
+    idx = (idx + delta) % n;
+    if (idx < 0) idx += n;
+    p.fx_catalog = int(insert_fx_catalog_at(unsigned(idx)));
+    set_status(std::string("FX ") + insert_fx_name(InsertFx(p.fx_catalog)));
 }
 
 void Engine::assign_pad_fx_from_catalog() {

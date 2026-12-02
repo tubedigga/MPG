@@ -1019,8 +1019,9 @@ struct PadCell {
     }
 
     void assign_catalog_to_slot() {
-        const int t = std::clamp(fx_catalog, 0, int(InsertFx::Count) - 1);
-        inserts[fx_slot % k_insert_slots].type = InsertFx(t);
+        // Legacy Crush/Decimate bytes become Sample; anything else unknown is Off.
+        const int raw = std::clamp(fx_catalog, 0, 255);
+        inserts[fx_slot % k_insert_slots].type = insert_fx_from_raw(uint8_t(raw));
     }
 };
 
