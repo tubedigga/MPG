@@ -54,6 +54,49 @@ int main() {
     engine.toggle_step_at_cursor();
     assert(!engine.focus().clip.steps[2].on);
 
+    // Shift held: data-wheel click still adds a note (Ash).
+    // Scroll stays on the wheel; K1 selects the param; K2 writes the hover step.
+    {
+        Engine sh;
+        sh.audio_opened(44100);
+        sh.service_loads();
+        sh.enter_seq_mode();
+        sh.shift.store(true);
+        sh.set_seq_sub(sg::SeqSub::Brace);
+        sh.begin_seq_shift_locks();
+        assert(sg::SeqSub(sh.seq_sub.load()) == sg::SeqSub::Lock);
+        sh.lock_param.store(uint8_t(sg::AutoStart));
+        sh.seq_cursor.store(3);
+        sh.focus().clip.ensure_length(16);
+        sh.focus().clip.steps[3] = {};
+        sh.seq_wheel_click(true);
+        assert(sh.focus().clip.steps[3].on);
+        assert(sh.seq_cursor.load() == 3); // click is not a scroll
+        assert(sh.lock_step.load() == 3);
+        assert(sg::SeqSub(sh.seq_sub.load()) == sg::SeqSub::Lock);
+        assert(sh.shift.load());
+        // Set the lock on that step without releasing Shift.
+        sh.set_lock_value_from_unit(0.4f);
+        assert(sh.focus().clip.steps[3].on);
+        assert(sh.focus().clip.steps[3].has_auto(sg::AutoStart));
+        assert(std::fabs(sh.focus().clip.steps[3].start - 0.4f) < 1e-4f);
+        // K1 still only selects the param and leaves the note in place.
+        sh.set_lock_param_from_knob(1.f);
+        assert(sh.current_lock_param() == sg::AutoFxC);
+        assert(sh.focus().clip.steps[3].on);
+        assert(sh.focus().clip.steps[3].has_auto(sg::AutoStart));
+        // Second Shift+click toggles the note off. Scroll does not add a note.
+        sh.seq_wheel_click(true);
+        assert(!sh.focus().clip.steps[3].on);
+        sh.move_seq_cursor(2);
+        assert(sh.seq_cursor.load() == 5);
+        assert(!sh.focus().clip.steps[5].on);
+        // Unshifted click still toggles the hover step.
+        sh.seq_wheel_click(false);
+        assert(sh.focus().clip.steps[5].on);
+        assert(sh.lock_step.load() == 3); // bare click does not re-arm
+    }
+
     // Erase+Seq clear lane (Erase alone must not clear steps — no erase-step API).
     engine.focus().clip.steps[0].on = true;
     engine.focus().clip.steps[2].on = true;

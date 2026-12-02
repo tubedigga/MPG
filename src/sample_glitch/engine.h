@@ -234,6 +234,10 @@ public:
     void reorder_pad_fx_slot(int direction); // ±
     void arm_lock_step_at_cursor();
     void toggle_step_at_cursor(); // wheel press ONLY: add/toggle note at hover
+    // SEQ data-wheel click. Toggles the note at the hover step whether or not
+    // Shift is held (Ash): drop a note, then set its lock without releasing Shift.
+    // Shift+wheel scroll and Shift+K1/K2/K3 are separate paths.
+    void seq_wheel_click(bool shift_held);
     void clear_focused_lane();    // Erase+Seq ONLY: clear all notes on focused pad lane
     void toggle_auto_record();    // RECORD arm — never stops clips / never flips SAMPLE/SEQ
     void record_auto(AutoParam param, float value); // write to playhead step if recording
