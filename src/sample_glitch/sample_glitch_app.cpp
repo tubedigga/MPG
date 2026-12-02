@@ -1458,7 +1458,8 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
 
     if (page == sg::PadPage::Pitch || page == sg::PadPage::PitchEnv
         || page == sg::PadPage::Launch) {
-        // Tune: mid = pitch-env graph like amp (Ash). Never SEM/FIN/OCT dump.
+        // Tune: wave above (draw_sample_mode, same rect as Filter) + pitch-env
+        // graph in this well (Ash). Never SEM/FIN/OCT dump.
         g.setColour(juce::Colours::black);
         g.fillRect(8, 100, 304, 90);
         g.setColour(juce::Colours::white);
@@ -1707,8 +1708,8 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
     std::snprintf(pads_run, sizeof(pads_run), "P%d  %d bpm", focus + 1, int(engine_.clock.tempo()));
     g.drawText(pads_run, 8, 32, 304, 14, juce::Justification::centredLeft, false);
 
-    // Trim/Chop: big wave. Filter: wave top + curve mid. Mix: shrink for VU.
-    // Tune/FiltEnv: no wave — envelope graph owns mid.
+    // Trim/Chop: big wave. Filter: wave top + curve mid. Tune: same wave above
+    // the pitch-env graph. Mix: shrink for VU. FiltEnv: envelope graph owns mid.
     if (page == sg::PadPage::Chop) {
         draw_waveform(g, 8, 48, 304, 140); // chops later; wave owns the page now
     } else if (page == sg::PadPage::Trim) {
@@ -1718,7 +1719,10 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
     } else if (page == sg::PadPage::Mix) {
         draw_waveform(g, 8, 48, 304, 26);
     } else if (page == sg::PadPage::Pitch || page == sg::PadPage::PitchEnv
-               || page == sg::PadPage::Launch || page == sg::PadPage::FiltEnv) {
+               || page == sg::PadPage::Launch) {
+        // Same band Filter uses above its curve. Pitch-env graph stays in the well.
+        draw_waveform(g, 8, 48, 304, 48);
+    } else if (page == sg::PadPage::FiltEnv) {
         // envelope graph owns mid
     } else {
         draw_waveform(g, 8, 48, 304, 48);
