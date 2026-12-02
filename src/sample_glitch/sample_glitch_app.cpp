@@ -1895,9 +1895,8 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
     }
     case sg::PadPage::Envs:
         if (shift) {
-            std::snprintf(k1, sizeof(k1), "ENV\n%s",
-                          voice.amp_mode == sg::AmpEnvMode::Adsr ? "ADSR"
-                          : voice.amp_mode == sg::AmpEnvMode::LoopAd ? "AD" : "FULL");
+            // Same string as under the ADSR graph — was ENV AD / ENV FULL vs ENV LOOP*.
+            std::snprintf(k1, sizeof(k1), "%s", sg::amp_mode_name(voice.amp_mode));
             std::snprintf(k2, sizeof(k2), "SUS\n%.0f%%", double(voice.amp_sustain * 100.f));
             std::snprintf(k3, sizeof(k3), "REL\n%dms", int(voice.amp_release_ms));
         } else {
