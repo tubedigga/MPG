@@ -435,6 +435,12 @@ bool Engine::service_loads() {
     }
     if (req.kind == LoadRequestKind::Preview) {
         if (req.pad >= 0 && req.pad < int(k_num_pads)) {
+            // One audition at a time. Stop only other pads' preview voices —
+            // clip and pad slots keep running.
+            for (int i = 0; i < int(k_num_pads); ++i) {
+                if (i == req.pad) continue;
+                pads[size_t(i)].clear_browser_preview();
+            }
             pads[size_t(req.pad)].set_preview_gain(preview_volume.load());
             pads[size_t(req.pad)].trigger_preview(
                 loaded, preview_volume.load(), clock.sample_rate());

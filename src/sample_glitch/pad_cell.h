@@ -20,6 +20,7 @@ constexpr unsigned k_max_steps = 512;
 constexpr unsigned k_max_voices = 8;
 // Split pools so SAMPLE audition stays polyphonic over a running clip.
 // Clip/seq uses [0, k_clip_voices); SAMPLE pad hits use the rest (steal oldest).
+// Browser preview is not in this pool — PadCell::preview_voice is an extra voice.
 constexpr unsigned k_clip_voices = 4;
 constexpr unsigned k_audit_voices = k_max_voices - k_clip_voices;
 constexpr unsigned k_max_chops = 16;
@@ -795,6 +796,9 @@ struct PadCell {
     bool clip_want_on = false;
     float level = 0.9f;
     std::array<Voice, k_max_voices> voices {};
+    // Sample Select audition. Outside `voices` so a sequence hit cannot choke it
+    // and it cannot steal a pad or clip slot (Ash).
+    Voice preview_voice {};
 
     // Pad FX — 4 insert slots (Ash). Soft B1 slots / B2 params / B3 mixer.
     std::array<InsertSlot, k_insert_slots> inserts {};
@@ -914,11 +918,12 @@ struct PadCell {
         for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
     }
 
-    // Clip/seq hit — mono choke on the whole pad so fast loops never stack/double.
+    // Clip/seq hit — mono choke inside the pad pool so fast loops never stack.
+    // preview_voice is not in that pool: a running sequence must not stop,
+    // restart, or mute the browser audition.
     void trigger_clip(float velocity, unsigned host_sr, const SeqStep* step_locks = nullptr) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
-        browser_preview_ = false;
         sync_edit_to_voice();
         VoiceParams params = voice;
         if (step_locks) params = apply_step_locks(params, *step_locks);
@@ -943,39 +948,44 @@ struct PadCell {
     void trigger_audition(float velocity, unsigned host_sr, bool /*choke_audit*/ = true) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok()) return;
-        browser_preview_ = false;
         sync_edit_to_voice();
         for (auto& v : voices) v.force_stop();
         voices[k_clip_voices].note_on(std::move(keep), voice, velocity, host_sr);
     }
 
-    // Browser preview — whole raw file; ignore pad trim/pitch/filter/FX (Ash).
-    // Gain is live via preview_gain (right knob); never writes pad edit state.
+    // Browser preview — the whole file Assign would load (raw buffer, start→end).
+    // Not pad trim, pitch, filter, or inserts. Extra voice: does not steal a
+    // pad/seq slot and does not stop those voices. Replacing this voice is how
+    // moving to another file stops the previous preview only.
     void trigger_preview(std::shared_ptr<const LoadedSample> preview, float /*velocity*/,
                          unsigned host_sr) {
         if (!preview || !preview->ok()) return;
-        VoiceParams params {}; // defaults: start→end, unity pitch, filter open
+        VoiceParams params {};
+        params.start = 0.f;
+        params.end = 1.f;
+        params.loop_point = 0.f;
+        params.reverse = false;
         params.loop_mode = LoopMode::OneShot;
         params.amp_mode = AmpEnvMode::Adsr;
         params.amp_attack_ms = 1.f;
         params.amp_decay_ms = 1.f;
-        params.amp_sustain = 1.f; // hold through whole file (OneShot ends at end)
+        params.amp_sustain = 1.f; // hold full level until the file ends
         params.amp_release_ms = 20.f;
         params.filter_mode = FilterEnvMode::Off;
         params.filter_base = 1.f;
         params.filter_amount = 0.f;
+        params.filter_reso = 0.f;
         params.pitch_env_mode = PitchEnvMode::Off;
         params.pitch_env_amount = 0.f;
         params.level = 1.f;
         browser_preview_ = true;
-        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
-        voices[k_clip_voices].note_on(std::move(preview), params, 1.f, host_sr);
+        preview_voice.note_on(std::move(preview), params, 1.f, host_sr);
     }
 
     void set_preview_gain(float g) { preview_gain.store(std::clamp(g, 0.05f, 1.f)); }
     void clear_browser_preview() {
         browser_preview_ = false;
-        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
+        preview_voice.force_stop();
     }
 
     // Legacy helper used by tests / seq audition when clip idle.
@@ -990,22 +1000,19 @@ struct PadCell {
 
     float render_voices(unsigned host_sr = 44100) {
         float pad_sum = 0.f;
-        float preview_sum = 0.f;
-        for (unsigned i = 0; i < k_clip_voices; ++i) {
+        for (unsigned i = 0; i < k_max_voices; ++i) {
             if (voices[i].active()) pad_sum += voices[i].process();
-        }
-        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) {
-            if (!voices[i].active()) continue;
-            const float s = voices[i].process();
-            if (browser_preview_) preview_sum += s;
-            else pad_sum += s;
         }
         pad_sum *= std::clamp(level, 0.f, 1.f);
         // Audio mute: dry silent into FX so delay/reverb tails can keep ringing.
+        // Preview is mixed after the chain so a mute cannot cut the audition.
         if (audio_muted.load(std::memory_order_relaxed) && !browser_preview_)
             pad_sum = 0.f;
         pad_sum = fx_chain.process(pad_sum, inserts, host_sr);
         // Raw preview: no pad level / inserts; live gain from right knob.
+        // Own voice — a sequence choke of `voices` does not end it early.
+        float preview_sum = 0.f;
+        if (preview_voice.active()) preview_sum = preview_voice.process();
         return pad_sum + preview_sum * preview_gain.load();
     }
 

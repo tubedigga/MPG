@@ -729,6 +729,112 @@ int main() {
         assert(render_peak(pv, 2048) > 1e-4f);
         pv.focus().clear_browser_preview();
         assert(!pv.focus().browser_preview_);
+        assert(!pv.focus().preview_voice.active());
+    }
+
+    // Browser preview is an extra voice. A running sequence used to choke it
+    // because the audition sat in the pad voice pool (voices[k_clip_voices])
+    // and every step calls trigger_clip, which force-stops that whole pool.
+    // With pads already sounding, the preview must run to the end of the file
+    // and those pad voices must still be active. Leaving the browser stops
+    // only the preview.
+    {
+        Engine br;
+        br.audio_opened(44100);
+        br.clock.set_tempo(120.f);
+
+        auto pad_tone = std::make_shared<sg::LoadedSample>();
+        pad_tone->name = "pad_tone";
+        pad_tone->sample_rate = 44100;
+        pad_tone->mono.assign(44100u * 3u, 0.22f);
+
+        br.pads[0].load(pad_tone);
+        br.pads[0].voice.loop_mode = sg::LoopMode::Forward;
+        br.pads[0].voice.start = 0.f;
+        br.pads[0].voice.end = 0.05f; // short pad region must not trim the preview
+        br.pads[0].voice.amp_mode = sg::AmpEnvMode::Adsr;
+        br.pads[0].voice.amp_sustain = 1.f;
+        br.pads[0].voice.amp_decay_ms = 1.f;
+        br.pads[0].clip.ensure_length(16);
+        br.pads[0].clip.loop_start = 0;
+        br.pads[0].clip.loop_end = 15;
+        br.pads[0].clip.clamp_brace();
+        for (unsigned s = 0; s < 16; ++s) {
+            br.pads[0].clip.steps[s] = {};
+            br.pads[0].clip.steps[s].on = true;
+            br.pads[0].clip.steps[s].velocity = 0.9f;
+        }
+        br.pads[0].clip.playing = true;
+        br.pads[0].clip_want_on = true;
+        br.pads[0].clip.last_tick_step = -1;
+
+        br.pads[1].load(pad_tone);
+        br.pads[1].voice.loop_mode = sg::LoopMode::OneShot;
+        br.pads[1].voice.start = 0.f;
+        br.pads[1].voice.end = 1.f;
+        br.pads[1].voice.amp_mode = sg::AmpEnvMode::Adsr;
+        br.pads[1].voice.amp_sustain = 1.f;
+        br.pads[1].voice.amp_decay_ms = 1.f;
+        br.pads[1].trigger_audition(1.f, 44100, true);
+        assert(br.pads[1].voices[sg::k_clip_voices].active());
+
+        br.clock.set_running(true);
+        br.clock.reset();
+
+        const auto wav = std::filesystem::temp_directory_path() / "sg_preview_full.wav";
+        const auto wav2 = std::filesystem::temp_directory_path() / "sg_preview_next.wav";
+        std::string err;
+        assert(sg::write_wav_mono(wav.string(), std::vector<float>(44100u, 0.35f), 44100, err));
+        assert(sg::write_wav_mono(wav2.string(), std::vector<float>(8000u, 0.3f), 44100, err));
+
+        br.focused.store(0);
+        br.queue_preview_file(0, wav.string());
+        assert(br.service_loads());
+        assert(br.pads[0].browser_preview_);
+        assert(br.pads[0].preview_voice.active());
+        // Did not steal the pad's audition slot, and did not cut the other pad.
+        assert(!br.pads[0].voices[sg::k_clip_voices].active());
+        assert(br.pads[1].voices[sg::k_clip_voices].active());
+        assert(br.pads[0].clip.playing);
+
+        // Half a second at 120 BPM is four 16ths — several sequence chokes.
+        assert(render_peak(br, 22050) > 0.05f);
+        assert(br.pads[0].clip.last_tick_step >= 2);
+        assert(br.pads[0].preview_voice.active());
+        const float mid = br.pads[0].preview_voice.norm_pos();
+        assert(mid > 0.35f && mid < 0.7f); // ~halfway through the 1s file, past pad trim
+        assert(br.pads[0].voices[0].active());
+        assert(br.pads[1].voices[sg::k_clip_voices].active());
+        assert(br.pads[0].clip.playing);
+
+        // Rest of the file. Preview ends because the sample ended, not because
+        // a step stole the voice. Pad + sequence voices are still up.
+        assert(render_peak(br, 26000) > 0.02f);
+        assert(!br.pads[0].preview_voice.active());
+        assert(br.pads[0].voices[0].active());
+        assert(br.pads[1].voices[sg::k_clip_voices].active());
+        assert(br.pads[0].clip.playing);
+
+        // Another file replaces only the preview voice.
+        br.queue_preview_file(0, wav2.string());
+        assert(br.service_loads());
+        assert(br.pads[0].preview_voice.active());
+        assert(br.pads[0].browser_preview_);
+        assert(br.pads[0].voices[0].active());
+        assert(br.pads[1].voices[sg::k_clip_voices].active());
+        assert(br.pads[0].clip.playing);
+
+        br.browser_back();
+        assert(!br.pads[0].preview_voice.active());
+        assert(!br.pads[0].browser_preview_);
+        assert(br.pads[0].voices[0].active());
+        assert(br.pads[1].voices[sg::k_clip_voices].active());
+        assert(br.pads[0].clip.playing);
+        assert(render_peak(br, 2048) > 0.02f);
+        assert(!br.pads[0].preview_voice.active());
+
+        std::filesystem::remove(wav);
+        std::filesystem::remove(wav2);
     }
 
     // Brace double duplicates inside brace and pushes later steps; trim condenses.
