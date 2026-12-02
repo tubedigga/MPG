@@ -626,6 +626,13 @@ int main() {
         fs::remove_all(root);
     }
 
+    // Amp envelope type labels (knob + under-graph share amp_mode_name).
+    {
+        assert(std::string(sg::amp_mode_name(sg::AmpEnvMode::Adsr)) == "ADSR");
+        assert(std::string(sg::amp_mode_name(sg::AmpEnvMode::LoopAd)) == "ENV LOOP AD");
+        assert(std::string(sg::amp_mode_name(sg::AmpEnvMode::LoopFull)) == "ENV LOOP");
+    }
+
     // Sample loop / launch / env loop must stay independent (no cross-latch).
     {
         Engine ind;
