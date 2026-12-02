@@ -178,7 +178,7 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
 
             // Hold Pad FX + pad: stay on this Pad FX page and focus that pad's
             // inserts. No launch/stop/retrigger. Beats Shift+pad shortcuts
-            // (half/double and the rest). A bare pad still falls through (Ash).
+            // (half/double and the rest). Bare pad (no hold) → sample one-shot.
             if (sg::pad_fx_hold_selects(pad_fx_hold_, event.pad)) {
                 engine_.select_pad_fx(event.pad);
                 sg::pad_fx_hold_consumed_pad(pad_fx_hold_);
@@ -220,10 +220,17 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
 
             if (event.pad >= int(sg::k_num_pads)) return;
 
-            // SAMPLE: pads still trigger the sample even while Record is latched (Ash).
-            // Never launches the sequencer from SAMPLE pads.
-            if (engine_.in_sample_mode() && !engine_.is_overlay_page()) {
-                if (sample_held_) {
+            // Route: Pad FX → sample one-shot; SAMPLE → sample; SEQ only → clip
+            // toggle; Browser/Global/Project → leave sequences alone (Ash).
+            // Never fall through overlays into pad_press (was launching clips
+            // from Pad FX).
+            const auto route = sg::pad_press_action(
+                sg::PadPage(engine_.page.load()),
+                sg::PrimaryMode(engine_.primary.load()));
+
+            if (route == sg::PadPressAction::SampleOneShot) {
+                // Hold SAMPLE + pad = select without trigger (SAMPLE page only).
+                if (sample_held_ && engine_.in_sample_mode() && !engine_.is_overlay_page()) {
                     engine_.select_pad(event.pad);
                     return;
                 }
@@ -231,10 +238,9 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 return;
             }
 
-            // SEQ: hold SEQ + pad = select that pad's sequence without launch/stop
-            // (Ash; mirrors hold SAMPLE + pad). Bare pad still launches/stops;
-            // Record latch still writes notes when SEQ is not held.
-            if (engine_.in_seq_mode() && !engine_.is_overlay_page()) {
+            if (route == sg::PadPressAction::SeqToggle) {
+                // Hold SEQ + pad = select without launch/stop (Ash).
+                // Record latch writes notes; bare pad launches/stops.
                 if (seq_held_) {
                     engine_.select_pad(event.pad);
                     return;
@@ -247,7 +253,8 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 return;
             }
 
-            engine_.pad_press(event.pad, event.midi.value / 127.0f);
+            // Browser / Global / Project: ignore bare pad (sequences untouched).
+            return;
         } else if (kind == 0x80 || kind == 0x90) {
             engine_.pad_release(event.pad);
         }

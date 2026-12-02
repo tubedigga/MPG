@@ -96,7 +96,7 @@ Press **Tap Tempo** in any mode to latch a mid-screen BPM overlay; press again t
 | Button | Behaviour |
 | --- | --- |
 | **Pad FX** | Per-pad **insert editor**. A short press toggles it (open, or back to the SAMPLE/SEQ screen you came from). Soft **B1 SLOTS / B2 PARAMS / B3 MIX**. Wheel scrolls FX catalog; click assigns into the selected slot (4 inserts). **±** reorders slots; B1 again cycles selected slot. Params automatable (RECORD). White-on-black FUI (`docs/ui-refs/`). SampQOL-style layout — refine later. |
-| **Hold Pad FX + pad** | Select that pad’s effects — stay on Pad FX, same slots / params / mix page. Does **not** start, stop, or retrigger the clip, and does **not** run Shift+pad shortcuts (half/double and the rest). Releasing Pad FX leaves you on the new pad. A pad press **without** holding Pad FX still launches/stops. All **16** Bank A pads. |
+| **Hold Pad FX + pad** | Select that pad’s effects — stay on Pad FX, same slots / params / mix page. Does **not** start, stop, or retrigger the clip, and does **not** run Shift+pad shortcuts (half/double and the rest). Releasing Pad FX leaves you on the new pad. A pad press **without** holding Pad FX triggers a **sample one-shot** only (live performance) — never launch/stop sequences. Only **SEQ** mode toggles clips via pad press. All **16** Bank A pads. |
 | **Knob FX** | Stock **global send** — unimplemented for now (**never** jumps to Amp). |
 
 Suite: Off / Delay / Reverb / Sample / Drive / Chorus / Ring. Sample is a real sample-and-hold (no lowpass, no interpolation). RATE runs from the engine sample rate down to 200 Hz. Old Crush and Decimate slots read as Sample.
