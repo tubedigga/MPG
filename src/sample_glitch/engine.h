@@ -122,7 +122,7 @@ public:
     std::vector<BrowserEntry> browser_entries;
     std::atomic<int> browser_cursor {0};
     std::atomic<bool> browser_dirty {true};
-    // Soft B1 Back restores the mode/screen that was active before Sample Select.
+    // Soft B1 Back restores prior SAMPLE/SEQ screen when at Sample Library root.
     std::atomic<uint8_t> browser_return_primary {uint8_t(PrimaryMode::Sample)};
     std::atomic<uint8_t> browser_return_page {uint8_t(PadPage::Trim)};
     std::atomic<uint8_t> browser_return_sample_sub {uint8_t(SampleSub::Trim)};
@@ -145,7 +145,7 @@ public:
 
     void refresh_card();
     void open_browser();
-    void browser_back(); // Soft B1 — return to previous SAMPLE/SEQ screen
+    void browser_back(); // Soft B1 — up one folder; exit only at library root
     void browser_up();
     void browser_move(int delta); // scroll + wheel preview of focused file
     void browser_activate(); // wheel click: enter folder / .. OR load WAV onto pad
