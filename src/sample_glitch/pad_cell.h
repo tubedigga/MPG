@@ -413,8 +413,12 @@ inline uint32_t auto_param_argb(AutoParam p) {
 // Start/end markers: sample trim + SEQ loop brace (Ash — green start, red end).
 constexpr uint32_t k_marker_start_argb = 0xff22c55e; // green
 constexpr uint32_t k_marker_end_argb = 0xffef4444;   // red
+// SEQ note-grid playhead (Ash). Must not match edit/lock blue (0xff38bdf8 / 0xff3b82f6).
+// Top orange transport bar stays separate; this is the in-grid vertical column.
+constexpr uint32_t k_seq_playhead_argb = 0xfff5d547; // yellow
 inline uint32_t marker_start_argb() { return k_marker_start_argb; }
 inline uint32_t marker_end_argb() { return k_marker_end_argb; }
+inline uint32_t seq_playhead_argb() { return k_seq_playhead_argb; }
 
 struct SeqStep {
     bool on = false;
@@ -595,6 +599,15 @@ inline float brace_transport_fraction(int64_t sample_pos, double samples_per_bea
     const double frac = pos / double(brace_len);
     if (!std::isfinite(frac)) return 0.f;
     return float(std::clamp(frac, 0.0, 1.0));
+}
+
+// Continuous absolute step coordinate inside [brace_start, brace_start + brace_len).
+// Same phase as brace_transport_fraction / clip stepping — for the SEQ grid playhead.
+inline float brace_playhead_step(int64_t sample_pos, double samples_per_beat,
+                                 unsigned brace_start, unsigned brace_len) {
+    if (brace_len == 0) return float(brace_start);
+    const float frac = brace_transport_fraction(sample_pos, samples_per_beat, brace_len);
+    return float(brace_start) + frac * float(brace_len);
 }
 
 struct ClipLane {

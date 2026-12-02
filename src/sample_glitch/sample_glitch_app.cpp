@@ -1740,8 +1740,6 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
         } else if (on) {
             fill = note_col;
         }
-        // No step flash here. The transport bar at the top of the screen is the
-        // playhead, and it is not gated on clip.playing.
         const int bx = 8 + int(i * step_w) + 1;
         const int bw = std::max(2, int(step_w) - 2);
         const int by = lane_y + 6 + (slot_h - bar_h);
@@ -1765,6 +1763,22 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
         int x = 8 + int(float(brace_b - unsigned(view) + 1) * step_w) - 1;
         g.setColour(juce::Colour(sg::k_marker_end_argb));
         g.drawVerticalLine(x, float(lane_y), float(lane_y + lane_h));
+    }
+    // Vertical playhead over notes: scrolls/loops inside brace start–end for the
+    // focused pad. Yellow, not the blue edit/lock bounding box. Top orange bar stays.
+    {
+        const unsigned brace_len = pad.clip.brace_length();
+        const float abs_step = sg::brace_playhead_step(
+            engine_.clock.sample_pos(), engine_.clock.samples_per_beat(), brace_a, brace_len);
+        const float x_f = 8.f + (abs_step - float(view)) * step_w;
+        constexpr float lane_l = 8.f;
+        constexpr float lane_r = 8.f + 304.f;
+        if (x_f >= lane_l - 1.f && x_f <= lane_r + 1.f) {
+            const int px = int(std::lround(double(x_f)));
+            const int clamped = std::clamp(px, 8, 8 + 304 - 2);
+            g.setColour(juce::Colour(sg::k_seq_playhead_argb));
+            g.fillRect(clamped, lane_y + 1, 2, lane_h - 2);
+        }
     }
 
     if (engine_.auto_record.load()) {
@@ -2346,9 +2360,10 @@ void SampleGlitchApp::draw_confirm_overlay(juce::Graphics& g) {
 }
 
 void SampleGlitchApp::draw_transport_bar(juce::Graphics& g) {
-    // One bar, top of every page. Phase comes from the clock inside the focused
-    // pad's loop brace — not from clip.playing, so edits, stop, and retrigger
-    // cannot hide it. Fill grows across the region and wraps when it loops.
+    // Master-clock orange bar at the top of every page (kept). SEQ also draws a
+    // yellow vertical playhead over the note grid. Phase comes from the clock
+    // inside the focused pad's loop brace — not from clip.playing, so edits,
+    // stop, and retrigger cannot hide it. Fill grows across the region and wraps.
     const int focus = std::clamp(engine_.focused.load(), 0, int(sg::k_num_pads) - 1);
     const auto& clip = engine_.pads[size_t(focus)].clip;
     const float frac = sg::brace_transport_fraction(
