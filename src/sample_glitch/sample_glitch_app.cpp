@@ -482,7 +482,6 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         voice.end = std::clamp(t, 0.f, 1.f);
         push_live();
     };
-    auto discrete3 = [](float t) { return std::clamp(int(t * 2.999f), 0, 2); };
     auto auto_for_knob = [&](SurfaceControl c) -> int {
         // Map active page + knob → AutoParam, or -1 if not recorded.
         if (page == sg::PadPage::Trim || page == sg::PadPage::Chop) {
