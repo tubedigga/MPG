@@ -16,8 +16,8 @@ Host tests: `make -C tests/host`
 | System | Control | Behaviour |
 | --- | --- | --- |
 | **Launch** | Shift+Chop | ONE SHOT vs NOTE ON (gate). Never mutates sample loop or amp shape. |
-| **Sample loop** | Loop button | **One-shot → Forward → Ping-pong** only (Wrap/Scrub removed). |
-| **Env loop** | Amp Shift+K1 | ADSR / ENV LOOP AD / ENV LOOP using real A/D/S/R. |
+| **Sample loop** | Loop button | **One-shot → Forward → Ping-pong** only (Wrap/Scrub removed). New pads / new project default **One-shot**; loop only if a saved project set it. |
+| **Env loop** | Amp Shift+K1 | ADSR / ENV LOOP AD / ENV LOOP using real A/D/S/R. New pads / new project default **ADSR** (not env-loop). |
 
 ### Sample loop modes
 

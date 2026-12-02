@@ -27,15 +27,18 @@ Engine::Engine() {
         pads[i].clip.loop_start = 0;
         pads[i].clip.loop_end = 15;
         pads[i].clip.clamp_brace();
-        // Both pads start as audible micro-sound cells (Ash testable slice).
-        // Amp = full ADSR by default (loop shapes via Shift+K1 on Amp page).
+        // Fresh pads: sample + amp/filter envs are one-shot. Loop only via Loop /
+        // Amp Shift+K1, or when a saved project reloads that way (Ash).
+        pads[i].voice.loop_mode = LoopMode::OneShot;
         pads[i].voice.amp_mode = AmpEnvMode::Adsr;
         pads[i].voice.amp_attack_ms = 2.f;
         pads[i].voice.amp_decay_ms = 80.f;
         pads[i].voice.amp_sustain = 0.75f;
         pads[i].voice.amp_release_ms = 60.f;
-        pads[i].voice.filter_mode = FilterEnvMode::Adsr;
-        pads[i].voice.filter_amount = 0.75f;
+        pads[i].voice.filter_mode = FilterEnvMode::Off;
+        pads[i].voice.filter_amount = 0.f;
+        pads[i].voice.pitch_env_mode = PitchEnvMode::Off;
+        pads[i].sample_note_on = false; // ONE SHOT play
         if (i == 0) {
             for (unsigned s = 0; s < 16; s += 4) pads[i].clip.steps[s].on = true;
             pads[i].clip.steps[16].on = true;
@@ -43,10 +46,7 @@ Engine::Engine() {
             pads[i].clip.steps[24].on = true;
             pads[i].clip.steps[28].on = true;
             pads[i].launch_mode = LaunchMode::Toggle;
-            pads[i].voice.loop_mode = LoopMode::Forward;
-            pads[i].voice.amp_loop_ms = 35.f;       // snappy pump
             pads[i].voice.filter_base = 0.55f;
-            pads[i].voice.filter_loop_ms = 55.f;
             pads[i].voice.start = 0.f;
             pads[i].voice.end = 0.45f;
         } else {
@@ -61,14 +61,12 @@ Engine::Engine() {
             pads[i].clip.loop_end = 7; // shorter brace for denser clip feel
             pads[i].clip.clamp_brace();
             pads[i].launch_mode = LaunchMode::Toggle;
-            pads[i].voice.loop_mode = LoopMode::PingPong;
-            pads[i].voice.amp_loop_ms = 18.f;       // snappier
             pads[i].voice.filter_base = 0.28f;
-            pads[i].voice.filter_loop_ms = 90.f;
             pads[i].voice.start = 0.08f;
             pads[i].voice.end = 0.42f;
             pads[i].voice.transpose_semitones = 12.f;
         }
+        pads[i].sync_edit_to_voice();
     }
     refresh_card();
     queue_demo_if_empty();

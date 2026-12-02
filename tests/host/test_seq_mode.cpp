@@ -950,8 +950,18 @@ int main() {
         if (!src->path.empty()) assert(pad.library_path == src->path);
     }
 
-    // New project one-shot + chop equal/lazy + SEQ AutoChop (Ash).
+    // Boot + new project: sample/env one-shot defaults (Ash — loop only from saves).
     {
+        Engine boot;
+        boot.audio_opened(44100);
+        for (unsigned i = 0; i < sg::k_num_pads; ++i) {
+            assert(boot.pads[i].voice.loop_mode == sg::LoopMode::OneShot);
+            assert(boot.pads[i].voice.amp_mode == sg::AmpEnvMode::Adsr);
+            assert(boot.pads[i].voice.filter_mode == sg::FilterEnvMode::Off);
+            assert(boot.pads[i].voice.pitch_env_mode == sg::PitchEnvMode::Off);
+            assert(!boot.pads[i].sample_note_on);
+        }
+
         Engine np;
         np.audio_opened(44100);
         np.service_loads();
