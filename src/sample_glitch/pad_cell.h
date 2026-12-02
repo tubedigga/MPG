@@ -625,6 +625,24 @@ struct ClipLane {
         loop_end = std::min(ls + blen * 2u - 1u, length - 1);
         clamp_brace();
     }
+    // Elektron-style: rotate notes+locks inside the brace. Brace start/end stay put.
+    // delta > 0 = rotate left (events move earlier; step ls+delta lands on ls).
+    // delta < 0 = rotate right. Outside-brace steps untouched.
+    void rotate_brace(int delta) {
+        clamp_brace();
+        const unsigned ls = safe_loop_start();
+        const unsigned le = safe_loop_end();
+        const unsigned blen = le - ls + 1u;
+        if (blen <= 1u) return;
+        int d = delta % int(blen);
+        if (d < 0) d += int(blen);
+        if (d == 0) return;
+        std::array<SeqStep, k_max_steps> ring {};
+        for (unsigned i = 0; i < blen; ++i) ring[i] = steps[ls + i];
+        for (unsigned i = 0; i < blen; ++i)
+            steps[ls + i] = ring[(i + unsigned(d)) % blen];
+    }
+
     // Shift+TRIM secondary: delete outside brace; condense groove to brace range.
     void trim_to_brace() {
         clamp_brace();

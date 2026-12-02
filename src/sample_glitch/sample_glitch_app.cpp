@@ -295,6 +295,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             engine_.redo();
             break;
         }
+        // Brace rotate: engine API ready; surface binding held until Ash picks it
+        // (not K3 — Zoom stays; not Shift+/-).
         if (page == sg::PadPage::PadFx) engine_.reorder_pad_fx_slot(1);
         else if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(1.f);
         else if (engine_.in_seq_mode()) engine_.move_seq_cursor(1);

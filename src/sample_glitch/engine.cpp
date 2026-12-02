@@ -1515,6 +1515,52 @@ void Engine::set_loop_brace_end(unsigned step) {
         + std::to_string(c.safe_loop_end() + 1) + " (clip loops here)");
 }
 
+void Engine::rotate_brace(int delta) {
+    if (delta == 0) return;
+    break_undo_coalesce();
+    push_undo();
+    auto& c = focus().clip;
+    c.clamp_brace();
+    const unsigned ls = c.safe_loop_start();
+    const unsigned le = c.safe_loop_end();
+    const unsigned blen = le >= ls ? (le - ls + 1u) : 1u;
+    if (blen <= 1u) {
+        set_status("ROTATE — brace too short");
+        return;
+    }
+    c.rotate_brace(delta);
+    // Keep hover on the same musical event when possible.
+    clamp_seq_cursor();
+    const int cur = seq_cursor_clamped();
+    if (cur >= int(ls) && cur <= int(le)) {
+        int rel = cur - int(ls);
+        int d = delta % int(blen);
+        if (d < 0) d += int(blen);
+        rel = (rel - d) % int(blen);
+        if (rel < 0) rel += int(blen);
+        set_seq_cursor(int(ls) + rel);
+    }
+    char line[64];
+    std::snprintf(line, sizeof(line), "ROTATE %s ×%d  brace %u–%u",
+                  delta > 0 ? "←" : "→", std::abs(delta), ls + 1, le + 1);
+    set_status(line);
+}
+
+void Engine::rotate_brace_cursor_to_start() {
+    auto& c = focus().clip;
+    c.clamp_brace();
+    const unsigned ls = c.safe_loop_start();
+    const unsigned le = c.safe_loop_end();
+    clamp_seq_cursor();
+    const int cur = seq_cursor_clamped();
+    if (cur < int(ls) || cur > int(le)) {
+        set_status("ROTATE — hover inside brace");
+        return;
+    }
+    // Left-rotate so hover content lands on brace start.
+    rotate_brace(cur - int(ls));
+}
+
 int Engine::seq_zoom_clamped() const {
     const int fi = std::clamp(focused.load(std::memory_order_relaxed), 0, int(k_num_pads) - 1);
     unsigned raw = pads[size_t(fi)].clip.length;

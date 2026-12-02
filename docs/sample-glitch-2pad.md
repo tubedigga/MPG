@@ -53,6 +53,7 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping â
 | Soft **B2 / B3** | **Double / half** shape resolution, then re-apply over the brace. |
 | Shift graphical | While Shift+param selected, step bars fill with that paramâ€™s color-coded level; notes without that lock stay default note red. |
 | **Shift+DOUBLE** (Pad3) | Duplicate content inside the current brace; push following steps later; brace expands to both copies. |
+| **Brace rotate** | Elektron-style: notes+locks rotate inside the brace; start/end stay put. Engine ready; **surface control TBD** (not K3/Zoom, not Shift+/-). |
 
 ## Record
 

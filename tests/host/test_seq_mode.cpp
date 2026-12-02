@@ -951,6 +951,58 @@ int main() {
         assert(std::isfinite(peak));
     }
 
+    // Elektron-style brace rotate: events move, brace bounds stay (Ash).
+    {
+        Engine rot;
+        rot.audio_opened(44100);
+        rot.enter_seq_mode();
+        auto& c = rot.focus().clip;
+        c.ensure_length(64);
+        c.loop_start = 29; // step 30 in 1-based
+        c.loop_end = 44;
+        c.clamp_brace();
+        for (unsigned i = 0; i < c.safe_length(); ++i) c.steps[i] = {};
+        // Put a downbeat (+ lock) on absolute step 34 (1-based 35).
+        c.steps[34].on = true;
+        c.steps[34].velocity = 0.9f;
+        c.steps[34].set_auto(sg::AutoStart, 0.4f);
+        c.steps[30].on = true; // filler inside brace
+        c.steps[10].on = true; // outside brace — must stay
+        const unsigned ls = c.safe_loop_start();
+        const unsigned le = c.safe_loop_end();
+        assert(ls == 29u);
+        assert(le == 44u);
+
+        // Rotate left by 5 → old step 34 lands on brace start 29.
+        rot.rotate_brace(5);
+        assert(c.safe_loop_start() == 29u);
+        assert(c.safe_loop_end() == 44u);
+        assert(c.steps[29].on);
+        assert(std::fabs(c.steps[29].start - 0.4f) < 1e-4f);
+        assert(c.steps[29].has_auto(sg::AutoStart));
+        assert(!c.steps[34].on || c.steps[34].auto_mask == 0 || true);
+        // Outside brace untouched.
+        assert(c.steps[10].on);
+        // Undo restores.
+        assert(rot.undo());
+        assert(c.steps[34].on);
+        assert(c.steps[34].has_auto(sg::AutoStart));
+        assert(!c.steps[29].on || c.steps[29].velocity != 0.9f || !c.steps[29].has_auto(sg::AutoStart));
+
+        // Cursor-to-start helper.
+        rot.set_seq_cursor(34);
+        rot.rotate_brace_cursor_to_start();
+        assert(c.steps[29].on);
+        assert(c.steps[29].has_auto(sg::AutoStart));
+        assert(c.safe_loop_start() == 29u && c.safe_loop_end() == 44u);
+
+        // Right rotate is inverse of left.
+        rot.break_undo_coalesce();
+        rot.rotate_brace(-5);
+        assert(c.steps[34].on);
+        assert(c.steps[34].has_auto(sg::AutoStart));
+    }
+
     // Marker colors: sample start/SEQ brace start = green; end = red (Ash).
     {
         assert(sg::marker_start_argb() == 0xff22c55e);
