@@ -1981,6 +1981,21 @@ int main() {
         assert(std::string(conf.confirm_text.data()) == "double speed");
     }
 
+    // SEQ grid playhead color: yellow, distinct from edit/lock blues (Ash).
+    {
+        constexpr uint32_t k_edit_blue = 0xff38bdf8;
+        constexpr uint32_t k_armed_blue = 0xff3b82f6;
+        assert(sg::k_seq_playhead_argb != k_edit_blue);
+        assert(sg::k_seq_playhead_argb != k_armed_blue);
+        assert(sg::k_seq_playhead_argb != sg::k_marker_start_argb);
+        assert(sg::k_seq_playhead_argb != sg::k_marker_end_argb);
+        // Yellow: green+red high, blue low.
+        assert(((sg::k_seq_playhead_argb >> 16) & 0xff) > 0xc0);
+        assert(((sg::k_seq_playhead_argb >> 8) & 0xff) > 0xa0);
+        assert((sg::k_seq_playhead_argb & 0xff) < 0x80);
+        assert(sg::seq_playhead_argb() == sg::k_seq_playhead_argb);
+    }
+
     // Marker colors: sample start/SEQ brace start = green; end = red (Ash).
     {
         assert(sg::marker_start_argb() == 0xff22c55e);
@@ -2313,7 +2328,7 @@ int main() {
         fs::remove_all(root);
     }
 
-    // Transport bar phase: clock position inside the brace, not clip.playing.
+    // Transport bar phase + SEQ grid playhead step: clock inside the brace.
     // 120 BPM @ 44100 → 22050 samples/beat, 5512.5 samples per 16th.
     {
         const double spb = 22050.0;
@@ -2323,9 +2338,16 @@ int main() {
         assert(sg::brace_transport_fraction(-5, spb, 16) == 0.f);
         assert(sg::brace_transport_fraction(1000, spb, 0) == 0.f);
 
+        // Grid playhead maps fraction onto absolute brace range (start + frac * len).
+        assert(std::fabs(sg::brace_playhead_step(0, spb, 4, 16) - 4.f) < 1e-4f);
+        assert(std::fabs(sg::brace_playhead_step(0, spb, 0, 0) - 0.f) < 1e-4f);
         const int64_t halfway = int64_t(std::llround(8.0 * sixteenth)); // 8 of 16
         const float mid = sg::brace_transport_fraction(halfway, spb, 16);
         assert(std::fabs(mid - 0.5f) < 1e-4f);
+        assert(std::fabs(sg::brace_playhead_step(halfway, spb, 4, 16) - 12.f) < 1e-3f);
+        // Loops: a whole brace later returns to brace start.
+        const int64_t looped_early = int64_t(std::llround(16.0 * sixteenth));
+        assert(std::fabs(sg::brace_playhead_step(looped_early, spb, 4, 16) - 4.f) < 1e-3f);
 
         // Loop point: a whole brace later is the start again.
         const int64_t looped = int64_t(std::llround(16.0 * sixteenth));
