@@ -232,10 +232,15 @@ enum AutoParam : uint8_t {
     AutoOct,
     AutoFiltCut,
     AutoFiltReso,
+    AutoFiltType, // LP/HP/BP/Notch — stock automatable; never moves cutoff (Ash)
     AutoFiltAmt,
     AutoFiltAtk,
     AutoFiltDec,
     AutoFiltSus,
+    // Step velocity / volume lock (Ash).
+    AutoVelocity,
+    // Chop slice index 0..15 — once pad is chopped (Ash).
+    AutoChop,
     // Knob FX insert params for the step's fx_lock_slot (Ash: automatable).
     AutoFxA,
     AutoFxB,
@@ -257,10 +262,13 @@ inline const char* auto_param_name(AutoParam p) {
     case AutoOct: return "OCT";
     case AutoFiltCut: return "CUT";
     case AutoFiltReso: return "RES";
+    case AutoFiltType: return "TYPE";
     case AutoFiltAmt: return "DEP";
     case AutoFiltAtk: return "F ATK";
     case AutoFiltDec: return "F DEC";
     case AutoFiltSus: return "F SUS";
+    case AutoVelocity: return "VEL";
+    case AutoChop: return "CHOP";
     case AutoFxA: return "FX A";
     case AutoFxB: return "FX B";
     case AutoFxC: return "FX C";
@@ -283,10 +291,13 @@ inline const char* auto_param_lock_label(AutoParam p) {
     case AutoOct: return "pitch oct";
     case AutoFiltCut: return "filt cut";
     case AutoFiltReso: return "filt reso";
+    case AutoFiltType: return "filt type";
     case AutoFiltAmt: return "filt depth";
     case AutoFiltAtk: return "filt attack";
     case AutoFiltDec: return "filt decay";
     case AutoFiltSus: return "filt sustain";
+    case AutoVelocity: return "velocity";
+    case AutoChop: return "chop #";
     case AutoFxA: return "fx a";
     case AutoFxB: return "fx b";
     case AutoFxC: return "fx c";
@@ -301,6 +312,15 @@ inline void format_auto_param_value(char* out, size_t n, AutoParam p, float v) {
     case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
     case AutoFxA: case AutoFxB: case AutoFxC:
         std::snprintf(out, n, "%.2f", double(v));
+        break;
+    case AutoVelocity:
+        std::snprintf(out, n, "%.0f%%", double(v * 100.f));
+        break;
+    case AutoChop:
+        std::snprintf(out, n, "#%d", int(v + 0.5f) + 1);
+        break;
+    case AutoFiltType:
+        std::snprintf(out, n, "%s", filter_type_name(clamp_filter_type(int(v + 0.5f))));
         break;
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
@@ -329,8 +349,13 @@ inline float auto_param_to_unit(AutoParam p, float v) {
     switch (p) {
     case AutoStart: case AutoEnd: case AutoLoop:
     case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+    case AutoVelocity:
     case AutoFxA: case AutoFxB: case AutoFxC:
         return std::clamp(v, 0.f, 1.f);
+    case AutoChop:
+        return std::clamp(v / float(k_max_chops - 1), 0.f, 1.f);
+    case AutoFiltType:
+        return std::clamp(v / float(int(FilterType::Count) - 1), 0.f, 1.f);
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
         return std::clamp(v / 900.f, 0.f, 1.f);
@@ -346,8 +371,13 @@ inline float auto_param_from_unit(AutoParam p, float t) {
     switch (p) {
     case AutoStart: case AutoEnd: case AutoLoop:
     case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+    case AutoVelocity:
     case AutoFxA: case AutoFxB: case AutoFxC:
         return t;
+    case AutoChop:
+        return std::round(t * float(k_max_chops - 1));
+    case AutoFiltType:
+        return float(clamp_filter_type(int(std::round(t * float(int(FilterType::Count) - 1)))));
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
         return 0.2f + t * 899.8f;
@@ -358,24 +388,21 @@ inline float auto_param_from_unit(AutoParam p, float t) {
     }
 }
 
-// Color-code lock params to SAMPLE pages: Trim=orange, Amp=yellow, Pitch=blue, Filter=cyan/green.
+// FUI: lock bars white; FX locks orange-red highlight only (Ash).
 inline uint32_t auto_param_argb(AutoParam p) {
     switch (p) {
-    case AutoStart: case AutoEnd: case AutoLoop:
-        return 0xffff8c28; // Trim orange
-    case AutoAmpAtk: case AutoAmpDec: case AutoAmpSus: case AutoAmpRel:
-        return 0xfff5d000; // Amp yellow
-    case AutoPitch: case AutoFine: case AutoOct:
-        return 0xff3b82f6; // Pitch blue
-    case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
-    case AutoFiltAtk: case AutoFiltDec: case AutoFiltSus:
-        return 0xff22c55e; // Filter green
     case AutoFxA: case AutoFxB: case AutoFxC:
-        return 0xffff8c28; // Knob FX orange
+        return 0xffff4500; // FX highlight
     default:
-        return 0xffe8eef8;
+        return 0xffffffff;
     }
 }
+
+// Start/end markers: sample trim + SEQ loop brace (Ash — green start, red end).
+constexpr uint32_t k_marker_start_argb = 0xff22c55e; // green
+constexpr uint32_t k_marker_end_argb = 0xffef4444;   // red
+inline uint32_t marker_start_argb() { return k_marker_start_argb; }
+inline uint32_t marker_end_argb() { return k_marker_end_argb; }
 
 struct SeqStep {
     bool on = false;
@@ -401,6 +428,7 @@ struct SeqStep {
     float fine_cents = 0.f;
     float octave = 0.f;
     float filter_reso = 0.2f;
+    float filter_type = 0.f; // AutoFiltType — FilterType index
     float filter_amount = 0.f;
     float filter_attack_ms = 5.f;
     float filter_decay_ms = 100.f;
@@ -410,11 +438,13 @@ struct SeqStep {
     float fx_a = 0.35f;
     float fx_b = 0.35f;
     float fx_c = 0.25f;
+    float chop_index = 0.f; // AutoChop — 0-based slice
 
     bool has_auto(AutoParam p) const { return (auto_mask & (1u << unsigned(p))) != 0; }
     bool has_any_filter_auto() const {
-        return has_auto(AutoFiltCut) || has_auto(AutoFiltReso) || has_auto(AutoFiltAmt)
-            || has_auto(AutoFiltAtk) || has_auto(AutoFiltDec) || has_auto(AutoFiltSus);
+        return has_auto(AutoFiltCut) || has_auto(AutoFiltReso) || has_auto(AutoFiltType)
+            || has_auto(AutoFiltAmt) || has_auto(AutoFiltAtk) || has_auto(AutoFiltDec)
+            || has_auto(AutoFiltSus);
     }
     bool has_any_amp_auto() const {
         return has_auto(AutoAmpAtk) || has_auto(AutoAmpDec)
@@ -440,10 +470,17 @@ struct SeqStep {
         case AutoOct: octave = v; break;
         case AutoFiltCut: filter_base = v; break;
         case AutoFiltReso: filter_reso = v; break;
+        case AutoFiltType:
+            filter_type = float(clamp_filter_type(int(std::round(v))));
+            break;
         case AutoFiltAmt: filter_amount = v; break;
         case AutoFiltAtk: filter_attack_ms = v; break;
         case AutoFiltDec: filter_decay_ms = v; break;
         case AutoFiltSus: filter_sustain = v; break;
+        case AutoVelocity: velocity = std::clamp(v, 0.f, 1.f); break;
+        case AutoChop:
+            chop_index = std::clamp(std::round(v), 0.f, float(k_max_chops - 1));
+            break;
         case AutoFxA: fx_a = v; break;
         case AutoFxB: fx_b = v; break;
         case AutoFxC: fx_c = v; break;
@@ -466,7 +503,7 @@ struct SeqStep {
         case AutoAmpAtk: case AutoAmpDec: case AutoAmpSus: case AutoAmpRel:
             if (!has_any_amp_auto()) lock_amp = false;
             break;
-        case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
+        case AutoFiltCut: case AutoFiltReso: case AutoFiltType: case AutoFiltAmt:
         case AutoFiltAtk: case AutoFiltDec: case AutoFiltSus:
             if (!has_any_filter_auto()) lock_filt = false;
             break;
@@ -490,10 +527,13 @@ inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoicePara
         case AutoOct: return st.octave;
         case AutoFiltCut: return st.filter_base;
         case AutoFiltReso: return st.filter_reso;
+        case AutoFiltType: return st.filter_type;
         case AutoFiltAmt: return st.filter_amount;
         case AutoFiltAtk: return st.filter_attack_ms;
         case AutoFiltDec: return st.filter_decay_ms;
         case AutoFiltSus: return st.filter_sustain;
+        case AutoVelocity: return st.velocity;
+        case AutoChop: return st.chop_index;
         case AutoFxA: return st.fx_a;
         case AutoFxB: return st.fx_b;
         case AutoFxC: return st.fx_c;
@@ -514,10 +554,13 @@ inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoicePara
     case AutoOct: return seed.octave;
     case AutoFiltCut: return seed.filter_base;
     case AutoFiltReso: return seed.filter_reso;
+    case AutoFiltType: return float(seed.filter_type);
     case AutoFiltAmt: return seed.filter_amount;
     case AutoFiltAtk: return seed.filter_attack_ms;
     case AutoFiltDec: return seed.filter_decay_ms;
     case AutoFiltSus: return seed.filter_sustain;
+    case AutoVelocity: return st.velocity > 0.f ? st.velocity : 1.f;
+    case AutoChop: return st.chop_index;
     case AutoFxA: case AutoFxB: case AutoFxC: return 0.35f;
     default: return 0.f;
     }
@@ -599,6 +642,24 @@ struct ClipLane {
         loop_end = std::min(ls + blen * 2u - 1u, length - 1);
         clamp_brace();
     }
+    // Elektron-style: rotate notes+locks inside the brace. Brace start/end stay put.
+    // delta > 0 = rotate left (events move earlier; step ls+delta lands on ls).
+    // delta < 0 = rotate right. Outside-brace steps untouched.
+    void rotate_brace(int delta) {
+        clamp_brace();
+        const unsigned ls = safe_loop_start();
+        const unsigned le = safe_loop_end();
+        const unsigned blen = le - ls + 1u;
+        if (blen <= 1u) return;
+        int d = delta % int(blen);
+        if (d < 0) d += int(blen);
+        if (d == 0) return;
+        std::array<SeqStep, k_max_steps> ring {};
+        for (unsigned i = 0; i < blen; ++i) ring[i] = steps[ls + i];
+        for (unsigned i = 0; i < blen; ++i)
+            steps[ls + i] = ring[(i + unsigned(d)) % blen];
+    }
+
     // Shift+TRIM secondary: delete outside brace; condense groove to brace range.
     void trim_to_brace() {
         clamp_brace();
@@ -702,6 +763,9 @@ inline VoiceParams apply_step_locks(VoiceParams base, const SeqStep& st) {
     // sibling filter lane (reso/atk/…) is written — that looked like phantom CUT jumps.
     if (st.has_auto(AutoFiltCut)) base.filter_base = st.filter_base;
     if (st.has_auto(AutoFiltReso)) base.filter_reso = st.filter_reso;
+    // Type lock never writes cutoff (Ash — same isolation as reso).
+    if (st.has_auto(AutoFiltType))
+        base.filter_type = clamp_filter_type(int(std::round(st.filter_type)));
     if (st.has_auto(AutoFiltAmt)) base.filter_amount = st.filter_amount;
     if (st.has_auto(AutoFiltAtk)) base.filter_attack_ms = st.filter_attack_ms;
     if (st.has_auto(AutoFiltDec)) base.filter_decay_ms = st.filter_decay_ms;
@@ -753,10 +817,68 @@ struct PadCell {
         return s && s->ok();
     }
 
-    // Waveform zoom (stock Shift+K on Trim) — display only, live-safe.
+    // Waveform zoom (Shift+K1 start / Shift+K2 end) — display only. No zoom-level knob.
     float zoom_start = 0.f;
     float zoom_end = 0.f;
-    float zoom_loop = 0.f;
+    float zoom_loop = 0.f; // unused (legacy)
+
+    // RAM edit: normalize / trim-to-region. Project save writes a copy; library file stays.
+    bool ram_edited = false;
+    std::string library_path;
+
+    // Chop slices (stock-like lazy + equal splits). Positions are sorted 0..1 starts.
+    // Slice i plays [chops[i], chops[i+1]) with chops[chop_count]=1 implicitly.
+    std::array<float, k_max_chops> chops {};
+    unsigned chop_count = 0;
+    bool chop_lazy_armed = false; // pad1 started playback; further pads drop chops
+
+    void clear_chops() {
+        chops.fill(0.f);
+        chop_count = 0;
+        chop_lazy_armed = false;
+    }
+
+    // Equal splits: 2 / 4 / 8 / 16 regions across the sample (Ash).
+    void equal_chop_split(unsigned n) {
+        n = std::clamp(n, 2u, k_max_chops);
+        chop_count = n;
+        for (unsigned i = 0; i < n; ++i)
+            chops[i] = float(i) / float(n);
+        chop_lazy_armed = false;
+    }
+
+    // Insert a chop at normalized pos; keep sorted; max k_max_chops. Returns index or -1.
+    int add_chop_at(float pos01) {
+        pos01 = std::clamp(pos01, 0.f, 1.f);
+        if (chop_count == 0) {
+            chops[0] = 0.f;
+            chop_count = 1;
+            if (pos01 <= 0.001f) return 0;
+        }
+        // Reject near-duplicates.
+        for (unsigned i = 0; i < chop_count; ++i) {
+            if (std::fabs(chops[i] - pos01) < 0.004f) return int(i);
+        }
+        if (chop_count >= k_max_chops) return -1;
+        chops[chop_count++] = pos01;
+        std::sort(chops.begin(), chops.begin() + ptrdiff_t(chop_count));
+        for (unsigned i = 0; i < chop_count; ++i)
+            if (std::fabs(chops[i] - pos01) < 0.004f) return int(i);
+        return int(chop_count) - 1;
+    }
+
+    bool chop_bounds(unsigned index, float& start01, float& end01) const {
+        if (chop_count == 0) {
+            start01 = 0.f;
+            end01 = 1.f;
+            return false;
+        }
+        index = std::min(index, chop_count - 1);
+        start01 = chops[index];
+        end01 = (index + 1 < chop_count) ? chops[index + 1] : 1.f;
+        if (end01 <= start01) end01 = std::min(1.f, start01 + 0.01f);
+        return true;
+    }
 
     // Copy pad level into VoiceParams and push to every active voice slot.
     // Never note_on/note_off — editing SAMPLE must not choke or restart clips.
@@ -768,10 +890,13 @@ struct PadCell {
     }
 
     void load(std::shared_ptr<const LoadedSample> s) {
+        if (s) library_path = s->path;
         store_sample(std::move(s));
         voice.start = 0.f;
         voice.end = 1.f;
         voice.loop_point = 0.f;
+        ram_edited = false;
+        clear_chops();
         sync_edit_to_voice();
     }
 
@@ -796,6 +921,18 @@ struct PadCell {
         sync_edit_to_voice();
         VoiceParams params = voice;
         if (step_locks) params = apply_step_locks(params, *step_locks);
+        // AutoChop: each step can fire a different slice (Ash).
+        if (step_locks && step_locks->has_auto(AutoChop) && chop_count > 0) {
+            const unsigned idx = unsigned(std::clamp(
+                int(step_locks->chop_index + 0.5f), 0, int(chop_count) - 1));
+            float a = 0.f, b = 1.f;
+            chop_bounds(idx, a, b);
+            params.start = a;
+            params.end = b;
+            params.loop_mode = LoopMode::OneShot;
+        }
+        if (step_locks && step_locks->has_auto(AutoVelocity))
+            velocity = step_locks->velocity;
         for (auto& v : voices) v.force_stop();
         voices[0].note_on(std::move(keep), params, velocity, host_sr);
     }

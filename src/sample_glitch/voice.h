@@ -181,6 +181,13 @@ public:
 
     uint32_t age() const { return age_; }
 
+    // Normalized 0..1 playhead for lazy chop (display / chop drop).
+    float norm_pos() const {
+        const LoadedSample* sample = sample_ptr_.load(std::memory_order_acquire);
+        if (!sample || sample->mono.size() < 2) return 0.f;
+        return std::clamp(pos_ / float(sample->mono.size() - 1), 0.f, 1.f);
+    }
+
     // Live sound-design: push pad params into a playing voice without
     // retriggering (no pos/age/gate reset). Trim/pitch/filter read params_
     // every sample in process().

@@ -6,12 +6,34 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace sg {
+
+// Stock Shift+/- undo/redo. Manual names Undo/Redo but states no depth limit → 32.
+constexpr unsigned k_undo_depth = 32;
+
+struct UndoPadState {
+    unsigned length = 32;
+    unsigned loop_start = 0;
+    unsigned loop_end = 15;
+    std::array<SeqStep, k_max_steps> steps {};
+    VoiceParams voice {};
+    std::array<float, k_max_chops> chops {};
+    unsigned chop_count = 0;
+    float level = 1.f;
+    bool sample_note_on = false;
+};
+
+struct UndoFrame {
+    std::array<UndoPadState, k_num_pads> pads {};
+    int focused = 0;
+    uint8_t lock_param = 0;
+};
 
 enum class LoadRequestKind : uint8_t { None, File, Demo, Preview };
 
@@ -56,8 +78,8 @@ public:
     std::atomic<int> erase_auto_param {-1};
     std::atomic<int> auto_cleared_banner {-1}; // AutoParam index while flashing
     std::atomic<uint64_t> auto_cleared_ns {0}; // steady_clock ns when erase fired
-    // SEQ Shift+/- cycles which AutoParam Shift+wheel edits on the hover step.
-    // Brace knobs stay brace — only the data wheel nudges the lock value (Ash).
+    // SEQ Shift+K1 selects AutoParam; Shift+K2 writes value on hover step (Ash).
+    // Shift+/- is stock undo/redo — never cycles lock params.
     std::atomic<uint8_t> lock_param {uint8_t(AutoStart)};
     // Soft B1–B3: lock shapes over brace (not Brace/Zoom/Lock tools).
     std::atomic<uint8_t> lock_shape {uint8_t(LockShape::RampUp)};
@@ -85,6 +107,9 @@ public:
     std::atomic<int> assign_banner_pad {0}; // 1-based pad; 0 = idle
     std::atomic<uint64_t> assign_banner_ns {0};
     std::array<char, 48> assign_banner_name {{}};
+    // Shift+pad commit confirm: half-size tempo-style toast, ~1.5s (Ash).
+    std::atomic<uint64_t> confirm_ns {0};
+    std::array<char, 48> confirm_text {{}};
 
     // Load queue: MIDI asks, service fulfills, audio swaps shared_ptr.
     std::mutex load_lock;
@@ -103,6 +128,16 @@ public:
     void set_preview_volume(float v01); // browser K3 — live gain, no Shift+wheel
     void nudge_preview_volume(float delta01); // kept for tests / absolute deltas
     void flash_assign_banner(std::string_view name, int pad0);
+    void flash_confirm(std::string_view text); // short mid-screen confirm after commits
+    // Shift+Erase: arm mode-aware copy; next pad = destination (Ash).
+    // SAMPLE → sample only; SEQ → sequence only. Never both.
+    enum class CopyKind : uint8_t { None = 0, Sample = 1, Sequence = 2 };
+    std::atomic<uint8_t> copy_kind {uint8_t(CopyKind::None)};
+    std::atomic<int> copy_source_pad {-1};
+    void arm_copy();                 // Shift+Erase — prompt + arm from focused pad
+    void cancel_copy();
+    bool copy_armed() const { return CopyKind(copy_kind.load()) != CopyKind::None; }
+    bool paste_copy_to(int dest_pad); // pad press while armed
     void queue_load_file(int pad, const std::string& path);
     void queue_preview_file(int pad, const std::string& path);
     void queue_demo_if_empty();
@@ -156,7 +191,10 @@ public:
     void set_seq_sub(SeqSub sub);
     void flip_sample_soft_bank(); // no-op legacy; SAMPLE re-press just re-enters
     void apply_sample_soft(unsigned soft_index); // B1=0 B2=1 B3=2 cycle column
-    void apply_sample_shift_soft(unsigned soft_index); // Shift+B1/B2/B3 secondaries
+    void apply_sample_shift_soft(unsigned soft_index); // Shift+B1 Loop Lock · B2 normalize
+    // Trim region ops (Ash): normalize peak between start/end; trim RAM to start–end.
+    void normalize_trim_region();
+    void trim_sample_to_region(); // Shift+Pad13 — library original untouched
     void apply_seq_soft(unsigned soft_index); // B1 shape · B2 ×2 · B3 ÷2 over brace
     void apply_seq_shift_soft(unsigned soft_index); // same as soft (Trim dropped)
     void cycle_lock_shape();                 // B1
@@ -170,6 +208,9 @@ public:
     void enter_trim_page();
     void enter_pitch_page();
     void enter_chop_page();
+    // Chop page: pad1 starts lazy play; pads 2–16 drop chops. Equal 2/4/8/16.
+    void chop_pad_press(int pad_index);
+    void equal_chop_split(unsigned n);
     void enter_envs_page();
     void enter_filter_page();
     void enter_pad_fx_page(); // Pad FX button — insert editor (toggle)
@@ -187,11 +228,21 @@ public:
     void cancel_erase_auto();                       // B3 no
     void clear_auto_param(int pad, AutoParam param); // wipe that param across lane
     void apply_playhead_automation(PadCell& p);      // live-push locks without retrigger
-    void cycle_lock_param(int direction);            // Shift+/- on SEQ
-    void nudge_lock_param_value(int wheel_delta);    // Shift+wheel on hover step (empty OK)
+    void cycle_lock_param(int direction);            // Shift+K1 discrete / tests
+    void set_lock_param_from_knob(float t01);        // SEQ Shift+K1 — pick lock param
+    void set_lock_value_from_unit(float t01);        // SEQ Shift+K2 — write hover step value
+    void nudge_lock_param_value(int wheel_delta);    // tests / legacy nudge
     void begin_seq_shift_locks();                    // Shift down in SEQ → Lock tool + arm step
     void end_seq_shift_locks();                      // Shift up → brace; leave accidental browser
     AutoParam current_lock_param() const;
+    // Stock Shift+− / Shift++ undo & redo (incl. SEQ). Bounded stack = k_undo_depth.
+    void push_undo();       // new discrete checkpoint; clears redo
+    void ensure_undo_point(); // coalesce continuous knob gestures into one frame
+    void break_undo_coalesce();
+    bool undo();
+    bool redo();
+    unsigned undo_depth() const { return unsigned(undo_stack_.size()); }
+    unsigned redo_depth() const { return unsigned(redo_stack_.size()); }
     // Copy/paste + multi-select deferred (Ash).
     // 0 start, 1 end, 2 pitch, 3 amp_loop_ms, 4 filter_base, 5 filter_loop_ms
     void nudge_edit(int which, float delta);
@@ -201,9 +252,14 @@ public:
     int seq_cursor_clamped() const;
     void set_loop_brace_start(unsigned step);
     void set_loop_brace_end(unsigned step);
+    // Elektron-style rotate inside brace (SEQ Shift+K3). Brace bounds fixed.
+    void rotate_brace(int delta); // +1 = left (earlier), −1 = right
+    void rotate_brace_cursor_to_start(); // hover step → brace start
     void nudge_seq_zoom(int direction); // -1 zoom in (fewer visible), +1 zoom out
     void set_seq_zoom_from_knob(float t01);
     void follow_seq_view(); // keep cursor visible in zoom window
+    // SEQ Shift+Loop: jump zoom window onto brace start–end (Ash). Sample Loop unchanged.
+    void reveal_seq_brace();
     int seq_zoom_clamped() const;
     int seq_view_clamped() const;
     void set_status(std::string_view text);
@@ -231,11 +287,17 @@ public:
 
 private:
     void inject_browser_parent_row(); // ".." when below Samples/ (holds browser_lock)
+    UndoFrame capture_undo_frame() const;
+    void apply_undo_frame(const UndoFrame& frame);
     // Lock-free double-buffer status: MIDI is SCHED_FIFO; never block it on a mutex
     // held by the screen thread (priority-inversion / watchdog reboot candidate).
     std::atomic<unsigned> status_epoch_ {0};
     std::array<char, 96> status_buf0_ {{'S','a','m','p','l','e',' ','G','l','i','t','c','h','\0'}};
     std::array<char, 96> status_buf1_ {{}};
+    std::deque<UndoFrame> undo_stack_ {};
+    std::deque<UndoFrame> redo_stack_ {};
+    bool undo_coalesce_ = false;
+    bool undo_suppress_ = false; // true while applying undo/redo
 };
 
 } // namespace sg

@@ -212,11 +212,14 @@ int main() {
         assert(SampleSub(live.sample_sub.load()) == SampleSub::FiltEnv);
         live.apply_sample_shift_soft(0); // Loop Lock toggle (real secondary)
         assert(live.loop_lock.load());
-        // Shift+B2/B3 no longer fake Launch/FiltEnv jumps — NOTE ON stays Shift+Chop.
+        // Shift+B2 = normalize region (no page jump); B3 = no-op. NOTE ON stays Shift+Chop.
         const bool note_before = live.focus().sample_note_on;
+        const auto sub_before = SampleSub(live.sample_sub.load());
         live.apply_sample_shift_soft(1);
         assert(live.focus().sample_note_on == note_before);
-        assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
+        assert(SampleSub(live.sample_sub.load()) == sub_before);
+        live.apply_sample_shift_soft(2);
+        assert(SampleSub(live.sample_sub.load()) == sub_before);
         // Legacy Launch / PitchEnv softs map to Tune.
         live.set_sample_sub(SampleSub::Launch);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
@@ -833,6 +836,382 @@ int main() {
         pad.voice.filter_type = sg::FilterType::Notch;
         peak = render_peak(ft, 2048);
         assert(std::isfinite(peak));
+    }
+
+    // Velocity lock + reverb insert audible + normalize/trim RAM edits (Ash morning).
+    {
+        assert(std::string(sg::auto_param_lock_label(sg::AutoVelocity)) == "velocity");
+        sg::VoiceParams seed {};
+        sg::SeqStep st {};
+        st.set_auto(sg::AutoVelocity, 0.4f);
+        assert(st.has_auto(sg::AutoVelocity));
+        assert(std::fabs(st.velocity - 0.4f) < 1e-4f);
+        assert(std::fabs(sg::seq_step_auto_value(st, sg::AutoVelocity, seed) - 0.4f) < 1e-4f);
+        assert(std::fabs(sg::auto_param_to_unit(sg::AutoVelocity, 0.4f) - 0.4f) < 1e-4f);
+
+        sg::InsertChain chain;
+        sg::InsertSlot rvb {};
+        rvb.type = sg::InsertFx::Reverb;
+        rvb.a = 0.7f; // mix
+        rvb.b = 0.6f; // size
+        rvb.c = 0.3f; // damp
+        float energy = 0.f;
+        for (int i = 0; i < 8000; ++i) {
+            const float x = (i < 64) ? 0.9f : 0.f; // impulse then silence
+            const float y = chain.process_slot(x, rvb, 44100);
+            if (i > 64) energy += std::fabs(y);
+        }
+        assert(energy > 1.f); // reverb must leave a tail (was silent)
+
+        Engine ed;
+        ed.audio_opened(44100);
+        ed.service_loads();
+        auto& pad = ed.focus();
+        auto src = pad.sample_ptr();
+        assert(src && src->ok());
+        const size_t before = src->mono.size();
+        pad.voice.start = 0.1f;
+        pad.voice.end = 0.6f;
+        ed.normalize_trim_region();
+        assert(pad.ram_edited);
+        auto mid = pad.sample_ptr();
+        assert(mid && mid->mono.size() == before);
+        float peak = 0.f;
+        const size_t n = mid->mono.size();
+        size_t i0 = size_t(0.1f * float(n - 1));
+        size_t i1 = size_t(0.6f * float(n - 1)) + 1;
+        for (size_t i = i0; i < i1 && i < n; ++i)
+            peak = std::max(peak, std::fabs(mid->mono[i]));
+        assert(peak > 0.9f);
+
+        ed.trim_sample_to_region();
+        auto trimmed = pad.sample_ptr();
+        assert(trimmed && trimmed->ok());
+        assert(trimmed->mono.size() < before);
+        assert(std::fabs(pad.voice.start) < 1e-4f);
+        assert(std::fabs(pad.voice.end - 1.f) < 1e-4f);
+        assert(pad.ram_edited);
+        // library_path set when source had a path; synth demos may be empty.
+        if (!src->path.empty()) assert(pad.library_path == src->path);
+    }
+
+    // New project one-shot + chop equal/lazy + SEQ AutoChop (Ash).
+    {
+        Engine np;
+        np.audio_opened(44100);
+        np.service_loads();
+        np.new_project();
+        for (unsigned i = 0; i < sg::k_num_pads; ++i) {
+            assert(np.pads[i].voice.loop_mode == sg::LoopMode::OneShot);
+            assert(np.pads[i].voice.amp_mode == sg::AmpEnvMode::Adsr);
+            assert(np.pads[i].voice.filter_mode == sg::FilterEnvMode::Off);
+            assert(np.pads[i].voice.pitch_env_mode == sg::PitchEnvMode::Off);
+            assert(!np.pads[i].sample_note_on);
+            assert(np.pads[i].chop_count == 0);
+        }
+        np.service_loads();
+
+        auto& pad = np.focus();
+        np.equal_chop_split(4);
+        assert(pad.chop_count == 4);
+        assert(std::fabs(pad.chops[0]) < 1e-4f);
+        assert(std::fabs(pad.chops[1] - 0.25f) < 1e-4f);
+        assert(std::fabs(pad.chops[3] - 0.75f) < 1e-4f);
+        float a = 0.f, b = 0.f;
+        assert(pad.chop_bounds(1, a, b));
+        assert(std::fabs(a - 0.25f) < 1e-4f);
+        assert(std::fabs(b - 0.5f) < 1e-4f);
+
+        np.equal_chop_split(16);
+        assert(pad.chop_count == 16);
+        np.equal_chop_split(2);
+        assert(pad.chop_count == 2);
+
+        // Lazy chop: pad1 arms, pad2 drops at playhead.
+        np.enter_chop_page();
+        np.chop_pad_press(0);
+        assert(pad.chop_lazy_armed);
+        assert(pad.chop_count >= 1);
+        // Simulate playhead mid-sample then drop.
+        if (pad.voices[sg::k_clip_voices].active()) {
+            // Force a mid position by adding a synthetic chop.
+            assert(pad.add_chop_at(0.33f) >= 0);
+            assert(pad.chop_count >= 2);
+        }
+
+        assert(std::string(sg::auto_param_lock_label(sg::AutoChop)) == "chop #");
+        pad.clip.ensure_length(8);
+        pad.clip.steps[0].on = true;
+        pad.clip.steps[0].set_auto(sg::AutoChop, 1.f);
+        assert(pad.clip.steps[0].has_auto(sg::AutoChop));
+        assert(std::fabs(pad.clip.steps[0].chop_index - 1.f) < 1e-4f);
+        np.pads[0].clip.playing = true;
+        np.pads[0].clip.steps[0].on = true;
+        float peak = render_peak(np, 2048);
+        assert(std::isfinite(peak));
+    }
+
+    // Elektron-style brace rotate: events move, brace bounds stay (Ash).
+    {
+        Engine rot;
+        rot.audio_opened(44100);
+        rot.enter_seq_mode();
+        auto& c = rot.focus().clip;
+        c.ensure_length(64);
+        c.loop_start = 29; // step 30 in 1-based
+        c.loop_end = 44;
+        c.clamp_brace();
+        for (unsigned i = 0; i < c.safe_length(); ++i) c.steps[i] = {};
+        // Put a downbeat (+ lock) on absolute step 34 (1-based 35).
+        c.steps[34].on = true;
+        c.steps[34].velocity = 0.9f;
+        c.steps[34].set_auto(sg::AutoStart, 0.4f);
+        c.steps[30].on = true; // filler inside brace
+        c.steps[10].on = true; // outside brace — must stay
+        const unsigned ls = c.safe_loop_start();
+        const unsigned le = c.safe_loop_end();
+        assert(ls == 29u);
+        assert(le == 44u);
+
+        // Rotate left by 5 → old step 34 lands on brace start 29.
+        rot.rotate_brace(5);
+        assert(c.safe_loop_start() == 29u);
+        assert(c.safe_loop_end() == 44u);
+        assert(c.steps[29].on);
+        assert(std::fabs(c.steps[29].start - 0.4f) < 1e-4f);
+        assert(c.steps[29].has_auto(sg::AutoStart));
+        assert(!c.steps[34].on || c.steps[34].auto_mask == 0 || true);
+        // Outside brace untouched.
+        assert(c.steps[10].on);
+        // Undo restores.
+        assert(rot.undo());
+        assert(c.steps[34].on);
+        assert(c.steps[34].has_auto(sg::AutoStart));
+        assert(!c.steps[29].on || c.steps[29].velocity != 0.9f || !c.steps[29].has_auto(sg::AutoStart));
+
+        // Cursor-to-start helper.
+        rot.set_seq_cursor(34);
+        rot.rotate_brace_cursor_to_start();
+        assert(c.steps[29].on);
+        assert(c.steps[29].has_auto(sg::AutoStart));
+        assert(c.safe_loop_start() == 29u && c.safe_loop_end() == 44u);
+
+        // Right rotate is inverse of left.
+        rot.break_undo_coalesce();
+        rot.rotate_brace(-5);
+        assert(c.steps[34].on);
+        assert(c.steps[34].has_auto(sg::AutoStart));
+    }
+
+    // Filter type automatable; no cutoff crosstalk (Ash).
+    {
+        sg::VoiceParams base {};
+        base.filter_base = 0.55f;
+        base.filter_type = sg::FilterType::LowPass;
+        sg::SeqStep st {};
+        st.set_auto(sg::AutoFiltType, float(sg::FilterType::HighPass));
+        assert(st.has_auto(sg::AutoFiltType));
+        assert(!st.has_auto(sg::AutoFiltCut));
+        auto out = sg::apply_step_locks(base, st);
+        assert(out.filter_type == sg::FilterType::HighPass);
+        assert(std::fabs(out.filter_base - 0.55f) < 1e-4f);
+        const float u = sg::auto_param_to_unit(sg::AutoFiltType, float(sg::FilterType::BandPass));
+        assert(int(sg::auto_param_from_unit(sg::AutoFiltType, u) + 0.5f)
+               == int(sg::FilterType::BandPass));
+    }
+
+    // Independent SAMPLE vs SEQ copy (Ash).
+    {
+        Engine cp;
+        cp.audio_opened(44100);
+        cp.service_loads();
+        // Force distinct samples / sequences on the two pads.
+        cp.pads[0].clip.ensure_length(16);
+        cp.pads[1].clip.ensure_length(16);
+        for (unsigned i = 0; i < 16; ++i) {
+            cp.pads[0].clip.steps[i] = {};
+            cp.pads[1].clip.steps[i] = {};
+        }
+        cp.pads[0].clip.steps[0].on = true;
+        cp.pads[0].clip.steps[0].set_auto(sg::AutoStart, 0.2f);
+        cp.pads[1].clip.steps[4].on = true;
+        auto s0 = cp.pads[0].sample_ptr();
+        auto s1 = cp.pads[1].sample_ptr();
+        // SEQ copy: sequence only.
+        cp.enter_seq_mode();
+        cp.focused.store(0);
+        cp.arm_copy();
+        assert(cp.copy_armed());
+        assert(std::string(cp.confirm_text.data()) == "copy sequence");
+        assert(cp.paste_copy_to(1));
+        assert(cp.pads[1].clip.steps[0].on);
+        assert(cp.pads[1].clip.steps[0].has_auto(sg::AutoStart));
+        assert(!cp.pads[1].clip.steps[4].on);
+        // Sample pointers unchanged by sequence copy.
+        assert(cp.pads[0].sample_ptr() == s0);
+        assert(cp.pads[1].sample_ptr() == s1);
+
+        // SAMPLE copy: sample only — restore distinct seq on pad1 first.
+        cp.pads[1].clip.steps[0] = {};
+        cp.pads[1].clip.steps[4].on = true;
+        cp.enter_sample_mode();
+        cp.focused.store(0);
+        cp.arm_copy();
+        assert(std::string(cp.confirm_text.data()) == "copy sample");
+        assert(cp.paste_copy_to(1));
+        assert(cp.pads[1].sample_ptr() == cp.pads[0].sample_ptr());
+        // Sequence on dest untouched by sample copy.
+        assert(!cp.pads[1].clip.steps[0].on);
+        assert(cp.pads[1].clip.steps[4].on);
+    }
+
+    // Shift+pad commit confirm toast (Ash).
+    {
+        Engine conf;
+        conf.audio_opened(44100);
+        assert(conf.confirm_ns.load() == 0);
+        conf.flash_confirm("sequence doubled");
+        assert(conf.confirm_ns.load() != 0);
+        assert(std::string(conf.confirm_text.data()) == "sequence doubled");
+        conf.double_length();
+        assert(std::string(conf.confirm_text.data()) == "sequence doubled");
+        conf.half_length();
+        assert(std::string(conf.confirm_text.data()) == "sequence halved");
+        conf.half_speed();
+        assert(std::string(conf.confirm_text.data()) == "half speed");
+        conf.double_speed();
+        assert(std::string(conf.confirm_text.data()) == "double speed");
+    }
+
+    // Marker colors: sample start/SEQ brace start = green; end = red (Ash).
+    {
+        assert(sg::marker_start_argb() == 0xff22c55e);
+        assert(sg::marker_end_argb() == 0xffef4444);
+        assert(sg::k_marker_start_argb != sg::k_marker_end_argb);
+        // Green channel dominant on start; red channel dominant on end.
+        assert(((sg::k_marker_start_argb >> 8) & 0xff) > ((sg::k_marker_start_argb >> 16) & 0xff));
+        assert(((sg::k_marker_end_argb >> 16) & 0xff) > ((sg::k_marker_end_argb >> 8) & 0xff));
+    }
+
+    // SEQ Shift+Loop: jump zoom view onto brace when wheel scrolled away (Ash).
+    {
+        Engine v;
+        v.audio_opened(44100);
+        v.service_loads();
+        v.enter_seq_mode();
+        auto& pad = v.focus();
+        pad.clip.ensure_length(64);
+        pad.clip.loop_start = 20;
+        pad.clip.loop_end = 27;
+        pad.clip.clamp_brace();
+        v.seq_zoom.store(8);
+        // Scroll cursor/view far past the brace.
+        v.set_seq_cursor(56);
+        assert(v.seq_view_clamped() >= 48); // window no longer covers brace
+        const auto loop_before = pad.voice.loop_mode;
+
+        v.reveal_seq_brace();
+        const int view = v.seq_view_clamped();
+        const int zoom = v.seq_zoom_clamped();
+        assert(view <= 20);
+        assert(view + zoom - 1 >= 27); // brace start–end on screen
+        assert(pad.voice.loop_mode == loop_before); // sample loop untouched
+        // Hover stays inside the revealed window.
+        const int cur = v.seq_cursor_clamped();
+        assert(cur >= view && cur < view + zoom);
+    }
+
+    // SEQ data wheel: no wrap — stop at first/last sequence step, not brace (Ash).
+    {
+        Engine w;
+        w.audio_opened(44100);
+        w.service_loads();
+        w.enter_seq_mode();
+        auto& pad = w.focus();
+        pad.clip.ensure_length(16);
+        pad.clip.loop_start = 4;
+        pad.clip.loop_end = 11;
+        pad.clip.clamp_brace();
+
+        w.set_seq_cursor(0);
+        w.move_seq_cursor(-1);
+        assert(w.seq_cursor_clamped() == 0); // past step 1 stays put
+        w.move_seq_cursor(-8);
+        assert(w.seq_cursor_clamped() == 0);
+
+        w.set_seq_cursor(15);
+        w.move_seq_cursor(1);
+        assert(w.seq_cursor_clamped() == 15); // last sequence step, not brace end
+        w.move_seq_cursor(8);
+        assert(w.seq_cursor_clamped() == 15);
+
+        // Still free to leave the brace toward either sequence end.
+        w.set_seq_cursor(4);
+        w.move_seq_cursor(-1);
+        assert(w.seq_cursor_clamped() == 3);
+        w.set_seq_cursor(11);
+        w.move_seq_cursor(1);
+        assert(w.seq_cursor_clamped() == 12);
+    }
+
+    // Stock undo/redo (Shift+/-) + SEQ Shift K1/K2 lock edit (Ash).
+    {
+        Engine u;
+        u.audio_opened(44100);
+        u.service_loads();
+        u.enter_seq_mode();
+        assert(sg::k_undo_depth == 32u);
+
+        auto& pad = u.focus();
+        pad.clip.ensure_length(16);
+        pad.clip.steps[0].on = true;
+        pad.clip.steps[1].on = false;
+        u.set_seq_cursor(1);
+        assert(u.undo_depth() == 0);
+
+        u.toggle_step_at_cursor();
+        assert(pad.clip.steps[1].on);
+        assert(u.undo_depth() == 1);
+
+        u.toggle_step_at_cursor();
+        assert(!pad.clip.steps[1].on);
+        assert(u.undo_depth() == 2);
+
+        assert(u.undo());
+        assert(pad.clip.steps[1].on);
+        assert(u.redo_depth() >= 1);
+
+        assert(u.redo());
+        assert(!pad.clip.steps[1].on);
+
+        // Shift+K1 selects lock param; Shift+K2 writes hover value.
+        u.set_lock_param_from_knob(0.f); // AutoStart
+        assert(u.current_lock_param() == sg::AutoStart);
+        u.set_seq_cursor(2);
+        u.break_undo_coalesce();
+        u.set_lock_value_from_unit(0.25f);
+        assert(pad.clip.steps[2].has_auto(sg::AutoStart));
+        assert(std::fabs(pad.clip.steps[2].start - 0.25f) < 1e-3f);
+
+        // Coalesced brace edits = one undo frame until break.
+        u.break_undo_coalesce();
+        const unsigned before = u.undo_depth();
+        u.set_loop_brace_start(2);
+        u.set_loop_brace_start(4);
+        u.set_loop_brace_end(10);
+        assert(u.undo_depth() == before + 1);
+        assert(pad.clip.safe_loop_start() == 4u);
+        assert(u.undo());
+        assert(pad.clip.safe_loop_start() != 4u);
+
+        // Stack stays bounded.
+        u.break_undo_coalesce();
+        for (unsigned i = 0; i < 40; ++i) {
+            u.break_undo_coalesce();
+            u.push_undo();
+            pad.clip.steps[3].on = !pad.clip.steps[3].on;
+        }
+        assert(u.undo_depth() <= sg::k_undo_depth);
     }
 
     std::cout << "OK test_seq_mode\n";

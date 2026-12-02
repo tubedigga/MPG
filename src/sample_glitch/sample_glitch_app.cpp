@@ -48,14 +48,10 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
         engine_.nudge_pad_fx_catalog(delta);
         return;
     }
-    // Seq: wheel = step hover. Shift+wheel ONLY = lock value (knobs stay brace — Ash).
+    // Seq: wheel scrolls steps/notes (Shift held or not). Lock value = Shift+K2 (Ash).
     if (page == sg::PadPage::Sequencer || engine_.in_seq_mode()) {
         if (sixteen_levels_held_) {
             engine_.nudge_seq_zoom(delta > 0 ? 1 : -1);
-            return;
-        }
-        if (engine_.shift.load()) {
-            engine_.nudge_lock_param_value(delta);
             return;
         }
         engine_.move_seq_cursor(delta);
@@ -130,7 +126,7 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
             }
 
             if (engine_.shift.load() && event.pad >= 0) {
-                // Ash: Shift+pad = ONLY stock shortcuts (half/double) — never start/stop.
+                // Ash: Shift+pad = ONLY stock shortcuts — never start/stop.
                 switch (event.pad) {
                 case 1: // PAD 2 HALF SEQ
                     engine_.half_length();
@@ -144,13 +140,28 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 case 6: // PAD 7 DOUBLE SPEED
                     engine_.double_speed();
                     return;
+                case 12: // PAD 13 TRIM TO START–END (RAM; library safe)
+                    engine_.trim_sample_to_region();
+                    return;
                 case 15: // PAD 16 PROJECT
                     engine_.enter_project_page();
                     return;
                 default:
-                    // Pad1 FULL LEVEL etc. — ignore (no page cycle).
                     return;
                 }
+            }
+
+            // Shift+Erase copy: next pad is destination (sample-only or seq-only).
+            if (engine_.copy_armed() && event.pad >= 0 && event.pad < int(sg::k_num_pads)) {
+                engine_.paste_copy_to(event.pad);
+                return;
+            }
+
+            // Chop page: pad1 starts lazy play; pads 2–16 drop chops (Ash stock-like).
+            if (sg::PadPage(engine_.page.load()) == sg::PadPage::Chop
+                && engine_.in_sample_mode()) {
+                engine_.chop_pad_press(event.pad);
+                return;
             }
 
             if (event.pad >= int(sg::k_num_pads)) return;
@@ -198,8 +209,10 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         if (pressed && !was && engine_.in_seq_mode()
             && sg::PadPage(engine_.page.load()) != sg::PadPage::Browser) {
             seq_shift_locks_ = true;
+            seq_shift_k3_last_ = -1; // seed on first Shift+K3 move
             engine_.begin_seq_shift_locks();
         } else if (!pressed && was) {
+            seq_shift_k3_last_ = -1;
             if (seq_shift_locks_) {
                 seq_shift_locks_ = false;
                 engine_.end_seq_shift_locks();
@@ -221,12 +234,17 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     if (button == SurfaceButton::Erase) {
         erase_held_ = pressed;
         if (!pressed) return;
-        // Erase+SEQ clears lane. Erase+knob clears that param's automation (prompt).
+        // Shift+Erase was free — arm SAMPLE/SEQ-independent copy (Ash).
+        // Bare Erase+SEQ clears lane; Erase+knob clears that param's automation.
+        if (engine_.shift.load()) {
+            engine_.arm_copy();
+            return;
+        }
         if (seq_held_) {
             engine_.clear_focused_lane();
             return;
         }
-        engine_.set_status("Erase+knob = clear auto · Erase+SEQ = clear lane");
+        engine_.set_status("Erase+knob = clear auto · Erase+SEQ = clear lane · Shift+Erase = copy");
         return;
     }
     if (button == SurfaceButton::Seq) {
@@ -285,27 +303,37 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         engine_.toggle_tempo_overlay();
         break;
     case B::Plus:
+        // Stock Shift++ = redo (never cycles SEQ lock params — Ash).
+        if (shift) {
+            engine_.redo();
+            break;
+        }
         if (page == sg::PadPage::PadFx) engine_.reorder_pad_fx_slot(1);
         else if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(1.f);
-        else if (engine_.in_seq_mode()) {
-            // Shift+/- cycles SEQ lock params; bare +/- moves hover.
-            if (shift) engine_.cycle_lock_param(1);
-            else engine_.move_seq_cursor(1);
-        } else if (page == sg::PadPage::Browser) engine_.browser_move(1);
+        else if (engine_.in_seq_mode()) engine_.move_seq_cursor(1);
+        else if (page == sg::PadPage::Browser) engine_.browser_move(1);
         else engine_.clock.cycle_global_quant(1);
         break;
     case B::Minus:
+        // Stock Shift+− = undo (incl. SEQ).
+        if (shift) {
+            engine_.undo();
+            break;
+        }
         if (page == sg::PadPage::PadFx) engine_.reorder_pad_fx_slot(-1);
         else if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(-1.f);
-        else if (engine_.in_seq_mode()) {
-            if (shift) engine_.cycle_lock_param(-1);
-            else engine_.move_seq_cursor(-1);
-        } else if (page == sg::PadPage::Browser) engine_.browser_move(-1);
+        else if (engine_.in_seq_mode()) engine_.move_seq_cursor(-1);
+        else if (page == sg::PadPage::Browser) engine_.browser_move(-1);
         else engine_.clock.cycle_global_quant(-1);
         break;
     case B::Loop:
-        // Stock LOOP = sample loop mode. Shift+LOOP still cycles loop.
+        // SEQ Shift+Loop = jump zoom view onto brace (Ash). Loop alone stays free
+        // for sample loop; SAMPLE Shift+Loop still cycles loop — never change that.
         // Pad play mode (ONE SHOT / NOTE ON) is Shift+Chop — not LOOP.
+        if (shift && engine_.in_seq_mode()) {
+            engine_.reveal_seq_brace();
+            break;
+        }
         engine_.cycle_sample_loop(engine_.focused.load());
         break;
     case B::Mute:
@@ -323,6 +351,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             }
             engine_.set_pad_fx_view(sg::PadFxView::Slots);
         }
+        else if (page == sg::PadPage::Chop) engine_.equal_chop_split(2);
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
         else if (page == sg::PadPage::Project) engine_.save_project();
@@ -339,6 +368,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             break;
         }
         if (page == sg::PadPage::PadFx) engine_.set_pad_fx_view(sg::PadFxView::Params);
+        else if (page == sg::PadPage::Chop) engine_.equal_chop_split(4);
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.confirm_erase_auto();
         else if (page == sg::PadPage::Project) engine_.load_project();
@@ -350,6 +380,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         break;
     case B::TopRight: // B3
         if (page == sg::PadPage::PadFx) engine_.set_pad_fx_view(sg::PadFxView::Mixer);
+        else if (page == sg::PadPage::Chop) engine_.equal_chop_split(shift ? 16u : 8u);
         else if (page == sg::PadPage::Project) engine_.new_project();
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
@@ -484,9 +515,10 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             return -1;
         }
         if (page == sg::PadPage::Filter) {
-            // CUT / RES / TYPE — type is not an automation lane.
+            // CUT / RES / TYPE — all automatable; type never moves cutoff (Ash).
             if (c == SurfaceControl::K1) return int(sg::AutoFiltCut);
             if (c == SurfaceControl::K2) return int(sg::AutoFiltReso);
+            if (c == SurfaceControl::K3) return int(sg::AutoFiltType);
             return -1;
         }
         if (page == sg::PadPage::FiltEnv) {
@@ -511,6 +543,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         case sg::AutoOct: return voice.octave;
         case sg::AutoFiltCut: return voice.filter_base;
         case sg::AutoFiltReso: return voice.filter_reso;
+        case sg::AutoFiltType: return float(voice.filter_type);
         case sg::AutoFiltAmt: return voice.filter_amount;
         case sg::AutoFiltAtk: return voice.filter_attack_ms;
         case sg::AutoFiltDec: return voice.filter_decay_ms;
@@ -536,11 +569,15 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         return;
     }
 
-    // Pad FX params / mixer knobs (automatable insert A/B/C).
+    // Pad FX: knobs never touch SEQ brace / sample start-end (Ash).
+    // Slots = no-op; Params/Mixer = insert A/B/C (or slot wet) only.
     if (page == sg::PadPage::PadFx
         && (control == SurfaceControl::K1 || control == SurfaceControl::K2
-            || control == SurfaceControl::K3)
-        && (pad.fx_view == sg::PadFxView::Params || pad.fx_view == sg::PadFxView::Mixer)) {
+            || control == SurfaceControl::K3)) {
+        if (pad.fx_view == sg::PadFxView::Slots) {
+            // Catalog/slots page — knobs are not effect functions here.
+            return;
+        }
         float t = input.value / 127.f;
         auto& slot = pad.inserts[pad.fx_slot % sg::k_insert_slots];
         if (pad.fx_view == sg::PadFxView::Mixer) {
@@ -565,16 +602,23 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         return;
     }
 
-    // Stock Shift+K secondaries (Trim zoom, Amp Decay-From, Filter depth hints).
-    if (!seq_mode && shift && page != sg::PadPage::Global
+    // Stock Shift+K secondaries (Trim zoom S/E only — no zoom-loop knob) (Ash).
+    if (!seq_mode && shift && page != sg::PadPage::Global && page != sg::PadPage::PadFx
         && (control == SurfaceControl::K1 || control == SurfaceControl::K2
             || control == SurfaceControl::K3)) {
         float t = input.value / 127.f;
         if (page == sg::PadPage::Trim || page == sg::PadPage::Chop) {
-            if (control == SurfaceControl::K1) pad.zoom_start = t;
-            else if (control == SurfaceControl::K2) pad.zoom_end = t;
-            else pad.zoom_loop = t;
-            engine_.set_status("Zoom S/E/L");
+            if (control == SurfaceControl::K1) {
+                pad.zoom_start = t;
+                engine_.set_status("Zoom start");
+                return;
+            }
+            if (control == SurfaceControl::K2) {
+                pad.zoom_end = t;
+                engine_.set_status("Zoom end");
+                return;
+            }
+            // K3 Shift on Trim: no zoom-level / loop-zoom (Ash).
             return;
         }
         if (page == sg::PadPage::Envs) {
@@ -676,8 +720,12 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             return;
         }
         if (seq_mode) {
-            // Ash: brace knobs stay brace even while Shift+wheel edits locks.
-            if (shift || seq_tool == sg::SeqSub::Brace || seq_tool == sg::SeqSub::Grid
+            // Shift+K1 = PARAM SELECT (lock param). Release → brace start (Ash).
+            if (shift) {
+                engine_.set_lock_param_from_knob(t);
+                return;
+            }
+            if (seq_tool == sg::SeqSub::Brace || seq_tool == sg::SeqSub::Grid
                 || seq_tool == sg::SeqSub::Zoom) {
                 const unsigned len = pad.clip.safe_length();
                 engine_.set_loop_brace_start(unsigned(t * float(std::max(1u, len) - 1)));
@@ -743,7 +791,12 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             return;
         }
         if (seq_mode) {
-            if (shift || seq_tool == sg::SeqSub::Brace || seq_tool == sg::SeqSub::Grid
+            // Shift+K2 = write lock value on hover step. Release → brace end (Ash).
+            if (shift) {
+                engine_.set_lock_value_from_unit(t);
+                return;
+            }
+            if (seq_tool == sg::SeqSub::Brace || seq_tool == sg::SeqSub::Grid
                 || seq_tool == sg::SeqSub::Zoom) {
                 const unsigned len = pad.clip.safe_length();
                 engine_.set_loop_brace_end(unsigned(t * float(std::max(1u, len) - 1)));
@@ -805,7 +858,22 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
     } else if (control == SurfaceControl::K3) {
         float t = input.value / 127.f;
         if (seq_mode) {
-            if (shift || seq_tool == sg::SeqSub::Zoom || seq_tool == sg::SeqSub::Grid
+            // Shift+K3 = ROTATE brace notes (Ash). Release → Zoom again.
+            // Left (value↓) = earlier; right (value↑) = later; one step per detent.
+            if (shift) {
+                const int v = int(input.value);
+                if (seq_shift_k3_last_ < 0) {
+                    seq_shift_k3_last_ = v;
+                    return;
+                }
+                const int d = v - seq_shift_k3_last_;
+                if (d == 0) return;
+                seq_shift_k3_last_ = v;
+                // MIDI↑ → later (−); MIDI↓ → earlier (+).
+                engine_.rotate_brace(-d);
+                return;
+            }
+            if (seq_tool == sg::SeqSub::Zoom || seq_tool == sg::SeqSub::Grid
                 || seq_tool == sg::SeqSub::Brace) {
                 engine_.set_seq_zoom_from_knob(t);
             } else if (lock) {
@@ -821,10 +889,13 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             if (engine_.loop_lock.load()) voice.loop_point = voice.start;
             push_live();
             break;
-        case sg::PadPage::Chop:
-            voice.loop_mode = sg::LoopMode(discrete3(t));
-            push_live();
+        case sg::PadPage::Chop: {
+            // K3 = equal split 2/4/8/16 (Ash).
+            static constexpr unsigned splits[] = {2u, 4u, 8u, 16u};
+            const int sel = std::clamp(int(t * 3.999f), 0, 3);
+            engine_.equal_chop_split(splits[sel]);
             break;
+        }
         case sg::PadPage::Mix:
             voice.reverb_mix = t * 0.4f;
             push_live();
@@ -854,10 +925,11 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             push_live();
             break;
         case sg::PadPage::Filter: {
-            // K3 = filter type suite (LP/HP/BP/NOTCH) — not depth (Ash).
+            // K3 = filter type suite (LP/HP/BP/NOTCH) — recordable; never moves cutoff.
             voice.filter_type = sg::clamp_filter_type(
                 int(t * float(int(sg::FilterType::Count) - 1) + 0.5f));
             push_live();
+            engine_.record_auto(sg::AutoFiltType, float(voice.filter_type));
             engine_.set_status(std::string("Filter ") + sg::filter_type_name(voice.filter_type));
             break;
         }
@@ -900,18 +972,27 @@ void SampleGlitchApp::lights(SurfaceLights& lights, Clock::time_point) {
     lights.button(SurfaceButton::KnobFx, ButtonLight::Dim); // global send unimplemented
     lights.button(SurfaceButton::TapTempo,
                   engine_.tempo_overlay.load() ? ButtonLight::Bright : ButtonLight::Dim);
+    // Mute LED only while held — Off on release (Ash: stuck Dim looked like mute-on).
     lights.button(SurfaceButton::Mute,
-                  mute_held_ ? ButtonLight::Bright : ButtonLight::Dim);
+                  mute_held_ ? ButtonLight::Bright : ButtonLight::Off);
 
+    // Focused pad = clearly bright; unfocused = dim — edit target must be obvious (Ash).
+    const int focus_i = engine_.focused.load();
     for (unsigned pad = 0; pad < 16; ++pad) {
         if (pad >= sg::k_num_pads) { lights.pad(pad, Rgb {}); continue; }
         const auto& p = engine_.pads[pad];
+        const bool focus = int(pad) == focus_i;
         Rgb c {};
-        if (p.audio_muted.load()) c = Rgb {40, 40, 48}; // audio-muted (seq still runs)
-        else if (p.held) c = Rgb {220, 70, 90};
-        else if (p.clip.playing) c = Rgb {240, 160, 40};
-        else if (int(pad) == engine_.focused.load()) c = Rgb {70, 120, 200};
-        else if (p.has_sample()) c = Rgb {50, 40, 70};
+        if (p.audio_muted.load())
+            c = focus ? Rgb {72, 72, 88} : Rgb {16, 16, 20}; // muted; focus still readable
+        else if (p.held)
+            c = focus ? Rgb {255, 95, 115} : Rgb {90, 28, 38};
+        else if (p.clip.playing)
+            c = focus ? Rgb {255, 195, 55} : Rgb {64, 40, 10}; // play orange, focus brighter
+        else if (focus)
+            c = Rgb {190, 225, 255}; // bright edit focus
+        else if (p.has_sample())
+            c = Rgb {16, 12, 22}; // dim loaded, not focused
         lights.pad(pad, c);
     }
 }
@@ -955,10 +1036,10 @@ std::string SampleGlitchApp::command(const std::string& action, const std::strin
 }
 
 void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int h) {
-    // Cool charcoal well — clear blues/greens, no brown/pink.
-    g.setColour(juce::Colour(0xff0c121c));
+    // FUI wave well — black + white (Ash ui-refs).
+    g.setColour(juce::Colours::black);
     g.fillRect(x, y, w, h);
-    g.setColour(juce::Colour(0xff2a3648));
+    g.setColour(juce::Colours::white);
     g.drawRect(x, y, w, h, 1);
     const auto& pad = engine_.focus();
     auto sample = pad.sample_ptr();
@@ -973,14 +1054,35 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
         if (step < pad.clip.safe_length())
             viz = sg::apply_step_locks(pad.voice, pad.clip.steps[step]);
     }
-    // Stock Shift+K zoom: narrow the visible window around start/end/loop.
-    const float z = std::max({pad.zoom_start, pad.zoom_end, pad.zoom_loop});
+    // Shift+K1 = zoom start, Shift+K2 = zoom end — no zoom-level knob (Ash).
+    // Keep the marker being zoomed on-screen (don't park it past the window edge).
+    const float zs = std::clamp(pad.zoom_start, 0.f, 1.f);
+    const float ze = std::clamp(pad.zoom_end, 0.f, 1.f);
+    const float z = std::max(zs, ze);
     const float span = std::max(0.05f, 1.f - z * 0.92f);
-    float center = 0.5f * (viz.start + viz.end);
-    float view0 = std::clamp(center - span * 0.5f, 0.f, 1.f - span);
-    float view1 = view0 + span;
+    const float lo = std::min(viz.start, viz.end);
+    const float hi = std::max(viz.start, viz.end);
+    float view0 = 0.f;
+    if (hi - lo <= span * 0.88f) {
+        // Both markers fit — center on the region with a little padding.
+        const float mid = 0.5f * (lo + hi);
+        view0 = std::clamp(mid - span * 0.5f, 0.f, 1.f - span);
+    } else if (ze > zs + 1e-4f) {
+        // Zooming end harder: pin end near the right of the window.
+        const float right = std::min(1.f, hi + span * 0.06f);
+        view0 = std::clamp(right - span, 0.f, 1.f - span);
+    } else if (zs > ze + 1e-4f) {
+        // Zooming start harder: pin start near the left of the window.
+        const float left = std::max(0.f, lo - span * 0.06f);
+        view0 = std::clamp(left, 0.f, 1.f - span);
+    } else {
+        // Equal zoom but region wider than span — keep both edges as close as possible.
+        const float mid = 0.5f * (lo + hi);
+        view0 = std::clamp(mid - span * 0.5f, 0.f, 1.f - span);
+    }
+    const float view1 = view0 + span;
     const int mid = y + h / 2;
-    g.setColour(juce::Colour(0xff38bdf8)); // cyan-blue wave
+    g.setColour(juce::Colours::white);
     for (int col = 0; col < w; ++col) {
         float u0 = view0 + (view1 - view0) * (float(col) / float(w));
         float u1 = view0 + (view1 - view0) * (float(col + 1) / float(w));
@@ -1002,12 +1104,28 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
         float t = (u - view0) / std::max(1e-4f, view1 - view0);
         return x + int(std::clamp(t, 0.f, 1.f) * float(w - 1));
     };
-    g.setColour(juce::Colour(0xffff8c28)); // start orange — live automated if any
+    g.setColour(juce::Colour(sg::k_marker_start_argb)); // sample start — green
     g.drawVerticalLine(x_at(viz.start), float(y), float(y + h));
-    g.setColour(juce::Colour(0xffef4444)); // end red
+    g.setColour(juce::Colour(sg::k_marker_end_argb)); // sample end — red
     g.drawVerticalLine(x_at(viz.end), float(y), float(y + h));
-    g.setColour(juce::Colour(0xff3b82f6)); // loop blue
+    g.setColour(juce::Colours::white); // loop
     g.drawVerticalLine(x_at(viz.loop_point), float(y + 2), float(y + h - 2));
+    // Chop markers (white ticks) when pad has slices.
+    if (pad.chop_count > 0) {
+        g.setColour(juce::Colour(0xffff4500));
+        for (unsigned i = 0; i < pad.chop_count; ++i) {
+            const int cx = x_at(pad.chops[i]);
+            g.drawVerticalLine(cx, float(y), float(y + h));
+            if (i < 9) {
+                char num[4];
+                std::snprintf(num, sizeof(num), "%u", i + 1);
+                g.setFont(9.0f);
+                g.setColour(juce::Colours::white);
+                g.drawSingleLineText(num, cx + 2, y + 10);
+                g.setColour(juce::Colour(0xffff4500));
+            }
+        }
+    }
 }
 
 void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3) {
@@ -1016,19 +1134,21 @@ void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const 
 
 void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2,
                                        const char* b3, int active_col) {
-    // Under physical B1/B2/B3 at the TOP — labeled column page names (+ optional \n dots).
+    // FUI soft chips — bright white on black; active = orange underline (Ash ui-refs).
     const int soft_y = 2;
     const char* labels[3] = {b1, b2, b3};
     for (int i = 0; i < 3; ++i) {
         const float x = 8.f + float(i) * 104.f;
         const bool on = active_col == i;
-        g.setColour(on ? juce::Colour(0xff1e2a3c) : juce::Colour(0xff141c28));
-        g.fillRoundedRectangle(x, float(soft_y), 96.f, 28.f, 3.f);
+        g.setColour(juce::Colours::black);
+        g.fillRect(x, float(soft_y), 96.f, 28.f);
+        g.setColour(juce::Colours::white);
+        g.drawRect(x, float(soft_y), 96.f, 28.f, 1.f);
         if (on) {
-            g.setColour(juce::Colour(0xffff8c28));
+            g.setColour(juce::Colour(0xffff4500));
             g.fillRect(x + 8.f, float(soft_y + 25), 80.f, 2.f);
         }
-        g.setColour(on ? juce::Colour(0xffe8eef8) : juce::Colour(0xff8aa0b8));
+        g.setColour(juce::Colours::white);
         g.setFont(on ? 11.0f : 10.0f);
         g.drawFittedText(labels[i], int(x) + 2, soft_y + 1, 92, 26,
                          juce::Justification::centred, 2);
@@ -1040,8 +1160,8 @@ void SampleGlitchApp::draw_sample_column_chips(juce::Graphics& g) {
     // any other Shift labels on SAMPLE pages (Ash) — Shift+B1 Loop Lock is status-only.
     const int active_col = int(engine_.soft_active_col.load() % 3u);
     if (sg::SampleSub(engine_.sample_sub.load()) == sg::SampleSub::Chop) {
-        // CHOP hardware overlay — still label the three soft columns.
-        draw_soft_labels(g, "CHOP\n***", "TUNE\n*. ", "FILT\n*. ", 0);
+        // Chop softs = equal splits (Ash).
+        draw_soft_labels(g, "EQ 2\n*..", "EQ 4\n.*.", "EQ 8\n..*", 0);
         return;
     }
     char c0[24], c1[24], c2[24];
@@ -1053,16 +1173,17 @@ void SampleGlitchApp::draw_sample_column_chips(juce::Graphics& g) {
 
 void SampleGlitchApp::draw_knob_strip(juce::Graphics& g, const char* k1, const char* k2,
                                       const char* k3) {
-    // Large values for ~2" screen — live values only (never page names / duplicates).
+    // FUI knob strip — white labels always visible (Ash: Params not Shift-only).
     const int y = 196;
     const char* vals[3] = {k1, k2, k3};
     for (int i = 0; i < 3; ++i) {
         const float x = 6.f + float(i) * 106.f;
-        g.setColour(juce::Colour(0xff141c28));
-        g.fillRoundedRectangle(x, float(y), 100.f, 36.f, 3.f);
-        g.setColour(juce::Colour(0xffff8c28));
+        g.setColour(juce::Colours::black);
+        g.fillRect(x, float(y), 100.f, 36.f);
+        g.setColour(juce::Colours::white);
+        g.drawRect(x, float(y), 100.f, 36.f, 1.f);
         g.fillRect(x, float(y), 100.f, 2.f);
-        g.setColour(juce::Colour(0xffe8eef8));
+        g.setColour(juce::Colours::white);
         g.setFont(13.0f);
         g.drawFittedText(vals[i], int(x) + 2, y + 3, 96, 30,
                          juce::Justification::centred, 2);
@@ -1259,7 +1380,7 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
     if (page == sg::PadPage::Mix) {
         draw_mixer_vu(g, 8, 78, 304, 110);
         if (engine_.auto_record.load()) {
-            g.setColour(juce::Colour(0xffef4444));
+            g.setColour(juce::Colour(0xffff4500));
             g.setFont(11.0f);
             g.drawText("REC", 270, 80, 38, 12, juce::Justification::centredRight, false);
         }
@@ -1267,13 +1388,17 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
     }
 
     if (page == sg::PadPage::Chop) {
-        // No mid waste — wave owns the page. Tiny loop mode corner only.
-        g.setColour(juce::Colour(0xffff8c28));
+        // Wave owns the page; show chop count / lazy hint.
+        g.setColour(juce::Colours::white);
         g.setFont(11.0f);
-        g.drawText(sg::loop_mode_name(voice.loop_mode), 220, 48, 90, 14,
-                   juce::Justification::centredRight, false);
+        char chop_lab[40];
+        if (pad.chop_count > 0)
+            std::snprintf(chop_lab, sizeof(chop_lab), "%u chops", pad.chop_count);
+        else
+            std::snprintf(chop_lab, sizeof(chop_lab), "pad1=play");
+        g.drawText(chop_lab, 200, 48, 110, 14, juce::Justification::centredRight, false);
         if (engine_.auto_record.load()) {
-            g.setColour(juce::Colour(0xffef4444));
+            g.setColour(juce::Colour(0xffff4500));
             g.setFont(10.0f);
             g.drawText("REC", 280, 62, 30, 12, juce::Justification::centredRight, false);
         }
@@ -1282,14 +1407,15 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
 
     if (page == sg::PadPage::Trim) {
         // Single current sample-loop mode only — never sticky launch ONE SHOT under it.
-        g.setColour(juce::Colour(0xff141c28));
-        g.fillRoundedRectangle(8.f, 156.f, 304.f, 28.f, 4.f);
-        g.setColour(juce::Colour(0xffff8c28));
+        g.setColour(juce::Colours::black);
+        g.fillRect(8, 156, 304, 28);
+        g.setColour(juce::Colours::white);
+        g.drawRect(8, 156, 304, 28, 1);
         g.setFont(16.0f);
         g.drawText(sg::loop_mode_name(voice.loop_mode), 16, 158, 220, 24,
                    juce::Justification::centredLeft, false);
         if (engine_.auto_record.load()) {
-            g.setColour(juce::Colour(0xffef4444));
+            g.setColour(juce::Colour(0xffff4500));
             g.setFont(12.0f);
             g.drawText("REC AUTO", 210, 160, 90, 20, juce::Justification::centredRight, false);
         }
@@ -1299,15 +1425,16 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
     if (page == sg::PadPage::Pitch || page == sg::PadPage::PitchEnv
         || page == sg::PadPage::Launch) {
         // Tune: mid = pitch-env graph like amp (Ash). Never SEM/FIN/OCT dump.
-        g.setColour(juce::Colour(0xff141c28));
-        g.fillRoundedRectangle(8.f, 100.f, 304.f, 90.f, 4.f);
-        g.setColour(juce::Colour(0xff3b82f6));
+        g.setColour(juce::Colours::black);
+        g.fillRect(8, 100, 304, 90);
+        g.setColour(juce::Colours::white);
+        g.drawRect(8, 100, 304, 90, 1);
         g.fillRect(8, 100, 4, 90);
         draw_pitch_env_graph(g, 16, 106, 292, 62,
                              voice.pitch_env_attack_ms, voice.pitch_env_decay_ms,
                              voice.pitch_env_sustain, voice.pitch_env_amount,
                              voice.pitch_env_mode == sg::PitchEnvMode::Loop);
-        g.setColour(juce::Colour(0xffe8eef8));
+        g.setColour(juce::Colours::white);
         g.setFont(14.0f);
         g.drawText(sg::pitch_env_name(voice.pitch_env_mode), 16, 170, 292, 16,
                    juce::Justification::centred, false);
@@ -1317,13 +1444,14 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
     if (page == sg::PadPage::Filter) {
         // Page 1: wave above (draw_sample_mode) + filter curve mid (Ash).
         // CUT = filter_base only — never live env-modulated cutoff.
-        g.setColour(juce::Colour(0xff141c28));
-        g.fillRoundedRectangle(8.f, 100.f, 304.f, 90.f, 4.f);
-        g.setColour(juce::Colour(0xff22c55e));
+        g.setColour(juce::Colours::black);
+        g.fillRect(8, 100, 304, 90);
+        g.setColour(juce::Colours::white);
+        g.drawRect(8, 100, 304, 90, 1);
         g.fillRect(8, 100, 4, 90);
         draw_filter_curve(g, 16, 106, 292, 62,
                           voice.filter_type, voice.filter_base, voice.filter_reso);
-        g.setColour(juce::Colour(0xffe8eef8));
+        g.setColour(juce::Colours::white);
         g.setFont(14.0f);
         g.drawText(sg::filter_type_name(voice.filter_type), 16, 170, 292, 16,
                    juce::Justification::centred, false);
@@ -1332,30 +1460,32 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
 
     if (page == sg::PadPage::FiltEnv) {
         // Page 2: filter envelope like Amp (Ash).
-        g.setColour(juce::Colour(0xff141c28));
-        g.fillRoundedRectangle(8.f, 100.f, 304.f, 90.f, 4.f);
-        g.setColour(juce::Colour(0xff22c55e));
+        g.setColour(juce::Colours::black);
+        g.fillRect(8, 100, 304, 90);
+        g.setColour(juce::Colours::white);
+        g.drawRect(8, 100, 304, 90, 1);
         g.fillRect(8, 100, 4, 90);
         draw_adsr_graph(g, 16, 106, 292, 62,
                         voice.filter_attack_ms, voice.filter_decay_ms,
                         voice.filter_sustain, voice.filter_release_ms);
-        g.setColour(juce::Colour(0xffe8eef8));
+        g.setColour(juce::Colours::white);
         g.setFont(14.0f);
         g.drawText(sg::filter_mode_name(voice.filter_mode), 16, 170, 292, 16,
                    juce::Justification::centred, false);
         return;
     }
 
-    g.setColour(juce::Colour(0xff141c28));
-    g.fillRoundedRectangle(8.f, 100.f, 304.f, 90.f, 4.f);
-    g.setColour(juce::Colour(0xffff8c28));
+    g.setColour(juce::Colours::black);
+    g.fillRect(8, 100, 304, 90);
+    g.setColour(juce::Colours::white);
+    g.drawRect(8, 100, 304, 90, 1);
     g.fillRect(8, 100, 4, 90);
 
     if (page == sg::PadPage::Envs) {
         draw_adsr_graph(g, 16, 106, 292, 62,
                         voice.amp_attack_ms, voice.amp_decay_ms,
                         voice.amp_sustain, voice.amp_release_ms);
-        g.setColour(juce::Colour(0xffe8eef8));
+        g.setColour(juce::Colours::white);
         g.setFont(14.0f);
         g.drawText(sg::amp_mode_name(voice.amp_mode), 16, 170, 292, 16,
                    juce::Justification::centred, false);
@@ -1363,12 +1493,12 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
     }
 
     // Fallback: current sample-loop mode only — never dual-lit launch under it.
-    g.setColour(juce::Colour(0xffff8c28));
+    g.setColour(juce::Colours::white);
     g.setFont(20.0f);
     g.drawText(sg::loop_mode_name(voice.loop_mode), 18, 130, 280, 28,
                juce::Justification::centred, false);
     if (engine_.auto_record.load()) {
-        g.setColour(juce::Colour(0xffef4444));
+        g.setColour(juce::Colour(0xffff4500));
         g.setFont(12.0f);
         g.drawText("REC AUTO", 230, 104, 78, 14, juce::Justification::centredRight, false);
     }
@@ -1380,7 +1510,7 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     const int armed = engine_.lock_step.load(std::memory_order_relaxed);
     const auto lock_ap = engine_.current_lock_param();
     const juce::Colour lock_col(sg::auto_param_argb(lock_ap));
-    const juce::Colour note_col(0xffef4444); // default note color when no lock
+    const juce::Colour note_col(0xffffffff); // FUI: notes white; orange reserved for REC/FX
     const auto shape = engine_.current_lock_shape();
 
     // Soft B1–B3 = lock shapes over brace (brace/zoom stay on knobs).
@@ -1401,13 +1531,20 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     const unsigned brace_a = pad.clip.safe_loop_start();
     const unsigned brace_b = pad.clip.safe_loop_end();
 
-    // Blue lock bar above notes: specific param label + large value.
-    // Drop tiny unreadable P1/P2/tempo clutter (Ash).
-    g.setColour(juce::Colour(0xff152538));
-    g.fillRoundedRectangle(8.f, 32.f, 304.f, 22.f, 3.f);
-    g.setColour(juce::Colour(0xffef4444));
-    g.fillRoundedRectangle(10.f, 35.f, 40.f, 16.f, 3.f);
-    g.setColour(juce::Colour(0xffe8eef8));
+    // FUI lock bar: white on black; SEQ chip orange only if REC (Ash).
+    g.setColour(juce::Colours::black);
+    g.fillRect(8, 32, 304, 22);
+    g.setColour(juce::Colours::white);
+    g.drawRect(8, 32, 304, 22, 1);
+    if (engine_.auto_record.load()) {
+        g.setColour(juce::Colour(0xffff4500));
+        g.fillRect(10, 35, 40, 16);
+        g.setColour(juce::Colours::black);
+    } else {
+        g.setColour(juce::Colours::white);
+        g.drawRect(10, 35, 40, 16, 1);
+        g.setColour(juce::Colours::white);
+    }
     g.setFont(11.0f);
     g.drawText("SEQ", 10, 35, 40, 16, juce::Justification::centred, false);
 
@@ -1417,19 +1554,29 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     char lock_val[32];
     sg::format_auto_param_value(lock_val, sizeof(lock_val), lock_ap, lock_v);
 
-    g.setColour(lock_col); // amp family = yellow
-    g.setFont(13.0f);
-    g.drawText(sg::auto_param_lock_label(lock_ap), 56, 33, 148, 20,
-               juce::Justification::centredLeft, false);
-    g.setColour(juce::Colour(0xffe8eef8));
-    g.setFont(18.0f);
-    g.drawText(lock_val, 200, 32, 108, 22, juce::Justification::centredRight, false);
+    // Shift held: large param name next to SEQ so selection is obvious (Ash).
+    // Value lives on K2 label while Shift; brace labels return on release.
+    if (shift_locks) {
+        g.setColour(lock_col);
+        g.setFont(18.0f);
+        g.drawText(sg::auto_param_lock_label(lock_ap), 56, 32, 250, 22,
+                   juce::Justification::centredLeft, false);
+    } else {
+        g.setColour(lock_col);
+        g.setFont(13.0f);
+        g.drawText(sg::auto_param_lock_label(lock_ap), 56, 33, 148, 20,
+                   juce::Justification::centredLeft, false);
+        g.setColour(juce::Colours::white);
+        g.setFont(18.0f);
+        g.drawText(lock_val, 200, 32, 108, 22, juce::Justification::centredRight, false);
+    }
 
-    // Kill tiny white help between knobs and grid — expand lane into that space.
     const int lane_y = 56;
     const int lane_h = 134;
-    g.setColour(juce::Colour(0xff0c121c));
+    g.setColour(juce::Colours::black);
     g.fillRect(8, lane_y, 304, lane_h);
+    g.setColour(juce::Colours::white);
+    g.drawRect(8, lane_y, 304, lane_h, 1);
     const float step_w = 304.f / float(std::max(1u, show));
     const int slot_h = lane_h - 12;
     for (unsigned i = 0; i < show; ++i) {
@@ -1442,26 +1589,24 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
         const bool play = pad.clip.playing && play_step == abs;
         const bool is_armed = armed >= 0 && abs == unsigned(armed);
         const bool has_this_lock = st.has_auto(lock_ap);
-        juce::Colour fill = in_br ? juce::Colour(0xff1a2230) : juce::Colour(0xff10161e);
+        juce::Colour fill = in_br ? juce::Colour(0xff1a1a1a) : juce::Colour(0xff0a0a0a);
         int bar_h = on ? slot_h : 4;
-        if (shift_locks) {
-            // Graphical lock editor: bar height = selected param level.
+        // Lock curves stay drawn on notes without Shift (Ash). Shift only edits.
+        if (has_this_lock) {
             const float unit = sg::auto_param_to_unit(
                 lock_ap, sg::seq_step_auto_value(st, lock_ap, pad.voice));
             bar_h = std::max(3, int(float(slot_h) * std::clamp(unit, 0.05f, 1.f)));
-            if (has_this_lock) fill = lock_col;
-            else if (on) fill = note_col; // default note color when no lock
-            else fill = lock_col.withMultipliedAlpha(in_br ? 0.35f : 0.18f);
-        } else {
+            fill = lock_col;
+        } else if (shift_locks) {
+            const float unit = sg::auto_param_to_unit(
+                lock_ap, sg::seq_step_auto_value(st, lock_ap, pad.voice));
+            bar_h = std::max(3, int(float(slot_h) * std::clamp(unit, 0.05f, 1.f)));
             if (on) fill = note_col;
-            else if (has_this_lock) {
-                const float unit = sg::auto_param_to_unit(
-                    lock_ap, sg::seq_step_auto_value(st, lock_ap, pad.voice));
-                bar_h = std::max(3, int(float(slot_h) * std::clamp(unit, 0.05f, 1.f)));
-                fill = lock_col.withMultipliedAlpha(0.55f);
-            }
+            else fill = lock_col.withMultipliedAlpha(in_br ? 0.35f : 0.18f);
+        } else if (on) {
+            fill = note_col;
         }
-        if (play) fill = juce::Colour(0xfff5d000); // playhead yellow
+        if (play) fill = juce::Colour(0xffffffff); // playhead white (FUI)
         const int bx = 8 + int(i * step_w) + 1;
         const int bw = std::max(2, int(step_w) - 2);
         const int by = lane_y + 6 + (slot_h - bar_h);
@@ -1475,14 +1620,15 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
             g.drawRect(8 + int(i * step_w), lane_y + 3, std::max(3, int(step_w)), lane_h - 6, 2);
         }
     }
+    // SEQ loop brace: start green, end red (Ash).
     if (brace_a >= unsigned(view) && brace_a < unsigned(view) + show) {
         int x = 8 + int(float(brace_a - unsigned(view)) * step_w);
-        g.setColour(juce::Colour(0xff3b82f6));
+        g.setColour(juce::Colour(sg::k_marker_start_argb));
         g.drawVerticalLine(x, float(lane_y), float(lane_y + lane_h));
     }
     if (brace_b >= unsigned(view) && brace_b < unsigned(view) + show) {
         int x = 8 + int(float(brace_b - unsigned(view) + 1) * step_w) - 1;
-        g.setColour(juce::Colour(0xff3b82f6));
+        g.setColour(juce::Colour(sg::k_marker_end_argb));
         g.drawVerticalLine(x, float(lane_y), float(lane_y + lane_h));
     }
 
@@ -1493,9 +1639,16 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     }
 
     char k1[40], k2[40], k3[40];
-    std::snprintf(k1, sizeof(k1), "BraceStart %u", brace_a + 1);
-    std::snprintf(k2, sizeof(k2), "BraceEnd %u", brace_b + 1);
-    std::snprintf(k3, sizeof(k3), "Zoom %d", zoom);
+    if (shift_locks) {
+        // Shift: K1 = PARAM SELECT, K2 = value, K3 = ROTATE (Ash).
+        std::snprintf(k1, sizeof(k1), "PARAM\nSELECT");
+        std::snprintf(k2, sizeof(k2), "%s", lock_val);
+        std::snprintf(k3, sizeof(k3), "ROTATE");
+    } else {
+        std::snprintf(k1, sizeof(k1), "BraceStart %u", brace_a + 1);
+        std::snprintf(k2, sizeof(k2), "BraceEnd %u", brace_b + 1);
+        std::snprintf(k3, sizeof(k3), "Zoom %d", zoom);
+    }
     draw_knob_strip(g, k1, k2, k3);
 }
 
@@ -1598,14 +1751,17 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
     case sg::PadPage::Chop:
         std::snprintf(k1, sizeof(k1), "ST\n%.2f", double(voice.start));
         std::snprintf(k2, sizeof(k2), "EN\n%.2f", double(voice.end));
-        std::snprintf(k3, sizeof(k3), "LOOP\n%s", sg::loop_mode_name(voice.loop_mode));
+        std::snprintf(k3, sizeof(k3), "EQ\n%u",
+                      pad.chop_count >= 2 ? pad.chop_count : 0u);
         break;
     case sg::PadPage::Trim:
     default:
+        // Shift: zoom start / zoom end only — no zoom-level knob (Ash).
         if (shift) {
             std::snprintf(k1, sizeof(k1), "ZS\n%.0f%%", double(pad.zoom_start * 100.f));
             std::snprintf(k2, sizeof(k2), "ZE\n%.0f%%", double(pad.zoom_end * 100.f));
-            std::snprintf(k3, sizeof(k3), "ZL\n%.0f%%", double(pad.zoom_loop * 100.f));
+            std::snprintf(k3, sizeof(k3), "LP\n%.2f%s", double(voice.loop_point),
+                          engine_.loop_lock.load() ? "*" : "");
         } else {
             std::snprintf(k1, sizeof(k1), "ST\n%.2f", double(voice.start));
             std::snprintf(k2, sizeof(k2), "EN\n%.2f", double(voice.end));
@@ -1802,10 +1958,10 @@ void SampleGlitchApp::draw_pad_fx(juce::Graphics& g) {
         for (int i = 0; i < int(sg::InsertFx::Count); ++i) {
             const int y = 76 + i * 12;
             if (y > 160) break;
-            g.setColour(i == cat ? juce::Colours::black : juce::Colours::white);
-            if (i == cat) g.fillRect(168, y, 140, 12);
-            g.setColour(i == cat ? juce::Colours::white : juce::Colours::white);
             if (i == cat) {
+                // FX highlight — orange-red on black (never black-on-black) (Ash).
+                g.setColour(juce::Colour(0xffff4500));
+                g.fillRect(168, y, 140, 12);
                 g.setColour(juce::Colours::black);
                 g.drawText(sg::insert_fx_name(sg::InsertFx(i)), 170, y, 136, 12,
                            juce::Justification::centredLeft, false);
@@ -1888,29 +2044,57 @@ void SampleGlitchApp::draw_tempo_overlay(juce::Graphics& g) {
                24, 128, 272, 20, juce::Justification::centred, false);
 }
 
+void SampleGlitchApp::draw_confirm_overlay(juce::Graphics& g) {
+    // Half-size tempo-style toast after Shift+pad commits; ~1.5s then gone (Ash).
+    const uint64_t set_ns = engine_.confirm_ns.load();
+    if (set_ns == 0) return;
+    const auto now_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    constexpr uint64_t k_flash_ns = 1500ull * 1000ull * 1000ull;
+    if (now_ns < set_ns || now_ns - set_ns > k_flash_ns) {
+        engine_.confirm_ns.store(0);
+        return;
+    }
+    if (engine_.confirm_text[0] == '\0') return;
+    // ~half of tempo overlay (272×90 → 200×48), faded fill, no alert border.
+    constexpr float w = 200.f, h = 48.f;
+    const float x = (320.f - w) * 0.5f;
+    const float y = 96.f;
+    g.setColour(juce::Colour(0x990a0e14));
+    g.fillRoundedRectangle(x, y, w, h, 5.f);
+    g.setColour(juce::Colours::white);
+    g.setFont(16.0f);
+    g.drawText(engine_.confirm_text.data(), int(x), int(y), int(w), int(h),
+               juce::Justification::centred, false);
+}
+
 void SampleGlitchApp::draw(juce::Graphics& g) {
     try {
         if (!font_) font_ = load_typeface();
         auto page = sg::PadPage(engine_.page.load());
+        // FUI: bright white on black across SAMPLE/SEQ/Pad FX (Ash ui-refs).
+        g.fillAll(juce::Colours::black);
         if (page == sg::PadPage::PadFx) {
             draw_pad_fx(g);
+        } else if (page == sg::PadPage::Browser) {
+            draw_browser(g);
+        } else if (page == sg::PadPage::Global) {
+            draw_global(g);
+        } else if (page == sg::PadPage::Project) {
+            draw_project(g);
+        } else if (engine_.in_seq_mode() || page == sg::PadPage::Sequencer) {
+            draw_seq_mode(g);
         } else {
-            // Cool charcoal — clear reds/greens/oranges/yellows/blues (no brown/pink).
-            g.fillAll(juce::Colour(0xff0a0e14));
-            if (page == sg::PadPage::Browser) draw_browser(g);
-            else if (page == sg::PadPage::Global) draw_global(g);
-            else if (page == sg::PadPage::Project) draw_project(g);
-            else if (engine_.in_seq_mode() || page == sg::PadPage::Sequencer) draw_seq_mode(g);
-            else draw_sample_mode(g);
+            draw_sample_mode(g);
         }
         draw_tempo_overlay(g); // any mode
-        // Top flash last so it sits above the graphic without covering mid content.
+        draw_confirm_overlay(g);
         draw_cleared_banner(g);
     } catch (const std::exception& e) {
-        g.fillAll(juce::Colour(0xff0a0e14));
-        g.setColour(juce::Colour(0xffef4444));
+        g.fillAll(juce::Colours::black);
+        g.setColour(juce::Colour(0xffff4500));
         g.drawSingleLineText(juce::String("draw err: ") + e.what(), 8, 24);
     } catch (...) {
-        g.fillAll(juce::Colour(0xff0a0e14));
+        g.fillAll(juce::Colours::black);
     }
 }

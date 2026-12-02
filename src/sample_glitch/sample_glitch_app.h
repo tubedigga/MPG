@@ -53,6 +53,7 @@ private:
     void draw_project(juce::Graphics& g);
     void draw_pad_fx(juce::Graphics& g); // Pad FX insert editor (FUI white-on-black)
     void draw_tempo_overlay(juce::Graphics& g); // Tap Tempo mid latch (any mode)
+    void draw_confirm_overlay(juce::Graphics& g); // Shift+pad commit toast (~1.5s)
     void draw_waveform(juce::Graphics& g, int x, int y, int w, int h);
 
     sg::Engine engine_;
@@ -70,6 +71,7 @@ private:
     bool mute_held_ = false;
     // SEQ Shift lock session: block accidental Sample Select → browser.
     bool seq_shift_locks_ = false;
+    int seq_shift_k3_last_ = -1; // Shift+K3 rotate: last MIDI for detent steps
     // Pad note-on debounce — hardware sometimes double-fires a single hit.
     int last_pad_note_ = -1;
     uint64_t last_pad_note_ns_ = 0;

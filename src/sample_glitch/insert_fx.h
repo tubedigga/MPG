@@ -118,14 +118,25 @@ struct InsertChain {
             break;
         }
         case InsertFx::Reverb: {
-            // Four cheap comb-ish feedbacks (glitchy room, not a studio verb).
-            const float fb = 0.55f + p2 * 0.35f;
-            const float damp = 0.2f + p3 * 0.7f;
-            rvb_a = damp * rvb_a + (1.f - damp) * (x + rvb_d * fb * 0.7f);
-            rvb_b = damp * rvb_b + (1.f - damp) * (x + rvb_a * fb);
-            rvb_c = damp * rvb_c + (1.f - damp) * (x + rvb_b * fb * 0.85f);
-            rvb_d = damp * rvb_d + (1.f - damp) * (x + rvb_c * fb * 0.6f);
-            wet = 0.25f * (rvb_a + rvb_b + rvb_c + rvb_d);
+            // Multi-tap delay + damped feedback — must be audible (Ash: was silent).
+            // SIZE = room (tap spacing / feedback); DAMP = HF absorb on the return.
+            const float size = p2;
+            const float damp = 0.15f + p3 * 0.8f;
+            const float fb = 0.42f + size * 0.45f;
+            const unsigned d1 = 900u + unsigned(size * 1800.f);
+            const unsigned d2 = 1400u + unsigned(size * 2600.f);
+            const unsigned d3 = 2100u + unsigned(size * 3600.f);
+            const unsigned d4 = 2900u + unsigned(size * 4800.f);
+            auto tap = [&](unsigned d) {
+                return delay_buf[(delay_wr + k_delay_len - (d % (k_delay_len - 1u) + 1u))
+                                 % k_delay_len];
+            };
+            const float sum = 0.28f * (tap(d1) + tap(d2) + tap(d3) + tap(d4));
+            // One-pole damp on the return so SIZE/DAMP are hearable.
+            rvb_a += (1.f - damp) * (sum - rvb_a);
+            wet = rvb_a * 1.35f; // slight makeup so mid MIX is clearly wet
+            delay_buf[delay_wr] = x + wet * fb;
+            delay_wr = (delay_wr + 1u) % k_delay_len;
             break;
         }
         case InsertFx::Crush: {
