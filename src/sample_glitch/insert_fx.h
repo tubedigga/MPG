@@ -118,11 +118,17 @@ struct InsertChain {
             break;
         }
         case InsertFx::Reverb: {
-            // Multi-tap delay + damped feedback — must be audible (Ash: was silent).
-            // SIZE = room (tap spacing / feedback); DAMP = HF absorb on the return.
+            // Multi-tap delay + damped feedback. Cheap metallic ring — keep it.
+            // SIZE = tap spacing / feedback; DAMP = HF absorb on the return.
+            // Coherent loop gain is 1.512*fb (4 taps * 0.28 * 1.35 makeup).
+            // Uncapped fb reaches 0.87 at full Size (loop ~ 1.32): the delay
+            // line runs away to Inf, the one-pole becomes NaN, and full mix
+            // stays silent. Cap feedback under unity. Tap times still follow Size.
             const float size = p2;
             const float damp = 0.15f + p3 * 0.8f;
-            const float fb = 0.42f + size * 0.45f;
+            constexpr float k_makeup = 1.35f;
+            constexpr float k_coherent = 0.28f * 4.f * k_makeup; // 1.512
+            const float fb = std::min(0.42f + size * 0.45f, 0.90f / k_coherent);
             const unsigned d1 = 900u + unsigned(size * 1800.f);
             const unsigned d2 = 1400u + unsigned(size * 2600.f);
             const unsigned d3 = 2100u + unsigned(size * 3600.f);
@@ -134,7 +140,7 @@ struct InsertChain {
             const float sum = 0.28f * (tap(d1) + tap(d2) + tap(d3) + tap(d4));
             // One-pole damp on the return so SIZE/DAMP are hearable.
             rvb_a += (1.f - damp) * (sum - rvb_a);
-            wet = rvb_a * 1.35f; // slight makeup so mid MIX is clearly wet
+            wet = rvb_a * k_makeup; // slight makeup so mid MIX is clearly wet
             delay_buf[delay_wr] = x + wet * fb;
             delay_wr = (delay_wr + 1u) % k_delay_len;
             break;

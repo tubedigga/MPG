@@ -920,6 +920,71 @@ int main() {
         }
         assert(energy > 1.f); // reverb must leave a tail (was silent)
 
+        // Full mix + positive Size must stay audible. Feedback used to exceed
+        // unity (coherent gain 1.512*fb), the delay line ran away to NaN, and
+        // the pad went silent. Sweep Size, including full, at every damp.
+        {
+            uint32_t rng = 3u;
+            for (float size : {0.25f, 0.5f, 0.75f, 1.f}) {
+                for (float damp : {0.f, 0.25f, 1.f}) {
+                    sg::InsertChain c;
+                    sg::InsertSlot s {};
+                    s.type = sg::InsertFx::Reverb;
+                    s.a = 1.f;
+                    s.b = size;
+                    s.c = damp;
+                    double during = 0.0, tail = 0.0, peak = 0.0;
+                    int zc = 0;
+                    float prev = 0.f;
+                    constexpr int N = 44100 * 3;
+                    constexpr int tail_n = 44100;
+                    for (int i = 0; i < N + tail_n; ++i) {
+                        float x = 0.f;
+                        if (i < N) {
+                            rng = rng * 1664525u + 1013904223u;
+                            x = ((((rng >> 8) & 0xffff) / 32768.f) - 1.f) * 0.35f;
+                        }
+                        const float y = c.process_slot(x, s, 44100);
+                        assert(std::isfinite(y));
+                        const double a = std::fabs(y);
+                        if (a > peak) peak = a;
+                        if (i < N) during += a;
+                        else tail += a;
+                        if (i > N && i < N + 8000 && prev * y < 0.f) ++zc;
+                        prev = y;
+                    }
+                    assert(during / N > 0.01); // still audible while the pad plays
+                    assert(peak < 2.0);        // feedback must not run away
+                    assert(tail > 50.0);       // cheap ring still decays out
+                    if (size >= 1.f) assert(zc > 100);
+                }
+            }
+        }
+
+        // Same case through the host render path: looped pad, mix full, Size full.
+        {
+            Engine rv;
+            rv.audio_opened(44100);
+            rv.service_loads();
+            rv.clock.set_running(false);
+            auto& pad = rv.pads[0];
+            pad.clip.playing = false;
+            pad.voice.loop_mode = sg::LoopMode::Forward;
+            pad.voice.filter_mode = sg::FilterEnvMode::Off;
+            pad.voice.filter_base = 1.f;
+            pad.voice.filter_reso = 0.f;
+            pad.voice.amp_sustain = 1.f;
+            pad.inserts[0].type = sg::InsertFx::Reverb;
+            pad.inserts[0].a = 1.f;
+            pad.inserts[0].b = 1.f;
+            pad.inserts[0].c = 0.25f;
+            for (unsigned i = 1; i < sg::k_insert_slots; ++i)
+                pad.inserts[i].type = sg::InsertFx::Off;
+            rv.pad_press_sample(0, 1.f);
+            const float peak = render_peak(rv, 44100 * 3);
+            assert(peak > 0.05f);
+        }
+
         Engine ed;
         ed.audio_opened(44100);
         ed.service_loads();
