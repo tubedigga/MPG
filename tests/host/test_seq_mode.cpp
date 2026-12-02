@@ -271,9 +271,15 @@ int main() {
         assert(sounding == 1);
         assert(live.pads[0].clip.playing);
 
-        // Soft columns: B1 Trim/Mix/Env · B2 Tune only · B3 Filter/FiltEnv.
+        // Soft columns: B1 Trim/Mix/Send/Amp · B2 Tune only · B3 Filter/FiltEnv.
+        assert(sg::sample_soft_column_len(0) == 4u);
+        assert(sg::sample_soft_column_page(0, 2) == SampleSub::Sends);
+        assert(sg::page_for_sample_sub(SampleSub::Sends) == PadPage::Sends);
         live.apply_sample_soft(0); // already on col0 Trim → cycle to Mix
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Mix);
+        live.apply_sample_soft(0); // Mix → Send
+        assert(SampleSub(live.sample_sub.load()) == SampleSub::Sends);
+        assert(sg::PadPage(live.page.load()) == PadPage::Sends);
         live.apply_sample_soft(0);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Env);
         live.apply_sample_soft(1); // switch to Tune
@@ -347,13 +353,15 @@ int main() {
         // Without a card, default_folder may be empty — still opens browser page.
     }
 
-    // Soft column chips: labeled page + three-dot cues.
+    // Soft column chips: labeled page + dot cues (B1 has four pages).
     {
         char chip[24];
         sg::format_sample_column_chip(chip, sizeof(chip), 0, 0);
         assert(std::string(chip).find("TRIM") != std::string::npos);
         assert(std::string(chip).find('*') != std::string::npos);
         sg::format_sample_column_chip(chip, sizeof(chip), 0, 2);
+        assert(std::string(chip).find("SEND") != std::string::npos);
+        sg::format_sample_column_chip(chip, sizeof(chip), 0, 3);
         assert(std::string(chip).find("AMP") != std::string::npos);
         sg::format_sample_column_chip(chip, sizeof(chip), 1, 0);
         assert(std::string(chip).find("TUNE") != std::string::npos);
@@ -2052,6 +2060,103 @@ int main() {
         assert(std::fabs(sg::brace_transport_fraction(
                    bar.clock.sample_pos(), bar.clock.samples_per_beat(),
                    bar.focus().clip.brace_length()) - frozen) < 1e-6f);
+    }
+
+    // Mix delay/reverb are send levels into one shared FX per send.
+    // Send at 0 adds nothing. Send above 0 leaves a wet tail after the hit.
+    {
+        const float step = 1.f / float(sg::k_insert_fx_catalog_count - 1);
+        assert(sg::send_type_from_unit(0.f) == sg::InsertFx::Off);
+        assert(sg::send_type_from_unit(1.f) == sg::InsertFx::Ring);
+        assert(sg::send_type_from_unit(step) == sg::InsertFx::Delay);
+        assert(sg::send_type_from_unit(2.f * step) == sg::InsertFx::Reverb);
+        assert(sg::send_type_from_unit(3.f * step) == sg::InsertFx::Sample);
+
+        auto prep = []() {
+            auto e = std::make_unique<Engine>();
+            e->audio_opened(44100);
+            e->service_loads();
+            e->clock.set_running(false);
+            auto& pad = e->pads[0];
+            pad.level = 1.f;
+            pad.voice.level = 1.f;
+            pad.voice.start = 0.f;
+            pad.voice.end = 0.08f; // short loud hit, then silence for the tail
+            pad.voice.loop_mode = sg::LoopMode::OneShot;
+            pad.voice.filter_mode = sg::FilterEnvMode::Off;
+            pad.voice.filter_base = 1.f;
+            pad.voice.filter_reso = 0.f;
+            pad.voice.delay_mix = 0.f;
+            pad.voice.reverb_mix = 0.f;
+            for (auto& s : pad.inserts) s.type = sg::InsertFx::Off;
+            assert(e->sends[0].type_now() == sg::InsertFx::Delay);
+            assert(e->sends[1].type_now() == sg::InsertFx::Reverb);
+            return e;
+        };
+        auto render_mono = [](Engine& e, unsigned n) {
+            std::vector<float> out(n);
+            std::vector<float> buf(256);
+            unsigned got = 0;
+            while (got < n) {
+                const unsigned c = std::min(128u, n - got);
+                e.render(buf.data(), c);
+                for (unsigned i = 0; i < c; ++i) {
+                    assert(std::isfinite(buf[2 * i]));
+                    out[got + i] = buf[2 * i];
+                }
+                got += c;
+            }
+            return out;
+        };
+        auto abs_sum = [](const std::vector<float>& x, unsigned a, unsigned b) {
+            double s = 0.0;
+            for (unsigned i = a; i < b && i < x.size(); ++i) s += std::fabs(x[i]);
+            return s;
+        };
+
+        auto dry_e = prep();
+        dry_e->pad_press_sample(0, 1.f);
+        const auto dry = render_mono(*dry_e, 22000);
+        // Hit itself is audible; the later window is after the short sample.
+        assert(abs_sum(dry, 0, 2000) > 1.0);
+        assert(abs_sum(dry, 6000, 20000) < 1e-4);
+
+        auto both = prep();
+        both->pads[0].voice.delay_mix = 0.85f;
+        both->pads[0].voice.reverb_mix = 0.85f;
+        both->pad_press_sample(0, 1.f);
+        const auto wet = render_mono(*both, 22000);
+        assert(abs_sum(wet, 6000, 20000) > 2.0);
+
+        auto dly = prep();
+        dly->pads[0].voice.delay_mix = 0.9f;
+        dly->pads[0].voice.reverb_mix = 0.f;
+        dly->pad_press_sample(0, 1.f);
+        const auto delay_only = render_mono(*dly, 22000);
+        assert(abs_sum(delay_only, 12000, 18000) > 2.0);
+
+        auto rvb = prep();
+        rvb->pads[0].voice.delay_mix = 0.f;
+        rvb->pads[0].voice.reverb_mix = 0.9f;
+        rvb->pad_press_sample(0, 1.f);
+        const auto reverb_only = render_mono(*rvb, 22000);
+        assert(abs_sum(reverb_only, 6000, 20000) > 2.0);
+
+        // Send slot is not hard-wired: send 1 can be Drive from the insert catalog.
+        auto driven = prep();
+        driven->sends[0].set_type(sg::InsertFx::Drive);
+        driven->sends[1].set_type(sg::InsertFx::Off);
+        driven->sends[0].prime();
+        driven->sends[1].prime();
+        driven->pads[0].voice.delay_mix = 1.f;
+        driven->pads[0].voice.reverb_mix = 0.f;
+        driven->pad_press_sample(0, 1.f);
+        const auto drive = render_mono(*driven, 4000);
+        double diff = 0.0;
+        for (unsigned i = 0; i < drive.size() && i < dry.size(); ++i)
+            diff += std::fabs(drive[i] - dry[i]);
+        assert(diff > 1.0);
+        assert(driven->sends[0].type_now() == sg::InsertFx::Drive);
     }
 
     std::cout << "OK test_seq_mode\n";

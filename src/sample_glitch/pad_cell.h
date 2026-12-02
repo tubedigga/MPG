@@ -33,7 +33,7 @@ enum class LaunchMode : uint8_t { Toggle, Gate, OneShot }; // Toggle == clip
 enum class PrimaryMode : uint8_t { Sample, Seq };
 
 // Stock-aligned SAMPLE soft columns (B1/B2/B3 each cycle their own pages):
-//   B1: Trim → Mix → AmpEnv
+//   B1: Trim → Mix → Send → AmpEnv
 //   B2: Tune only (Play + Pitch Env pages dropped — Ash; Shift on Tune = pitch env)
 //   B3: Filter → FiltEnv
 // CHOP hardware button toggles Chop (replaces Trim knobs, stock-style).
@@ -47,6 +47,7 @@ enum class SampleSub : uint8_t {
     Filter,
     FiltEnv,
     Chop,
+    Sends, // page after Mix — shared send 1 / send 2 editor
 };
 
 // Seq tool state while Shift held (Lock = param edit). Soft B1–B3 = lock shapes.
@@ -91,6 +92,7 @@ enum class PadPage : uint8_t {
     Global,
     Project,
     PadFx, // Pad FX button — per-pad insert editor (Ash)
+    Sends, // after Mix — edit the two shared sends
     // Legacy aliases.
     Perform = Trim,
     SampleEdit = Envs,
@@ -123,6 +125,7 @@ inline const char* sample_sub_label(SampleSub s) {
     case SampleSub::Filter: return "FILTER";
     case SampleSub::FiltEnv: return "FILT ENV";
     case SampleSub::Chop: return "CHOP";
+    case SampleSub::Sends: return "SEND";
     }
     return "?";
 }
@@ -139,6 +142,7 @@ inline const char* sample_soft_chip(SampleSub s) {
     case SampleSub::Filter: return "FILTER";
     case SampleSub::FiltEnv: return "FENV";
     case SampleSub::Chop: return "CHOP";
+    case SampleSub::Sends: return "SEND";
     }
     return "?";
 }
@@ -164,6 +168,7 @@ inline PadPage page_for_sample_sub(SampleSub s) {
     case SampleSub::Filter: return PadPage::Filter;
     case SampleSub::FiltEnv: return PadPage::FiltEnv;
     case SampleSub::Chop: return PadPage::Chop;
+    case SampleSub::Sends: return PadPage::Sends;
     }
     return PadPage::Trim;
 }
@@ -184,40 +189,44 @@ inline const char* page_label(PadPage page) {
     case PadPage::Global: return "GLOBAL";
     case PadPage::Project: return "PROJECT";
     case PadPage::PadFx: return "PAD FX";
+    case PadPage::Sends: return "SEND";
     }
     return "?";
 }
 
 // Stock: each soft button cycles its own column independently.
 inline SampleSub sample_soft_column_page(unsigned soft_index, unsigned step) {
-    static constexpr SampleSub col0[] = {SampleSub::Trim, SampleSub::Mix, SampleSub::Env};
+    static constexpr SampleSub col0[] = {
+        SampleSub::Trim, SampleSub::Mix, SampleSub::Sends, SampleSub::Env};
     static constexpr SampleSub col1[] = {SampleSub::Pitch};
     static constexpr SampleSub col2[] = {SampleSub::Filter, SampleSub::FiltEnv};
     soft_index = std::min(soft_index, 2u);
-    if (soft_index == 0) return col0[step % 3u];
+    if (soft_index == 0) return col0[step % 4u];
     if (soft_index == 1) return col1[0];
     return col2[step % 2u];
 }
 
 inline unsigned sample_soft_column_len(unsigned soft_index) {
     soft_index = std::min(soft_index, 2u);
-    if (soft_index == 0) return 3u;
+    if (soft_index == 0) return 4u; // Trim / Mix / Send / Amp
     if (soft_index == 1) return 1u; // Tune only
     return 2u; // Filter/FiltEnv
 }
 
-// Stock-style column chip: page name + three-dot cue for which subpage is active.
-// Example: "TRIM\n*.."  "MIX\n.*."  "AMP\n..*"  (B2 three slots; B3 two: "*. " / ".* ").
+// Stock-style column chip: page name + dot cue for which subpage is active.
+// Three dots on B2/B3. B1 has four pages (Trim/Mix/Send/Amp): "*..." "..*." 
 inline void format_sample_column_chip(char* out, size_t n, unsigned soft_index, unsigned step) {
     soft_index = std::min(soft_index, 2u);
     const unsigned len = sample_soft_column_len(soft_index);
     const unsigned idx = len ? (step % len) : 0u;
     const SampleSub page = sample_soft_column_page(soft_index, idx);
-    char dots[4] = {' ', ' ', ' ', '\0'};
-    for (unsigned i = 0; i < 3; ++i) {
+    const unsigned slots = std::min(4u, std::max(3u, len));
+    char dots[5] = {' ', ' ', ' ', ' ', '\0'};
+    for (unsigned i = 0; i < slots; ++i) {
         if (i >= len) dots[i] = ' ';
         else dots[i] = (i == idx) ? '*' : '.';
     }
+    dots[slots] = '\0';
     std::snprintf(out, n, "%s\n%s", sample_soft_chip(page), dots);
 }
 
@@ -746,7 +755,8 @@ inline PadPage cycle_focus_page(PadPage page) {
     case PadPage::Chop: return PadPage::Envs;
     case PadPage::Envs: return PadPage::Sequencer;
     case PadPage::Filter: return PadPage::Chop;
-    case PadPage::Mix: return PadPage::Envs;
+    case PadPage::Mix: return PadPage::Sends;
+    case PadPage::Sends: return PadPage::Envs;
     case PadPage::Launch: return PadPage::Filter;
     case PadPage::FiltEnv: return PadPage::Chop;
     default: return PadPage::Sequencer;
@@ -1018,7 +1028,10 @@ struct PadCell {
         trigger_audition(velocity, host_sr, true);
     }
 
-    float render_voices(unsigned host_sr = 44100) {
+    // send_a / send_b are post-fader, post-insert taps (nullptr = ignore).
+    // Browser preview stays dry and does not feed the sends.
+    float render_voices(unsigned host_sr = 44100, float* send_a = nullptr,
+                        float* send_b = nullptr) {
         float pad_sum = 0.f;
         for (unsigned i = 0; i < k_max_voices; ++i) {
             if (voices[i].active()) pad_sum += voices[i].process();
@@ -1029,6 +1042,13 @@ struct PadCell {
         if (audio_muted.load(std::memory_order_relaxed) && !browser_preview_)
             pad_sum = 0.f;
         pad_sum = fx_chain.process(pad_sum, inserts, host_sr);
+        // Mix K2/K3 = send amount into the two shared returns. Level stays pad.level.
+        const float tap_a = browser_preview_ ? 0.f
+            : pad_sum * std::clamp(voice.delay_mix, 0.f, 1.f);
+        const float tap_b = browser_preview_ ? 0.f
+            : pad_sum * std::clamp(voice.reverb_mix, 0.f, 1.f);
+        if (send_a) *send_a = tap_a;
+        if (send_b) *send_b = tap_b;
         // Raw preview: no pad level / inserts; live gain from right knob.
         // Own voice — a sequence choke of `voices` does not end it early.
         float preview_sum = 0.f;

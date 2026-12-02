@@ -626,6 +626,30 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         return;
     }
 
+    // Send page (after Mix): K1 type, K2/K3 parameters. Shift edits send 2.
+    // Mix knobs stay the per-pad send amounts — they are not edited here.
+    if (page == sg::PadPage::Sends
+        && (control == SurfaceControl::K1 || control == SurfaceControl::K2
+            || control == SurfaceControl::K3)) {
+        const unsigned which = shift ? 1u : 0u;
+        auto& bus = engine_.sends[which];
+        const float t = input.value / 127.f;
+        const int knob = control == SurfaceControl::K1 ? 0
+            : control == SurfaceControl::K2 ? 1 : 2;
+        if (knob == 0) bus.set_type(sg::send_type_from_unit(t));
+        else if (knob == 1) bus.set_b(t);
+        else bus.set_c(t);
+        const char* na = "—";
+        const char* nb = "—";
+        const char* nc = "—";
+        sg::insert_fx_knob_names(bus.type_now(), na, nb, nc);
+        const char* what = knob == 0 ? sg::insert_fx_name(bus.type_now())
+            : knob == 1 ? nb : nc;
+        (void)na;
+        engine_.set_status(std::string("Send ") + (which ? "2 " : "1 ") + what);
+        return;
+    }
+
     // Stock Shift+K secondaries (Trim zoom S/E only — no zoom-loop knob) (Ash).
     if (!seq_mode && shift && page != sg::PadPage::Global && page != sg::PadPage::PadFx
         && (control == SurfaceControl::K1 || control == SurfaceControl::K2
@@ -836,9 +860,11 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             set_end(t);
             break;
         case sg::PadPage::Mix:
-            // Pan stub — keep level usable via fader; map to delay_mix as secondary texture.
-            voice.delay_mix = t * 0.35f;
+            // Send amount into shared send 1 (default Delay). 0 = dry, 1 = full send.
+            voice.delay_mix = t;
             push_live();
+            engine_.set_status(std::string(sg::insert_fx_name(engine_.sends[0].type_now()))
+                               + " send");
             break;
         case sg::PadPage::Envs:
             voice.amp_decay_ms = 5.f + t * 900.f;
@@ -921,8 +947,11 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             break;
         }
         case sg::PadPage::Mix:
-            voice.reverb_mix = t * 0.4f;
+            // Send amount into shared send 2 (default Reverb).
+            voice.reverb_mix = t;
             push_live();
+            engine_.set_status(std::string(sg::insert_fx_name(engine_.sends[1].type_now()))
+                               + " send");
             break;
         case sg::PadPage::Envs:
             // K3 = Sustain. Release = Shift+K3. Shape = Shift+K1 (env loop independent).
@@ -1409,6 +1438,37 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
             voice = sg::apply_step_locks(pad.voice, pad.clip.steps[step]);
     }
 
+    if (page == sg::PadPage::Sends) {
+        const bool shift = engine_.shift.load();
+        const unsigned active = shift ? 1u : 0u;
+        g.setColour(juce::Colours::black);
+        g.fillRect(8, 48, 304, 140);
+        g.setColour(juce::Colours::white);
+        g.drawRect(8, 48, 304, 140, 1);
+        g.fillRect(8, 48, 4, 140);
+        for (unsigned i = 0; i < 2; ++i) {
+            const int y = 64 + int(i) * 48;
+            const auto ty = engine_.sends[i].type_now();
+            if (i == active) {
+                g.setColour(juce::Colour(0xffff4500));
+                g.fillRect(20, y + 22, 88, 2);
+            }
+            g.setColour(juce::Colours::white);
+            g.setFont(16.0f);
+            char row[48];
+            std::snprintf(row, sizeof(row), "SEND %u", i + 1);
+            g.drawText(row, 20, y, 100, 22, juce::Justification::centredLeft, false);
+            g.setFont(18.0f);
+            g.drawText(sg::insert_fx_name(ty), 130, y, 170, 22,
+                       juce::Justification::centredRight, false);
+        }
+        g.setFont(12.0f);
+        g.setColour(juce::Colours::white);
+        g.drawText(shift ? "Shift — knobs edit send 2" : "Knobs edit send 1  ·  Shift = send 2",
+                   16, 164, 288, 16, juce::Justification::centred, false);
+        return;
+    }
+
     if (page == sg::PadPage::Mix) {
         draw_mixer_vu(g, 8, 78, 304, 110);
         if (engine_.auto_record.load()) {
@@ -1716,6 +1776,8 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
         draw_waveform(g, 8, 48, 304, 48); // Filter page 1 — wave above curve
     } else if (page == sg::PadPage::Mix) {
         draw_waveform(g, 8, 48, 304, 26);
+    } else if (page == sg::PadPage::Sends) {
+        // Send editor owns the middle.
     } else if (page == sg::PadPage::Pitch || page == sg::PadPage::PitchEnv
                || page == sg::PadPage::Launch) {
         // Same band Filter uses above its curve. Pitch-env graph stays in the well.
@@ -1732,9 +1794,28 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
     switch (page) {
     case sg::PadPage::Mix:
         std::snprintf(k1, sizeof(k1), "LVL\n%.2f", double(pad.level));
-        std::snprintf(k2, sizeof(k2), "DLY\n%.2f", double(voice.delay_mix));
-        std::snprintf(k3, sizeof(k3), "RVB\n%.2f", double(voice.reverb_mix));
+        std::snprintf(k2, sizeof(k2), "%s\n%.2f",
+                      sg::insert_fx_chip(engine_.sends[0].type_now()),
+                      double(voice.delay_mix));
+        std::snprintf(k3, sizeof(k3), "%s\n%.2f",
+                      sg::insert_fx_chip(engine_.sends[1].type_now()),
+                      double(voice.reverb_mix));
         break;
+    case sg::PadPage::Sends: {
+        const unsigned which = shift ? 1u : 0u;
+        const auto ty = engine_.sends[which].type_now();
+        const char* na = "—";
+        const char* nb = "—";
+        const char* nc = "—";
+        sg::insert_fx_knob_names(ty, na, nb, nc);
+        std::snprintf(k1, sizeof(k1), "TYPE\n%s", sg::insert_fx_name(ty));
+        std::snprintf(k2, sizeof(k2), "%s\n%.0f%%", nb,
+                      double(engine_.sends[which].b_now() * 100.f));
+        std::snprintf(k3, sizeof(k3), "%s\n%.0f%%", nc,
+                      double(engine_.sends[which].c_now() * 100.f));
+        (void)na;
+        break;
+    }
     case sg::PadPage::Envs:
         if (shift) {
             std::snprintf(k1, sizeof(k1), "ENV\n%s",
