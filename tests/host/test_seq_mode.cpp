@@ -664,6 +664,179 @@ int main() {
         assert(sg::PadPage(fx.page.load()) != sg::PadPage::PadFx);
     }
 
+    // Hold Pad FX + pad: select that pad's FX without launch/stop/retrigger.
+    // Short press still toggles. Bare pad_press still launches. All 16 Bank A pads.
+    // Shift+pad shortcut indices are selects while the button is held (the app
+    // checks pad_fx_hold_selects before the half/double switch).
+    {
+        sg::PadFxHoldGesture open;
+        assert(sg::pad_fx_button_edge(open, false, true)); // short press opens on the down edge
+        assert(open.held);
+        assert(!sg::pad_fx_button_edge(open, true, false)); // release does not close it again
+        assert(!open.held);
+
+        sg::PadFxHoldGesture shut;
+        assert(!sg::pad_fx_button_edge(shut, true, true)); // don't leave on the press
+        assert(shut.held && shut.close_on_release);
+        assert(sg::pad_fx_button_edge(shut, true, false)); // short press closes on release
+        assert(!shut.held && !shut.close_on_release);
+
+        // Already left the page some other way: release must not reopen Pad FX.
+        sg::PadFxHoldGesture left;
+        assert(!sg::pad_fx_button_edge(left, true, true));
+        assert(!sg::pad_fx_button_edge(left, false, false));
+
+        sg::PadFxHoldGesture hold;
+        assert(!sg::pad_fx_button_edge(hold, true, true));
+        for (int pad = 0; pad < int(sg::k_num_pads); ++pad)
+            assert(sg::pad_fx_hold_selects(hold, pad));
+        // Stock Shift+pad pads: 2 half, 3 double, 6 half speed, 7 double speed, 13 trim, 16 project.
+        assert(sg::pad_fx_hold_selects(hold, 1));
+        assert(sg::pad_fx_hold_selects(hold, 2));
+        assert(sg::pad_fx_hold_selects(hold, 5));
+        assert(sg::pad_fx_hold_selects(hold, 6));
+        assert(sg::pad_fx_hold_selects(hold, 12));
+        assert(sg::pad_fx_hold_selects(hold, 15));
+        assert(!sg::pad_fx_hold_selects(hold, -1));
+        assert(!sg::pad_fx_hold_selects(hold, int(sg::k_num_pads)));
+        sg::pad_fx_hold_consumed_pad(hold);
+        assert(!hold.close_on_release);
+        assert(!sg::pad_fx_button_edge(hold, true, false)); // release stays on the new pad
+        assert(!hold.held);
+        for (int pad = 0; pad < int(sg::k_num_pads); ++pad)
+            assert(!sg::pad_fx_hold_selects(hold, pad));
+
+        Engine fx;
+        fx.audio_opened(44100);
+        fx.service_loads();
+        fx.enter_seq_mode();
+        fx.clock.set_running(true);
+        fx.clock.set_global_quant(sg::LaunchQuant::Immediate);
+        assert(sg::pad_fx_button_edge(hold, false, true));
+        fx.enter_pad_fx_page();
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+        assert(fx.in_seq_mode());
+        assert(!sg::pad_fx_button_edge(hold, true, false));
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+
+        fx.pad_press(0, 1.f);
+        fx.pad_press(3, 1.f);
+        assert(fx.pads[0].clip.playing && fx.pads[0].clip_want_on);
+        assert(fx.pads[3].clip.playing && fx.pads[3].clip_want_on);
+        assert(!fx.pads[1].clip.playing);
+        // pad_press focuses the launched pad. The editor page follows that pad,
+        // so put Params on the focused pad before the hold-selects.
+        fx.set_pad_fx_view(sg::PadFxView::Params);
+        assert(fx.focused.load() == 3);
+        assert(fx.focus().fx_view == sg::PadFxView::Params);
+        fx.pads[0].clip.step_index = 4;
+        fx.pads[0].clip.last_tick_step = 3;
+        fx.pads[4].clip.steps[0].on = true;
+        fx.pads[7].inserts[0].type = sg::InsertFx::Delay;
+        fx.pads[7].fx_slot = 2;
+        fx.pads[7].fx_catalog = int(sg::InsertFx::Reverb);
+        fx.pads[7].fx_view = sg::PadFxView::Mixer; // different page until we land on it
+        const unsigned len7 = fx.pads[7].clip.safe_length();
+
+        assert(!sg::pad_fx_button_edge(hold, true, true)); // hold while editor is open
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+        int voices = 0;
+        for (auto& p : fx.pads)
+            for (auto& v : p.voices)
+                if (v.active()) ++voices;
+
+        for (int pad = 0; pad < int(sg::k_num_pads); ++pad) {
+            assert(sg::pad_fx_hold_selects(hold, pad));
+            bool playing[sg::k_num_pads];
+            bool want[sg::k_num_pads];
+            bool held_pad[sg::k_num_pads];
+            unsigned length[sg::k_num_pads];
+            unsigned step[sg::k_num_pads];
+            int last_tick[sg::k_num_pads];
+            for (int i = 0; i < int(sg::k_num_pads); ++i) {
+                playing[i] = fx.pads[i].clip.playing;
+                want[i] = fx.pads[i].clip_want_on;
+                held_pad[i] = fx.pads[i].held;
+                length[i] = fx.pads[i].clip.safe_length();
+                step[i] = fx.pads[i].clip.step_index;
+                last_tick[i] = fx.pads[i].clip.last_tick_step;
+            }
+            const bool note = fx.pads[4].clip.steps[0].on;
+            fx.select_pad_fx(pad);
+            sg::pad_fx_hold_consumed_pad(hold);
+            assert(fx.focused.load() == pad);
+            assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+            assert(fx.in_seq_mode());
+            assert(fx.focus().fx_view == sg::PadFxView::Params);
+            assert(fx.status_text().find("FX") != std::string::npos);
+            assert(fx.pads[7].inserts[0].type == sg::InsertFx::Delay);
+            assert(fx.pads[7].fx_slot == 2);
+            assert(fx.pads[7].fx_catalog == int(sg::InsertFx::Reverb));
+            assert(fx.pads[7].clip.safe_length() == len7);
+            assert(fx.pads[4].clip.steps[0].on == note);
+            for (int i = 0; i < int(sg::k_num_pads); ++i) {
+                assert(fx.pads[i].clip.playing == playing[i]);
+                assert(fx.pads[i].clip_want_on == want[i]);
+                assert(fx.pads[i].held == held_pad[i]);
+                assert(fx.pads[i].clip.safe_length() == length[i]); // no half/double
+                assert(fx.pads[i].clip.step_index == step[i]);
+                assert(fx.pads[i].clip.last_tick_step == last_tick[i]);
+            }
+            if (pad < 7)
+                assert(fx.pads[7].fx_view == sg::PadFxView::Mixer);
+            for (int i = 0; i < pad; ++i)
+                assert(fx.pads[i].fx_view == sg::PadFxView::Params);
+            int voices_after = 0;
+            for (auto& p : fx.pads)
+                for (auto& v : p.voices)
+                    if (v.active()) ++voices_after;
+            assert(voices_after == voices); // no retrigger
+        }
+        assert(!sg::pad_fx_button_edge(hold, true, false)); // release leaves the new pad's FX
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+        assert(fx.focused.load() == int(sg::k_num_pads) - 1);
+        assert(fx.focus().fx_view == sg::PadFxView::Params);
+        assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
+        assert(!fx.pads[1].clip.playing);
+
+        // Bare pad while the editor is open still launches and stops.
+        fx.pad_press(1, 1.f);
+        assert(fx.focused.load() == 1);
+        assert(fx.pads[1].clip.playing && fx.pads[1].clip_want_on);
+        assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
+        fx.pad_press(1, 1.f);
+        assert(!fx.pads[1].clip.playing && !fx.pads[1].clip_want_on);
+        assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
+
+        fx.set_pad_fx_view(sg::PadFxView::Mixer);
+        assert(fx.pads[1].fx_view == sg::PadFxView::Mixer);
+        fx.select_pad_fx(2);
+        assert(fx.focused.load() == 2);
+        assert(fx.focus().fx_view == sg::PadFxView::Mixer);
+        assert(fx.pads[1].fx_view == sg::PadFxView::Mixer);
+        assert(fx.pads[0].clip.playing);
+        fx.set_pad_fx_view(sg::PadFxView::Slots);
+        fx.select_pad_fx(9);
+        assert(fx.focused.load() == 9);
+        assert(fx.focus().fx_view == sg::PadFxView::Slots);
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+        assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
+
+        fx.select_pad_fx(-1);
+        fx.select_pad_fx(int(sg::k_num_pads));
+        assert(fx.focused.load() == 9);
+
+        // Short press still returns to the SEQ screen underneath.
+        sg::PadFxHoldGesture back;
+        assert(!sg::pad_fx_button_edge(back, true, true));
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::PadFx);
+        assert(sg::pad_fx_button_edge(back, true, false));
+        fx.enter_pad_fx_page();
+        assert(fx.in_seq_mode());
+        assert(sg::PadPage(fx.page.load()) == sg::PadPage::Sequencer);
+        assert(fx.pads[0].clip.playing && fx.pads[3].clip.playing);
+    }
+
     // Tap Tempo overlay: latch, wheel / fine, dismiss.
     // Shift+Tap Tempo: metronome confirm + audible click while clock runs (Ash).
     {

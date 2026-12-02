@@ -1149,6 +1149,23 @@ void Engine::enter_filter_page() {
     set_sample_sub(SampleSub::Filter);
 }
 
+void Engine::select_pad_fx(int pad_index) {
+    // Hold Pad FX + pad. Focus only — clip launch, stop, and retrigger stay put.
+    // Keep the slots / params / mixer page the editor was already on.
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    const bool on_fx = PadPage(page.load()) == PadPage::PadFx;
+    const auto view = on_fx ? focus().fx_view : PadFxView::Slots;
+    focused.store(pad_index);
+    auto& p = pads[size_t(pad_index)];
+    p.fx_view = view;
+    if (!on_fx) {
+        pad_fx_return_primary.store(primary.load());
+        pad_fx_return_sample_sub.store(sample_sub.load());
+        page.store(uint8_t(PadPage::PadFx));
+    }
+    set_status(p.name + " FX");
+}
+
 void Engine::enter_pad_fx_page() {
     // Toggle: Pad FX opens insert editor; again returns to prior SAMPLE/SEQ screen.
     if (PadPage(page.load()) == PadPage::PadFx) {

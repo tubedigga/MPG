@@ -228,6 +228,9 @@ public:
     void enter_envs_page();
     void enter_filter_page();
     void enter_pad_fx_page(); // Pad FX button — insert editor (toggle)
+    // Hold Pad FX + pad: focus that pad's inserts. No launch, stop, or retrigger.
+    // Stays on Pad FX and keeps the current slots / params / mixer view.
+    void select_pad_fx(int pad);
     void set_pad_fx_view(PadFxView v);
     void nudge_pad_fx_catalog(int delta);
     void assign_pad_fx_from_catalog(); // wheel click on Slots view
@@ -320,5 +323,42 @@ private:
     float metro_click_amp_ = 0.28f;
     int64_t metro_last_beat_ = -1;
 };
+
+// Hold Pad FX + pad. Mirrors hold SAMPLE / hold SEQ (select, don't trigger),
+// but the button is also a short-press toggle, so a close waits until release.
+// A pad tap during the hold cancels that close and stays on the new pad's FX.
+struct PadFxHoldGesture {
+    bool held = false;
+    bool close_on_release = false;
+};
+
+// Returns true when the caller should run the short-press toggle (enter_pad_fx_page).
+// Opening still happens on the press. Closing happens on release, and only if no
+// pad was chosen and the editor is still up — so the hold can pick a pad first.
+inline bool pad_fx_button_edge(PadFxHoldGesture& g, bool on_pad_fx_page, bool pressed) {
+    g.held = pressed;
+    if (!pressed) {
+        const bool toggle = g.close_on_release && on_pad_fx_page;
+        g.close_on_release = false;
+        return toggle;
+    }
+    if (on_pad_fx_page) {
+        g.close_on_release = true;
+        return false;
+    }
+    g.close_on_release = false;
+    return true;
+}
+
+// Pad tap consumed the hold: stay on Pad FX after release.
+inline void pad_fx_hold_consumed_pad(PadFxHoldGesture& g) {
+    g.close_on_release = false;
+}
+
+// True for every Bank A pad while Pad FX is held. The surface checks this
+// before Shift+pad shortcuts, so the tap does not half/double or launch.
+inline bool pad_fx_hold_selects(const PadFxHoldGesture& g, int pad) {
+    return g.held && pad >= 0 && pad < int(k_num_pads);
+}
 
 } // namespace sg
