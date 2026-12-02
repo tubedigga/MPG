@@ -1011,7 +1011,8 @@ void SampleGlitchApp::service(Hardware&) {
 }
 
 std::string SampleGlitchApp::status() const {
-    return "app=sample_glitch pads=2 bpm=" + std::to_string(int(engine_.clock.tempo()))
+    return "app=sample_glitch pads=" + std::to_string(int(sg::k_num_pads))
+        + " bpm=" + std::to_string(int(engine_.clock.tempo()))
         + " mode=" + std::string(sg::primary_label(sg::PrimaryMode(engine_.primary.load())));
 }
 

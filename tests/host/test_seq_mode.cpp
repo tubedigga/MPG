@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -951,33 +952,54 @@ int main() {
     }
 
     // Boot + new project: sample/env one-shot defaults (Ash — loop only from saves).
+    // Full Pad Bank A = 16 pads. Engine is ~2.5MB — heap-allocate in tests.
+    assert(sg::k_num_pads == 16u);
     {
-        Engine boot;
-        boot.audio_opened(44100);
+        auto boot = std::make_unique<Engine>();
+        boot->audio_opened(44100);
+        assert(boot->pads.size() == 16u);
         for (unsigned i = 0; i < sg::k_num_pads; ++i) {
-            assert(boot.pads[i].voice.loop_mode == sg::LoopMode::OneShot);
-            assert(boot.pads[i].voice.amp_mode == sg::AmpEnvMode::Adsr);
-            assert(boot.pads[i].voice.filter_mode == sg::FilterEnvMode::Off);
-            assert(boot.pads[i].voice.pitch_env_mode == sg::PitchEnvMode::Off);
-            assert(!boot.pads[i].sample_note_on);
+            assert(boot->pads[i].voice.loop_mode == sg::LoopMode::OneShot);
+            assert(boot->pads[i].voice.amp_mode == sg::AmpEnvMode::Adsr);
+            assert(boot->pads[i].voice.filter_mode == sg::FilterEnvMode::Off);
+            assert(boot->pads[i].voice.pitch_env_mode == sg::PitchEnvMode::Off);
+            assert(!boot->pads[i].sample_note_on);
         }
-
-        Engine np;
-        np.audio_opened(44100);
-        np.service_loads();
-        np.new_project();
+        // Pads 3–16 start with empty lanes (demo notes only on 1–2).
+        bool any_on = false;
+        for (unsigned s = 0; s < boot->pads[2].clip.safe_length(); ++s)
+            if (boot->pads[2].clip.steps[s].on) any_on = true;
+        assert(!any_on);
+    }
+    {
+        auto np = std::make_unique<Engine>();
+        np->audio_opened(44100);
+        np->service_loads();
+        np->new_project();
         for (unsigned i = 0; i < sg::k_num_pads; ++i) {
-            assert(np.pads[i].voice.loop_mode == sg::LoopMode::OneShot);
-            assert(np.pads[i].voice.amp_mode == sg::AmpEnvMode::Adsr);
-            assert(np.pads[i].voice.filter_mode == sg::FilterEnvMode::Off);
-            assert(np.pads[i].voice.pitch_env_mode == sg::PitchEnvMode::Off);
-            assert(!np.pads[i].sample_note_on);
-            assert(np.pads[i].chop_count == 0);
+            assert(np->pads[i].voice.loop_mode == sg::LoopMode::OneShot);
+            assert(np->pads[i].voice.amp_mode == sg::AmpEnvMode::Adsr);
+            assert(np->pads[i].voice.filter_mode == sg::FilterEnvMode::Off);
+            assert(np->pads[i].voice.pitch_env_mode == sg::PitchEnvMode::Off);
+            assert(!np->pads[i].sample_note_on);
+            assert(np->pads[i].chop_count == 0);
         }
-        np.service_loads();
+        // Pad 16 is a valid launch/focus/copy destination.
+        np->enter_seq_mode();
+        np->clock.set_running(true);
+        np->clock.set_global_quant(sg::LaunchQuant::Immediate);
+        np->pad_press(15, 1.f);
+        assert(np->focused.load() == 15);
+        assert(np->pads[15].clip.playing);
+        assert(np->pads[15].clip_want_on);
+        np->select_pad(0);
+        assert(np->focused.load() == 0);
+        assert(np->pads[15].clip.playing); // select does not stop
 
-        auto& pad = np.focus();
-        np.equal_chop_split(4);
+        np->service_loads();
+
+        auto& pad = np->focus();
+        np->equal_chop_split(4);
         assert(pad.chop_count == 4);
         assert(std::fabs(pad.chops[0]) < 1e-4f);
         assert(std::fabs(pad.chops[1] - 0.25f) < 1e-4f);
@@ -987,14 +1009,14 @@ int main() {
         assert(std::fabs(a - 0.25f) < 1e-4f);
         assert(std::fabs(b - 0.5f) < 1e-4f);
 
-        np.equal_chop_split(16);
+        np->equal_chop_split(16);
         assert(pad.chop_count == 16);
-        np.equal_chop_split(2);
+        np->equal_chop_split(2);
         assert(pad.chop_count == 2);
 
         // Lazy chop: pad1 arms, pad2 drops at playhead.
-        np.enter_chop_page();
-        np.chop_pad_press(0);
+        np->enter_chop_page();
+        np->chop_pad_press(0);
         assert(pad.chop_lazy_armed);
         assert(pad.chop_count >= 1);
         // Simulate playhead mid-sample then drop.
@@ -1010,9 +1032,9 @@ int main() {
         pad.clip.steps[0].set_auto(sg::AutoChop, 1.f);
         assert(pad.clip.steps[0].has_auto(sg::AutoChop));
         assert(std::fabs(pad.clip.steps[0].chop_index - 1.f) < 1e-4f);
-        np.pads[0].clip.playing = true;
-        np.pads[0].clip.steps[0].on = true;
-        float peak = render_peak(np, 2048);
+        np->pads[0].clip.playing = true;
+        np->pads[0].clip.steps[0].on = true;
+        float peak = render_peak(*np, 2048);
         assert(std::isfinite(peak));
     }
 

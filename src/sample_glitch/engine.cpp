@@ -39,17 +39,19 @@ Engine::Engine() {
         pads[i].voice.filter_amount = 0.f;
         pads[i].voice.pitch_env_mode = PitchEnvMode::Off;
         pads[i].sample_note_on = false; // ONE SHOT play
+        pads[i].launch_mode = LaunchMode::Toggle;
+        pads[i].voice.start = 0.f;
+        pads[i].voice.end = 1.f;
+        // Demo patterns only on pads 1–2; rest of Bank A start empty (Ash).
         if (i == 0) {
             for (unsigned s = 0; s < 16; s += 4) pads[i].clip.steps[s].on = true;
             pads[i].clip.steps[16].on = true;
             pads[i].clip.steps[20].on = true;
             pads[i].clip.steps[24].on = true;
             pads[i].clip.steps[28].on = true;
-            pads[i].launch_mode = LaunchMode::Toggle;
             pads[i].voice.filter_base = 0.55f;
-            pads[i].voice.start = 0.f;
             pads[i].voice.end = 0.45f;
-        } else {
+        } else if (i == 1) {
             pads[i].clip.steps[2].on = true;
             pads[i].clip.steps[6].on = true;
             pads[i].clip.steps[10].on = true;
@@ -60,7 +62,6 @@ Engine::Engine() {
             pads[i].clip.steps[30].on = true;
             pads[i].clip.loop_end = 7; // shorter brace for denser clip feel
             pads[i].clip.clamp_brace();
-            pads[i].launch_mode = LaunchMode::Toggle;
             pads[i].voice.filter_base = 0.28f;
             pads[i].voice.start = 0.08f;
             pads[i].voice.end = 0.42f;
@@ -472,8 +473,8 @@ void Engine::stop_clock() {
 }
 
 void Engine::apply_due_launches() {
-    PendingLaunch due[4];
-    unsigned n = clock.pop_due(due, 4);
+    PendingLaunch due[16];
+    unsigned n = clock.pop_due(due, 16);
     for (unsigned i = 0; i < n; ++i) {
         if (due[i].pad < 0 || due[i].pad >= int(k_num_pads)) continue;
         auto& p = pads[size_t(due[i].pad)];
@@ -2108,15 +2109,16 @@ bool Engine::load_project() {
 void Engine::new_project() {
     // Ash: every pad one-shot, every envelope one-shot. Loop only if a saved
     // project reloads that way — never default to sample/env loops on NEW.
+    // Full Bank A (16): demo patterns only on pads 1–2; others empty lanes.
     for (unsigned i = 0; i < k_num_pads; ++i) {
         pads[i].clip.ensure_length(32);
         pads[i].clip.loop_start = 0;
-        pads[i].clip.loop_end = (i == 0) ? 15u : 7u;
+        pads[i].clip.loop_end = (i == 1) ? 7u : 15u;
         pads[i].clip.clamp_brace();
         for (auto& st : pads[i].clip.steps) st = {};
         if (i == 0) {
             for (unsigned s = 0; s < 16; s += 4) pads[i].clip.steps[s].on = true;
-        } else {
+        } else if (i == 1) {
             for (unsigned s = 2; s < 32; s += 4) pads[i].clip.steps[s].on = true;
         }
         pads[i].voice = VoiceParams {};
@@ -2131,12 +2133,15 @@ void Engine::new_project() {
         pads[i].voice.pitch_env_mode = PitchEnvMode::Off;
         pads[i].voice.pitch_env_amount = 0.f;
         pads[i].sample_note_on = false; // ONE SHOT play
+        pads[i].launch_mode = LaunchMode::Toggle;
         pads[i].clear_chops();
         pads[i].level = 0.9f;
+        pads[i].clip_want_on = false;
+        pads[i].clip.playing = false;
         pads[i].sync_edit_to_voice();
     }
     queue_demo_if_empty();
-    set_status("new project — one-shot pads/envs");
+    set_status("new project — 16 one-shot pads/envs");
 }
 
 } // namespace sg

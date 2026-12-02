@@ -128,7 +128,7 @@ private:
     int64_t sample_pos_ = 0;
     bool running_ = true;
     LaunchQuant global_quant_ = LaunchQuant::Step16th;
-    std::array<PendingLaunch, 4> pending_ {};
+    std::array<PendingLaunch, 16> pending_ {}; // one slot per Pad Bank A pad
     std::mutex pending_lock_;
 };
 

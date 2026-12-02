@@ -1,7 +1,8 @@
-# Sample Glitch — 2-pad clip app
+# Sample Glitch — 16-pad Bank A clip app
 
 Chassis: sample-base. App: `sample_glitch`. FW **1.4**.  
-Stock map: Akai *MPC Sample User Guide v1.4.0 (RevA)*.
+Stock map: Akai *MPC Sample User Guide v1.4.0 (RevA)*.  
+**Pad Bank A:** all **16** pads are full sample+sequence cells (launch, focus, copy destination). Shift+pad stock shortcuts stay on their labeled pads (2/3/6/7/13/16).
 
 ## Rebuild
 

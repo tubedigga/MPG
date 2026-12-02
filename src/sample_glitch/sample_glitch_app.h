@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Sample Glitch — 2-pad clip cell app on sample-base.
+// Sample Glitch — 16-pad Bank A clip cell app on sample-base.
 #pragma once
 #include "runtime/app.h"
 #include "sample_glitch/engine.h"
