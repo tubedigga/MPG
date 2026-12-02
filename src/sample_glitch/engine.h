@@ -239,7 +239,7 @@ public:
     int seq_cursor_clamped() const;
     void set_loop_brace_start(unsigned step);
     void set_loop_brace_end(unsigned step);
-    // Elektron-style rotate inside brace. Brace bounds fixed. Surface binding TBD (Ash).
+    // Elektron-style rotate inside brace (SEQ Shift+K3). Brace bounds fixed.
     void rotate_brace(int delta); // +1 = left (earlier), −1 = right
     void rotate_brace_cursor_to_start(); // hover step → brace start
     void nudge_seq_zoom(int direction); // -1 zoom in (fewer visible), +1 zoom out

@@ -1314,7 +1314,7 @@ void Engine::begin_seq_shift_locks() {
     set_seq_sub(SeqSub::Lock);
     arm_lock_step_at_cursor();
     set_status(std::string("LOCK ") + auto_param_lock_label(current_lock_param())
-               + " · K1 param · K2 value · wheel steps");
+               + " · K1 param · K2 value · K3 ROTATE");
 }
 
 void Engine::end_seq_shift_locks() {
@@ -1517,8 +1517,8 @@ void Engine::set_loop_brace_end(unsigned step) {
 
 void Engine::rotate_brace(int delta) {
     if (delta == 0) return;
-    break_undo_coalesce();
-    push_undo();
+    // Coalesce continuous Shift+K3 detents into one undo frame.
+    ensure_undo_point();
     auto& c = focus().clip;
     c.clamp_brace();
     const unsigned ls = c.safe_loop_start();

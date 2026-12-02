@@ -70,6 +70,7 @@ private:
     bool mute_held_ = false;
     // SEQ Shift lock session: block accidental Sample Select → browser.
     bool seq_shift_locks_ = false;
+    int seq_shift_k3_last_ = -1; // Shift+K3 rotate: last MIDI for detent steps
     // Pad note-on debounce — hardware sometimes double-fires a single hit.
     int last_pad_note_ = -1;
     uint64_t last_pad_note_ns_ = 0;

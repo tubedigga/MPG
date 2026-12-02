@@ -203,8 +203,10 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         if (pressed && !was && engine_.in_seq_mode()
             && sg::PadPage(engine_.page.load()) != sg::PadPage::Browser) {
             seq_shift_locks_ = true;
+            seq_shift_k3_last_ = -1; // seed on first Shift+K3 move
             engine_.begin_seq_shift_locks();
         } else if (!pressed && was) {
+            seq_shift_k3_last_ = -1;
             if (seq_shift_locks_) {
                 seq_shift_locks_ = false;
                 engine_.end_seq_shift_locks();
@@ -295,8 +297,6 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             engine_.redo();
             break;
         }
-        // Brace rotate: engine API ready; surface binding held until Ash picks it
-        // (not K3 — Zoom stays; not Shift+/-).
         if (page == sg::PadPage::PadFx) engine_.reorder_pad_fx_slot(1);
         else if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(1.f);
         else if (engine_.in_seq_mode()) engine_.move_seq_cursor(1);
@@ -840,7 +840,22 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
     } else if (control == SurfaceControl::K3) {
         float t = input.value / 127.f;
         if (seq_mode) {
-            if (shift || seq_tool == sg::SeqSub::Zoom || seq_tool == sg::SeqSub::Grid
+            // Shift+K3 = ROTATE brace notes (Ash). Release → Zoom again.
+            // Left (value↓) = earlier; right (value↑) = later; one step per detent.
+            if (shift) {
+                const int v = int(input.value);
+                if (seq_shift_k3_last_ < 0) {
+                    seq_shift_k3_last_ = v;
+                    return;
+                }
+                const int d = v - seq_shift_k3_last_;
+                if (d == 0) return;
+                seq_shift_k3_last_ = v;
+                // MIDI↑ → later (−); MIDI↓ → earlier (+).
+                engine_.rotate_brace(-d);
+                return;
+            }
+            if (seq_tool == sg::SeqSub::Zoom || seq_tool == sg::SeqSub::Grid
                 || seq_tool == sg::SeqSub::Brace) {
                 engine_.set_seq_zoom_from_knob(t);
             } else if (lock) {
@@ -1598,10 +1613,10 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
 
     char k1[40], k2[40], k3[40];
     if (shift_locks) {
-        // Shift: K1 = PARAM SELECT, K2 = current lock value, K3 stays Zoom (Ash).
+        // Shift: K1 = PARAM SELECT, K2 = value, K3 = ROTATE (Ash).
         std::snprintf(k1, sizeof(k1), "PARAM\nSELECT");
         std::snprintf(k2, sizeof(k2), "%s", lock_val);
-        std::snprintf(k3, sizeof(k3), "Zoom %d", zoom);
+        std::snprintf(k3, sizeof(k3), "ROTATE");
     } else {
         std::snprintf(k1, sizeof(k1), "BraceStart %u", brace_a + 1);
         std::snprintf(k2, sizeof(k2), "BraceEnd %u", brace_b + 1);
