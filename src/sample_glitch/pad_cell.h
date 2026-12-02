@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <memory>
@@ -565,6 +566,25 @@ inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoicePara
     case AutoFxA: case AutoFxB: case AutoFxC: return 0.35f;
     default: return 0.f;
     }
+}
+
+// Fill 0..1 through the focused pad's loop brace, from the master clock.
+// Same phase as clip playback: offset = fmod(sample_pos / 16th, brace length).
+// Not gated on clip.playing — a stopped clock keeps the last fraction, and
+// sample position 0 is the start of the region. Wraps when the region loops.
+inline float brace_transport_fraction(int64_t sample_pos, double samples_per_beat,
+                                      unsigned brace_len) {
+    if (brace_len == 0) return 0.f;
+    if (!(samples_per_beat > 0.0) || !std::isfinite(samples_per_beat)) return 0.f;
+    const double frames_per_16th = samples_per_beat * 0.25;
+    if (!(frames_per_16th > 1.0)) return 0.f;
+    if (sample_pos < 0) return 0.f;
+    const double step_f = double(sample_pos) / frames_per_16th;
+    if (!std::isfinite(step_f) || step_f < 0.0) return 0.f;
+    const double pos = std::fmod(step_f, double(brace_len));
+    const double frac = pos / double(brace_len);
+    if (!std::isfinite(frac)) return 0.f;
+    return float(std::clamp(frac, 0.0, 1.0));
 }
 
 struct ClipLane {

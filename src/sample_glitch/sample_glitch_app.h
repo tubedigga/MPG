@@ -29,6 +29,8 @@ private:
     void handle_wheel_press();
     void draw_sample_mode(juce::Graphics& g);
     void draw_seq_mode(juce::Graphics& g);
+    // One solid orange transport bar at the top of every page.
+    void draw_transport_bar(juce::Graphics& g);
     // Soft page labels sit under physical B1/B2/B3 at the TOP of the screen.
     void draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3);
     void draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3,

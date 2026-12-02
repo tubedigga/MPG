@@ -1387,6 +1387,79 @@ int main() {
         assert(u.undo_depth() <= sg::k_undo_depth);
     }
 
+    // Transport bar phase: clock position inside the brace, not clip.playing.
+    // 120 BPM @ 44100 → 22050 samples/beat, 5512.5 samples per 16th.
+    {
+        const double spb = 22050.0;
+        const double sixteenth = spb * 0.25;
+        assert(sg::brace_transport_fraction(0, spb, 16) == 0.f); // region start
+        assert(sg::brace_transport_fraction(0, spb, 1) == 0.f);
+        assert(sg::brace_transport_fraction(-5, spb, 16) == 0.f);
+        assert(sg::brace_transport_fraction(1000, spb, 0) == 0.f);
+
+        const int64_t halfway = int64_t(std::llround(8.0 * sixteenth)); // 8 of 16
+        const float mid = sg::brace_transport_fraction(halfway, spb, 16);
+        assert(std::fabs(mid - 0.5f) < 1e-4f);
+
+        // Loop point: a whole brace later is the start again.
+        const int64_t looped = int64_t(std::llround(16.0 * sixteenth));
+        assert(sg::brace_transport_fraction(looped, spb, 16) == 0.f);
+        const int64_t just_before = int64_t(std::llround(15.0 * sixteenth));
+        const float near_end = sg::brace_transport_fraction(just_before, spb, 16);
+        assert(near_end > 0.9f && near_end < 1.f);
+
+        // Editing brace length (start/end) retargets the same clock; it does not blank.
+        const int64_t six = int64_t(std::llround(6.0 * sixteenth));
+        const float wide = sg::brace_transport_fraction(six, spb, 16);
+        const float short_b = sg::brace_transport_fraction(six, spb, 8);
+        assert(std::fabs(wide - 0.375f) < 1e-4f);
+        assert(std::fabs(short_b - 0.75f) < 1e-4f);
+
+        Engine bar;
+        bar.audio_opened(44100);
+        bar.service_loads();
+        bar.enter_seq_mode();
+        bar.focus().clip.ensure_length(32);
+        bar.focus().clip.loop_start = 4;
+        bar.focus().clip.loop_end = 19; // length 16, same phase as above
+        bar.focus().clip.clamp_brace();
+        assert(bar.focus().clip.brace_length() == 16u);
+        bar.focus().clip_want_on = true;
+        bar.focus().clip.playing = true;
+        bar.start_clock();
+        render_peak(bar, unsigned(halfway));
+        const float live = sg::brace_transport_fraction(
+            bar.clock.sample_pos(), bar.clock.samples_per_beat(),
+            bar.focus().clip.brace_length());
+        assert(std::fabs(live - 0.5f) < 0.02f);
+        // Audio step is brace start + offset. At exactly 8 sixteenths the clock
+        // has advanced to the boundary; the last rendered step is still in range.
+        assert(bar.focus().clip.step_index >= 4u);
+        assert(bar.focus().clip.step_index <= 12u);
+
+        bar.stop_clock();
+        assert(!bar.focus().clip.playing); // old bottom flash hid on this flag
+        const auto frozen_pos = bar.clock.sample_pos();
+        const float frozen = sg::brace_transport_fraction(
+            frozen_pos, bar.clock.samples_per_beat(), bar.focus().clip.brace_length());
+        assert(frozen > 0.4f); // stopped at the last position, still showing
+        render_peak(bar, 8000); // clock stopped — position must not jump or clear
+        assert(bar.clock.sample_pos() == frozen_pos);
+        assert(!bar.focus().clip.playing);
+        const float still = sg::brace_transport_fraction(
+            bar.clock.sample_pos(), bar.clock.samples_per_beat(),
+            bar.focus().clip.brace_length());
+        assert(std::fabs(still - frozen) < 1e-6f);
+
+        // Retrigger keeps the frozen transport; the bar does not depend on playing.
+        bar.start_clock();
+        assert(bar.focus().clip.playing);
+        assert(bar.clock.sample_pos() == frozen_pos);
+        assert(std::fabs(sg::brace_transport_fraction(
+                   bar.clock.sample_pos(), bar.clock.samples_per_beat(),
+                   bar.focus().clip.brace_length()) - frozen) < 1e-6f);
+    }
+
     std::cout << "OK test_seq_mode\n";
     return 0;
 }
