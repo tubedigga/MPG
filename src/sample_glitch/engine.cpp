@@ -381,8 +381,9 @@ bool Engine::service_loads() {
     };
 
     if (req.kind == LoadRequestKind::Demo) {
-        // Prefer stock Samples/ WAV/AIFF onto pads. Synth demos only if no card audio
-        // (host tests / empty SD) — Ash finds bundled tones distracting on hardware.
+        // Prefer stock Samples/ WAV/AIFF onto pads. Synth demos only if no usable
+        // card audio (host tests / empty SD / unreadable files). Cold boot and
+        // New Project never call this — load-demo / self-test only (Ash).
         std::vector<std::string> files;
         {
             std::lock_guard<std::mutex> guard(browser_lock);
@@ -391,18 +392,28 @@ bool Engine::service_loads() {
             for (const auto& e : entries)
                 if (!e.is_folder) files.push_back(e.path);
         }
+        bool loaded = false;
         if (!files.empty()) {
             auto a = std::make_shared<LoadedSample>(load_audio_file(files[0]));
-            if (a->ok()) assign(0, a);
+            if (a->ok()) {
+                assign(0, a);
+                loaded = true;
+            }
             if (files.size() > 1) {
                 auto b = std::make_shared<LoadedSample>(load_audio_file(files[1]));
-                if (b->ok()) assign(1, b);
-                else if (a->ok()) assign(1, a);
+                if (b->ok()) {
+                    assign(1, b);
+                    loaded = true;
+                } else if (a->ok()) {
+                    assign(1, a);
+                }
             } else if (a->ok()) {
                 assign(1, a);
             }
-            set_status("loaded from Sample Library/");
-            return true;
+            if (loaded) {
+                set_status("loaded from Sample Library/");
+                return true;
+            }
         }
         assign(0, std::make_shared<LoadedSample>(synth_demo("kick")));
         assign(1, std::make_shared<LoadedSample>(synth_demo("glitch")));

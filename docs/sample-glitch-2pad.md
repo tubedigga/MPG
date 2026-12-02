@@ -107,7 +107,7 @@ Root = SD **`Sample Library`** (capital S, space, Library) — not empty `Sample
 
 ## Project (Shift+Pad 16)
 
-**Cold start** and **New project** are both blank. Every pad has no notes, no sample, and the fresh-pad defaults: sample loop one-shot, amp ADSR, filter and pitch env off, tune at zero, mix at the default level, inserts off. No demo pads or sequences are loaded — use Sample Select (or the host `load-demo` tool) to put audio on a pad.
+**Cold start** and **New project** are both blank. Every pad has no notes, no sample, and the fresh-pad defaults: sample loop one-shot, amp ADSR, filter and pitch env off, tune at zero, mix at the default level, inserts off. No demo pads or sequences are loaded — use Sample Select (or the host `load-demo` tool) to put audio on a pad. Rebuild `--self-test` calls that same load-demo path, then SAMPLE-auditions the pads (`pad_press_sample`); SEQ `pad_press` alone stays silent on empty clips.
 
 **Save** does not write a file by itself.
 

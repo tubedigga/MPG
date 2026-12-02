@@ -661,7 +661,7 @@ int main() {
 
         Engine trim;
         trim.audio_opened(44100);
-        trim.service_loads();
+        load_demos(trim); // blank boot — need a sample for Forward start check
         auto& tp = trim.pads[0];
         tp.voice.start = 0.f;
         tp.voice.end = 0.5f;
@@ -2545,6 +2545,27 @@ int main() {
         assert(diff > 1.0);
         assert(driven->sends[0].type_now() == sg::InsertFx::Drive);
 
+    }
+
+    // Offline self-test path: blank boot + load-demo + SAMPLE audition → peak > 0.
+    // SEQ pad_press alone stays silent (empty clips) — that was the rebuild failure.
+    {
+        auto st = std::make_unique<Engine>();
+        st->audio_opened(44100);
+        assert(!st->service_loads());
+        assert(!st->pads[0].has_sample());
+        st->queue_demo_if_empty();
+        assert(st->service_loads());
+        assert(st->pads[0].has_sample());
+        assert(st->pads[1].has_sample());
+        // Wrong path (SEQ clip launch on empty notes) must stay quiet.
+        st->pad_press(0, 1.f);
+        st->pads[0].clip.playing = true;
+        assert(render_peak(*st, 2048) < 0.01f);
+        // Correct path: SAMPLE audition of loaded demos.
+        st->pad_press_sample(0, 1.f);
+        st->pad_press_sample(1, 0.9f);
+        assert(render_peak(*st, 44100) >= 0.01f);
     }
 
     std::cout << "OK test_seq_mode\n";
