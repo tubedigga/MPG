@@ -80,7 +80,7 @@ Shift+Erase was free (bare Erase stays Erase+knob / Erase+SEQ). Arms a mode-awar
 
 ## Tap Tempo
 
-Press **Tap Tempo** in any mode to latch a mid-screen BPM overlay; press again to dismiss. **Wheel** = ±1 BPM; **Shift+wheel** = ±0.1 BPM. Tap Tempo LED lit while open.
+Press **Tap Tempo** in any mode to latch a mid-screen BPM overlay; press again to dismiss. **Wheel** = ±1 BPM; **Shift+wheel** = ±0.1 BPM. Tap Tempo LED lit while open. **Shift+Tap Tempo** toggles the metronome (**Metro on** / **Metro off** confirm); audible quarter-note click while on and the clock is running.
 
 ## Pad FX / Knob FX
 

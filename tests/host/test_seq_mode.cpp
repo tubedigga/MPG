@@ -647,6 +647,7 @@ int main() {
     }
 
     // Tap Tempo overlay: latch, wheel / fine, dismiss.
+    // Shift+Tap Tempo: metronome confirm + audible click while clock runs (Ash).
     {
         Engine tp;
         tp.audio_opened(44100);
@@ -660,6 +661,31 @@ int main() {
         assert(std::fabs(tp.clock.tempo() - 121.1f) < 1e-3f);
         tp.toggle_tempo_overlay();
         assert(!tp.tempo_overlay.load());
+
+        tp.clock.set_tempo(120.f);
+        tp.clock.set_running(true);
+        tp.clock.reset();
+        assert(!tp.metronome.load());
+        tp.toggle_metronome();
+        assert(tp.metronome.load());
+        assert(std::string(tp.confirm_text.data()) == "Metro on");
+        assert(!tp.tempo_overlay.load()); // Shift path must not open overlay
+
+        const unsigned beat = 22050; // 120 BPM @ 44.1k
+        std::vector<float> buf(beat * 2u * 2u, 0.f); // 2 beats, stereo
+        tp.render(buf.data(), beat * 2u);
+        float peak = 0.f;
+        for (float s : buf) peak = std::max(peak, std::fabs(s));
+        assert(peak > 0.05f); // audible click
+
+        tp.toggle_metronome();
+        assert(!tp.metronome.load());
+        assert(std::string(tp.confirm_text.data()) == "Metro off");
+        std::fill(buf.begin(), buf.end(), 0.f);
+        tp.render(buf.data(), beat);
+        peak = 0.f;
+        for (float s : buf) peak = std::max(peak, std::fabs(s));
+        assert(peak < 1e-4f); // silent when metro off, no pads playing
     }
 
     // Sample Select preview: K3 volume API + assign banner wording.

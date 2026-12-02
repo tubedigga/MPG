@@ -68,6 +68,8 @@ public:
     std::atomic<bool> shift {false};
     // Tap Tempo latches a mid-screen BPM overlay in any mode (press again = dismiss).
     std::atomic<bool> tempo_overlay {false};
+    // Shift+Tap Tempo toggles stock-style metronome click (Ash).
+    std::atomic<bool> metronome {false};
     // Wheel-press arms this step for per-step param locks (-1 = pad defaults).
     std::atomic<int> lock_step {-1};
     // RECORD latch (press on/off): knob automation + SEQ live note write.
@@ -265,6 +267,7 @@ public:
     void set_status(std::string_view text);
     std::string status_text() const;
     void toggle_tempo_overlay(); // Tap Tempo button
+    void toggle_metronome(); // Shift+Tap Tempo — Metro on/off confirm + audible click
     void nudge_tempo_from_wheel(int delta, bool fine); // overlay: wheel / Shift+wheel
     bool in_sample_mode() const { return PrimaryMode(primary.load()) == PrimaryMode::Sample; }
     bool in_seq_mode() const { return PrimaryMode(primary.load()) == PrimaryMode::Seq; }
@@ -298,6 +301,11 @@ private:
     std::deque<UndoFrame> redo_stack_ {};
     bool undo_coalesce_ = false;
     bool undo_suppress_ = false; // true while applying undo/redo
+    // Metronome click envelope (audio thread only).
+    int metro_click_i_ = -1;
+    float metro_click_freq_ = 1400.f;
+    float metro_click_amp_ = 0.28f;
+    int64_t metro_last_beat_ = -1;
 };
 
 } // namespace sg

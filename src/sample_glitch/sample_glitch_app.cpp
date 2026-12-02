@@ -302,7 +302,11 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         engine_.set_status("clock stop");
         break;
     case B::TapTempo:
-        // Latch mid tempo overlay in any mode; press again to dismiss.
+        // Shift+Tap = metronome on/off (confirm). Bare Tap = tempo overlay (Ash).
+        if (shift) {
+            engine_.toggle_metronome();
+            break;
+        }
         engine_.toggle_tempo_overlay();
         break;
     case B::Plus:

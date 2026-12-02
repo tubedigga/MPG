@@ -558,6 +558,32 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
             pk = abs_s > pk ? abs_s : pk * 0.995f;
             pad_peak[pi].store(pk, std::memory_order_relaxed);
         }
+
+        // Metronome: audible quarter-note click while latched + clock running (Ash).
+        if (metronome.load(std::memory_order_relaxed) && clock.running() && spb > 1.0) {
+            const int64_t abs = clock.sample_pos() + int64_t(i);
+            const int64_t beat = int64_t(std::floor(double(abs) / spb));
+            if (beat != metro_last_beat_ && beat >= 0) {
+                metro_last_beat_ = beat;
+                metro_click_i_ = 0;
+                const bool downbeat = (beat % 4) == 0;
+                metro_click_freq_ = downbeat ? 2000.f : 1400.f;
+                metro_click_amp_ = downbeat ? 0.42f : 0.28f;
+            }
+        }
+        if (metro_click_i_ >= 0 && sr > 0) {
+            constexpr int k_metro_len = 2205; // ~50 ms @ 44.1k
+            if (metro_click_i_ < k_metro_len) {
+                const float t = float(metro_click_i_) / float(sr);
+                const float click = std::exp(-t * 90.f)
+                    * std::sin(6.2831853f * metro_click_freq_ * t) * metro_click_amp_;
+                mix += click;
+                ++metro_click_i_;
+            } else {
+                metro_click_i_ = -1;
+            }
+        }
+
         float g = main_volume_gain_local(main_volume.load());
         mix = std::clamp(mix * g, -0.95f, 0.95f);
         interleaved_stereo[2 * i] = mix;
@@ -685,6 +711,17 @@ void Engine::toggle_tempo_overlay() {
     } else {
         set_status("tempo overlay off");
     }
+}
+
+void Engine::toggle_metronome() {
+    // Shift+Tap Tempo — stock metro latch; confirm box; Tap alone stays overlay (Ash).
+    const bool on = !metronome.load();
+    metronome.store(on);
+    if (!on) {
+        metro_click_i_ = -1;
+        metro_last_beat_ = -1;
+    }
+    flash_confirm(on ? "Metro on" : "Metro off");
 }
 
 void Engine::nudge_tempo_from_wheel(int delta, bool fine) {
