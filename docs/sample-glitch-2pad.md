@@ -44,6 +44,7 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 | Gesture | Behaviour |
 | --- | --- |
 | **Hold SEQ + pad** | Select that pad’s sequence for editing — does **not** start or stop it (mirrors hold SAMPLE + pad). Bare pad still launches/stops. |
+| **Stop → Play** | Resumes pads that were launched; unlaunched pads stay stopped (no re-hit needed). |
 | **Wheel** | Move hover (no wrap — stops at first/last sequence step, not brace). Press toggles note. Same while Shift held. |
 | **Shift + − / +** | Stock **undo / redo** (depth 32; Sample manual states no limit). Never cycles lock params. |
 | **Shift + K1** | **PARAM SELECT** — pick lock param. Large param name in the bar next to SEQ. |

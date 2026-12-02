@@ -446,6 +446,30 @@ void Engine::audio_opened(unsigned rate) {
     clock.set_sample_rate(rate);
 }
 
+void Engine::start_clock() {
+    // Resume pads that were launched before Stop — unlaunched stay off (Ash).
+    clock.set_running(true);
+    for (auto& p : pads) {
+        if (!p.clip_want_on) continue;
+        p.clip.playing = true;
+        p.clip.last_tick_step = -1;
+    }
+    set_status("clock run");
+}
+
+void Engine::stop_clock() {
+    // Silence voices but keep clip_want_on so Play can resume launched pads.
+    clock.set_running(false);
+    for (auto& p : pads) {
+        p.clip.playing = false;
+        p.clip.last_tick_step = -1;
+        p.release_clip_voices();
+        p.release_audit_voices();
+    }
+    metro_click_i_ = -1;
+    set_status("clock stop");
+}
+
 void Engine::apply_due_launches() {
     PendingLaunch due[4];
     unsigned n = clock.pop_due(due, 4);
@@ -594,11 +618,12 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
 
 void Engine::pad_press(int pad_index, float velocity) {
     // SEQ: launch/stop that pad's looping clip only (even with no notes) — never sample trigger.
+    // Toggle clip_want_on (not playing) so Stop→Play resume and stopped un-launch stay correct.
     if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
     focused.store(pad_index);
     auto& p = pads[size_t(pad_index)];
     p.held = true;
-    p.clip_want_on = !p.clip.playing;
+    p.clip_want_on = !p.clip_want_on;
     clock.schedule(pad_index, p.clip_want_on, p.launch_quant, p.use_global_quant);
     if (p.clip_want_on && quant_beats(p.use_global_quant ? clock.global_quant() : p.launch_quant) <= 0.f) {
         p.clip.playing = true;

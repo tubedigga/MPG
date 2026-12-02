@@ -104,6 +104,7 @@ int main() {
 
     // SEQ: pad_press launches clip only (immediate quant for test).
     // Hold SEQ + pad uses select_pad — focuses without start/stop (Ash).
+    // Stop→Play resumes launched pads; unlaunched stay off (Ash).
     {
         Engine seq;
         seq.audio_opened(44100);
@@ -114,9 +115,11 @@ int main() {
         assert(!seq.pads[0].clip.playing);
         seq.pad_press(0, 1.f);
         assert(seq.pads[0].clip.playing);
+        assert(seq.pads[0].clip_want_on);
         assert(!seq.pads[0].clip.steps[0].on || true); // launch ≠ note entry
 
         seq.pads[1].clip.playing = true;
+        seq.pads[1].clip_want_on = true;
         const bool p0 = seq.pads[0].clip.playing;
         const bool p1 = seq.pads[1].clip.playing;
         seq.select_pad(1);
@@ -127,6 +130,19 @@ int main() {
         assert(seq.focused.load() == 0);
         assert(seq.pads[0].clip.playing == p0);
         assert(seq.pads[1].clip.playing == p1);
+
+        // Launch pad 0 only; pad 1 unlaunched. Stop then Play resumes 0 only.
+        seq.pads[1].clip.playing = false;
+        seq.pads[1].clip_want_on = false;
+        seq.stop_clock();
+        assert(!seq.clock.running());
+        assert(!seq.pads[0].clip.playing);
+        assert(seq.pads[0].clip_want_on); // launch arm kept
+        assert(!seq.pads[1].clip_want_on);
+        seq.start_clock();
+        assert(seq.clock.running());
+        assert(seq.pads[0].clip.playing); // resumed without re-hit
+        assert(!seq.pads[1].clip.playing); // unlaunched stayed off
     }
 
     // Keep-playing across mode changes.

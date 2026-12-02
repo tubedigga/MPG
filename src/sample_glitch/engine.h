@@ -156,6 +156,9 @@ public:
     // Audio
     void audio_opened(unsigned rate);
     void render(float* interleaved_stereo, unsigned frames);
+    // Transport: Stop keeps launch arm (clip_want_on); Play resumes armed pads (Ash).
+    void start_clock();
+    void stop_clock();
 
     // Pad launch from MIDI
     void pad_press(int pad, float velocity);           // SEQ: clip launch only

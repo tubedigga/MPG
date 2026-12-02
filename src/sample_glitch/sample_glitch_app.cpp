@@ -288,18 +288,12 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         // Handled above (press/release for hold+pad select).
         break;
     case B::Play:
-        engine_.clock.set_running(true);
-        engine_.set_status("clock run");
+        // Resumes pads that were launched before Stop (Ash).
+        engine_.start_clock();
         break;
     case B::Stop:
-        engine_.clock.set_running(false);
-        for (auto& p : engine_.pads) {
-            p.clip.playing = false;
-            p.clip.last_tick_step = -1;
-            p.release_clip_voices();
-            p.release_audit_voices();
-        }
-        engine_.set_status("clock stop");
+        // Keeps launch arm; Play restores those pads without re-hitting (Ash).
+        engine_.stop_clock();
         break;
     case B::TapTempo:
         // Shift+Tap = metronome on/off (confirm). Bare Tap = tempo overlay (Ash).
