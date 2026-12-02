@@ -22,13 +22,11 @@ Engine::Engine() {
     for (unsigned i = 0; i < k_num_pads; ++i) {
         pads[i].index = i;
         pads[i].name = "Pad " + std::to_string(i + 1);
-        // 32-step lanes so Ash can zoom into denser patterns; brace = active loop.
+        // Blank boot = New Project: no notes, no samples, fresh one-shot defaults (Ash).
         pads[i].clip.ensure_length(32);
         pads[i].clip.loop_start = 0;
         pads[i].clip.loop_end = 15;
         pads[i].clip.clamp_brace();
-        // Fresh pads: sample + amp/filter envs are one-shot. Loop only via Loop /
-        // Amp Shift+K1, or when a saved project reloads that way (Ash).
         pads[i].voice.loop_mode = LoopMode::OneShot;
         pads[i].voice.amp_mode = AmpEnvMode::Adsr;
         pads[i].voice.amp_attack_ms = 2.f;
@@ -42,31 +40,6 @@ Engine::Engine() {
         pads[i].launch_mode = LaunchMode::Toggle;
         pads[i].voice.start = 0.f;
         pads[i].voice.end = 1.f;
-        // Demo patterns only on pads 1–2; rest of Bank A start empty (Ash).
-        if (i == 0) {
-            for (unsigned s = 0; s < 16; s += 4) pads[i].clip.steps[s].on = true;
-            pads[i].clip.steps[16].on = true;
-            pads[i].clip.steps[20].on = true;
-            pads[i].clip.steps[24].on = true;
-            pads[i].clip.steps[28].on = true;
-            pads[i].voice.filter_base = 0.55f;
-            pads[i].voice.end = 0.45f;
-        } else if (i == 1) {
-            pads[i].clip.steps[2].on = true;
-            pads[i].clip.steps[6].on = true;
-            pads[i].clip.steps[10].on = true;
-            pads[i].clip.steps[14].on = true;
-            pads[i].clip.steps[18].on = true;
-            pads[i].clip.steps[22].on = true;
-            pads[i].clip.steps[26].on = true;
-            pads[i].clip.steps[30].on = true;
-            pads[i].clip.loop_end = 7; // shorter brace for denser clip feel
-            pads[i].clip.clamp_brace();
-            pads[i].voice.filter_base = 0.28f;
-            pads[i].voice.start = 0.08f;
-            pads[i].voice.end = 0.42f;
-            pads[i].voice.transpose_semitones = 12.f;
-        }
         pads[i].sync_edit_to_voice();
     }
     // Mix knobs feed these. Send 1 starts as Delay, send 2 as Reverb.
@@ -79,7 +52,7 @@ Engine::Engine() {
     sends[1].set_c(0.35f);
     sends[1].prime();
     refresh_card();
-    queue_demo_if_empty();
+    // No demo pad load on cold start — Sample Select / load-demo only.
 }
 
 void Engine::refresh_card() {
@@ -383,7 +356,7 @@ void Engine::queue_preview_file(int pad_index, const std::string& path) {
 
 void Engine::queue_demo_if_empty() {
     std::lock_guard<std::mutex> guard(load_lock);
-    // Always seed demos at boot; file loads replace them.
+    // Explicit load-demo / host tool only — never called from boot or New Project.
     pending_load.kind = LoadRequestKind::Demo;
     pending_load.pad = -1; // means both
     pending_load.path.clear();
@@ -553,6 +526,25 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
     const double spb = clock.samples_per_beat();
     const double frames_per_16th = spb * 0.25;
 
+    // Continuous automation: push smoothed playhead locks once per buffer so
+    // recorded knob moves glide between steps instead of stair-stepping (Ash).
+    if (clock.running() && frames_per_16th > 1.0) {
+        const int64_t abs0 = clock.sample_pos();
+        for (auto& p : pads) {
+            if (!p.clip.playing) continue;
+            const ClipLane& lane = static_cast<const ClipLane&>(p.clip);
+            const unsigned ls = lane.safe_loop_start();
+            const unsigned le = lane.safe_loop_end();
+            const unsigned brace = le >= ls ? (le - ls + 1u) : 1u;
+            const float pos = brace_step_position(abs0, spb, brace);
+            VoiceParams live = apply_smooth_step_locks(p.voice, lane, ls, brace, pos);
+            for (auto& v : p.voices) {
+                if (v.active()) v.live_params(live);
+            }
+            apply_smooth_insert_locks(p, lane, ls, brace, pos);
+        }
+    }
+
     for (unsigned i = 0; i < frames; ++i) {
         // Per-pad clip sequencers: independent lengths, tempo-locked.
         // Audio mute never stops stepping (Ash).
@@ -571,22 +563,46 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
                 if (!std::isfinite(step_f) || step_f < 0.0) continue;
                 const unsigned step = ls + static_cast<unsigned>(std::fmod(step_f, double(brace)));
                 if (int(step) != p.clip.last_tick_step) {
+                    const int prev = p.clip.last_tick_step;
                     p.clip.last_tick_step = int(step);
                     p.clip.step_index = step;
+                    // While RECORD is latched, carry forward the last written
+                    // automation so a held knob stays continuous across steps.
+                    if (auto_record.load() && prev >= 0
+                        && unsigned(prev) < p.clip.safe_length()
+                        && step < p.clip.safe_length()) {
+                        sticky_propagate_autos(p.clip.steps[step], p.clip.steps[unsigned(prev)]);
+                    }
                     // Const access only — never ensure_length on the audio thread.
                     const auto& st = lane.step_at(step);
                     if (st.on) {
-                        p.trigger_clip(st.velocity, sr, &st);
-                        apply_step_insert_locks(p, st);
-                    } else if (st.auto_mask != 0 || st.lock_start || st.lock_end
-                               || st.lock_pitch || st.lock_amp || st.lock_filt) {
-                        // Automation continues under ringing voices without retrigger.
-                        VoiceParams live = apply_step_locks(p.voice, st);
-                        for (auto& v : p.voices) {
-                            if (v.active()) v.live_params(live);
-                        }
-                        apply_step_insert_locks(p, st);
+                        // Build a momentary step with smoothed continuous params
+                        // so note-ons hear the glide, not a step snap.
+                        SeqStep hit = st;
+                        const float pos = float(std::fmod(step_f, double(brace)));
+                        VoiceParams smoothed = apply_smooth_step_locks(
+                            p.voice, lane, ls, brace, pos);
+                        // Re-pack continuous autos from smoothed voice into hit
+                        // so trigger_clip's apply_step_locks matches the glide.
+                        if (st.has_auto(AutoStart)) hit.start = smoothed.start;
+                        if (st.has_auto(AutoEnd)) hit.end = smoothed.end;
+                        if (st.has_auto(AutoLoop)) hit.loop_point = smoothed.loop_point;
+                        if (st.has_auto(AutoPitch)) hit.pitch = smoothed.transpose_semitones;
+                        if (st.has_auto(AutoFine)) hit.fine_cents = smoothed.fine_cents;
+                        if (st.has_auto(AutoAmpAtk)) hit.amp_attack_ms = smoothed.amp_attack_ms;
+                        if (st.has_auto(AutoAmpDec)) hit.amp_decay_ms = smoothed.amp_decay_ms;
+                        if (st.has_auto(AutoAmpSus)) hit.amp_sustain = smoothed.amp_sustain;
+                        if (st.has_auto(AutoAmpRel)) hit.amp_release_ms = smoothed.amp_release_ms;
+                        if (st.has_auto(AutoFiltCut)) hit.filter_base = smoothed.filter_base;
+                        if (st.has_auto(AutoFiltReso)) hit.filter_reso = smoothed.filter_reso;
+                        if (st.has_auto(AutoFiltAmt)) hit.filter_amount = smoothed.filter_amount;
+                        if (st.has_auto(AutoFiltAtk)) hit.filter_attack_ms = smoothed.filter_attack_ms;
+                        if (st.has_auto(AutoFiltDec)) hit.filter_decay_ms = smoothed.filter_decay_ms;
+                        if (st.has_auto(AutoFiltSus)) hit.filter_sustain = smoothed.filter_sustain;
+                        p.trigger_clip(hit.velocity, sr, &hit);
+                        apply_smooth_insert_locks(p, lane, ls, brace, pos);
                     }
+                    // Automation-only steps: buffer-rate smooth push above covers them.
                 }
             }
         }
@@ -1633,12 +1649,17 @@ void Engine::clear_auto_param(int pad_index, AutoParam param) {
 }
 
 void Engine::apply_playhead_automation(PadCell& p) {
-    // Merge current step locks into pad voice for sounding voices — no note_on.
-    const unsigned step = p.clip.step_index;
+    // Merge smoothed playhead locks into sounding voices — no note_on.
     VoiceParams params = p.voice;
-    if (p.clip.playing && step < p.clip.safe_length()) {
-        params = apply_step_locks(params, p.clip.steps[step]);
-        apply_step_insert_locks(p, p.clip.steps[step]);
+    if (p.clip.playing) {
+        const ClipLane& lane = static_cast<const ClipLane&>(p.clip);
+        const unsigned ls = lane.safe_loop_start();
+        const unsigned le = lane.safe_loop_end();
+        const unsigned brace = le >= ls ? (le - ls + 1u) : 1u;
+        const float pos = brace_step_position(
+            clock.sample_pos(), clock.samples_per_beat(), brace);
+        params = apply_smooth_step_locks(params, lane, ls, brace, pos);
+        apply_smooth_insert_locks(p, lane, ls, brace, pos);
     }
     for (auto& v : p.voices) {
         if (v.active()) v.live_params(params);
@@ -2424,9 +2445,9 @@ bool Engine::load_project() {
 }
 
 void Engine::new_project() {
-    // Blank project: same fresh-pad defaults as boot, with none of the demo
-    // notes or demo samples. Previous sequence, sample, FX, tune, filter, and
-    // mix must not survive. Loop stays one-shot until the player turns it on.
+    // Blank project: identical to cold start — no notes, no samples, fresh
+    // one-shot defaults. Previous sequence, sample, FX, tune, filter, and mix
+    // must not survive. Loop stays one-shot until the player turns it on.
     cancel_copy();
     {
         std::lock_guard<std::mutex> guard(load_lock);

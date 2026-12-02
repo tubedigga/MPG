@@ -160,6 +160,7 @@ public:
     bool paste_copy_to(int dest_pad); // next pad while latched (beats launch/Shift+pad)
     void queue_load_file(int pad, const std::string& path);
     void queue_preview_file(int pad, const std::string& path);
+    // Explicit load-demo / host tool only — boot and New Project stay blank.
     void queue_demo_if_empty();
     bool service_loads(); // service thread: perform pending load; true if work done
     void maybe_preview_cursor(); // queue preview for current browser file row

@@ -820,6 +820,127 @@ inline VoiceParams apply_step_locks(VoiceParams base, const SeqStep& st) {
     return base;
 }
 
+// Continuous RECORD automation (Ash): glide between adjacent step locks.
+// Discrete params (type / chop / oct / velocity) stay step-locked.
+inline bool auto_param_smooth(AutoParam p) {
+    switch (p) {
+    case AutoFiltType:
+    case AutoChop:
+    case AutoOct:
+    case AutoVelocity:
+        return false;
+    default:
+        return true;
+    }
+}
+
+// Fractional offset inside the brace (0 .. brace_len), same clock as clip playback.
+inline float brace_step_position(int64_t sample_pos, double samples_per_beat,
+                                 unsigned brace_len) {
+    if (brace_len == 0) return 0.f;
+    if (!(samples_per_beat > 0.0) || !std::isfinite(samples_per_beat)) return 0.f;
+    const double frames_per_16th = samples_per_beat * 0.25;
+    if (!(frames_per_16th > 1.0) || sample_pos < 0) return 0.f;
+    const double step_f = double(sample_pos) / frames_per_16th;
+    if (!std::isfinite(step_f) || step_f < 0.0) return 0.f;
+    const double pos = std::fmod(step_f, double(brace_len));
+    if (!std::isfinite(pos)) return 0.f;
+    return float(pos < 0.0 ? pos + double(brace_len) : pos);
+}
+
+// Resolve one automation lane at a fractional brace position.
+// Smooth params lerp when this step and the next both lock the lane; otherwise
+// hold the current step (manual locks stay stepped across empty neighbours).
+inline float smooth_auto_value(const ClipLane& lane, unsigned loop_start,
+                               unsigned brace_len, float pos_in_brace,
+                               AutoParam param, float pad_default) {
+    if (brace_len == 0) return pad_default;
+    float pos = pos_in_brace;
+    if (!std::isfinite(pos) || pos < 0.f) pos = 0.f;
+    unsigned i0 = unsigned(pos);
+    if (i0 >= brace_len) i0 = brace_len - 1;
+    float frac = pos - float(i0);
+    if (frac < 0.f) frac = 0.f;
+    if (frac > 1.f) frac = 1.f;
+    const unsigned step0 = loop_start + i0;
+    const unsigned step1 = loop_start + ((i0 + 1u) % brace_len);
+    const SeqStep& a = lane.step_at(step0);
+    const SeqStep& b = lane.step_at(step1);
+    if (!a.has_auto(param)) return pad_default;
+    const float va = seq_step_auto_value(a, param, VoiceParams {});
+    if (!auto_param_smooth(param) || !b.has_auto(param) || frac <= 0.f)
+        return va;
+    const float vb = seq_step_auto_value(b, param, VoiceParams {});
+    return va + (vb - va) * frac;
+}
+
+inline VoiceParams apply_smooth_step_locks(VoiceParams base, const ClipLane& lane,
+                                          unsigned loop_start, unsigned brace_len,
+                                          float pos_in_brace) {
+    // Same isolation rules as apply_step_locks — one lane never latches siblings.
+    auto take = [&](AutoParam p, float& dest) {
+        const unsigned i0 = brace_len == 0 ? 0u
+            : std::min(unsigned(std::max(0.f, pos_in_brace)), brace_len - 1u);
+        const SeqStep& st = lane.step_at(loop_start + i0);
+        if (!st.has_auto(p)) return;
+        dest = smooth_auto_value(lane, loop_start, brace_len, pos_in_brace, p, dest);
+    };
+    take(AutoStart, base.start);
+    take(AutoEnd, base.end);
+    take(AutoLoop, base.loop_point);
+    take(AutoPitch, base.transpose_semitones);
+    take(AutoFine, base.fine_cents);
+    take(AutoOct, base.octave);
+    take(AutoAmpAtk, base.amp_attack_ms);
+    take(AutoAmpDec, base.amp_decay_ms);
+    take(AutoAmpSus, base.amp_sustain);
+    take(AutoAmpRel, base.amp_release_ms);
+    take(AutoFiltCut, base.filter_base);
+    take(AutoFiltReso, base.filter_reso);
+    {
+        const unsigned i0 = brace_len == 0 ? 0u
+            : std::min(unsigned(std::max(0.f, pos_in_brace)), brace_len - 1u);
+        const SeqStep& st = lane.step_at(loop_start + i0);
+        if (st.has_auto(AutoFiltType)) {
+            const float v = smooth_auto_value(
+                lane, loop_start, brace_len, pos_in_brace, AutoFiltType, float(base.filter_type));
+            base.filter_type = clamp_filter_type(int(std::round(v)));
+        }
+    }
+    take(AutoFiltAmt, base.filter_amount);
+    take(AutoFiltAtk, base.filter_attack_ms);
+    take(AutoFiltDec, base.filter_decay_ms);
+    take(AutoFiltSus, base.filter_sustain);
+
+    // Legacy LOCK soft-tool (no modern bits): still step-snapped.
+    {
+        const unsigned i0 = brace_len == 0 ? 0u
+            : std::min(unsigned(std::max(0.f, pos_in_brace)), brace_len - 1u);
+        const SeqStep& st = lane.step_at(loop_start + i0);
+        if (st.lock_start && !st.has_auto(AutoStart)) base.start = st.start;
+        if (st.lock_end && !st.has_auto(AutoEnd)) base.end = st.end;
+        if (st.lock_pitch && !st.has_any_pitch_auto())
+            base.transpose_semitones = st.pitch;
+        if (st.lock_amp && !st.has_any_amp_auto()) {
+            base.amp_mode = AmpEnvMode::LoopAd;
+            base.amp_loop_ms = st.amp_loop_ms;
+        }
+    }
+    return base;
+}
+
+// While RECORD is latched, keep the last written value across newly entered steps
+// so a held knob does not drop back to the pad default between gestures.
+inline void sticky_propagate_autos(SeqStep& dest, const SeqStep& src) {
+    for (uint8_t i = 0; i < uint8_t(AutoCount); ++i) {
+        const AutoParam p = AutoParam(i);
+        if (!src.has_auto(p) || dest.has_auto(p)) continue;
+        dest.set_auto(p, seq_step_auto_value(src, p, VoiceParams {}));
+        if (p == AutoFxA || p == AutoFxB || p == AutoFxC)
+            dest.fx_lock_slot = src.fx_lock_slot;
+    }
+}
+
 struct PadCell {
     unsigned index = 0;
     std::string name;
@@ -1095,6 +1216,25 @@ inline void apply_step_insert_locks(PadCell& p, const SeqStep& st) {
     if (st.has_auto(AutoFxA)) p.inserts[s].a = st.fx_a;
     if (st.has_auto(AutoFxB)) p.inserts[s].b = st.fx_b;
     if (st.has_auto(AutoFxC)) p.inserts[s].c = st.fx_c;
+}
+
+inline void apply_smooth_insert_locks(PadCell& p, const ClipLane& lane,
+                                      unsigned loop_start, unsigned brace_len,
+                                      float pos_in_brace) {
+    const unsigned i0 = brace_len == 0 ? 0u
+        : std::min(unsigned(std::max(0.f, pos_in_brace)), brace_len - 1u);
+    const SeqStep& st = lane.step_at(loop_start + i0);
+    if (!st.has_auto(AutoFxA) && !st.has_auto(AutoFxB) && !st.has_auto(AutoFxC)) return;
+    const unsigned s = st.fx_lock_slot % k_insert_slots;
+    if (st.has_auto(AutoFxA))
+        p.inserts[s].a = smooth_auto_value(
+            lane, loop_start, brace_len, pos_in_brace, AutoFxA, p.inserts[s].a);
+    if (st.has_auto(AutoFxB))
+        p.inserts[s].b = smooth_auto_value(
+            lane, loop_start, brace_len, pos_in_brace, AutoFxB, p.inserts[s].b);
+    if (st.has_auto(AutoFxC))
+        p.inserts[s].c = smooth_auto_value(
+            lane, loop_start, brace_len, pos_in_brace, AutoFxC, p.inserts[s].c);
 }
 
 } // namespace sg

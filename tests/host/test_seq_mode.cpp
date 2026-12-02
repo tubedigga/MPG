@@ -36,6 +36,13 @@ static float render_peak(Engine& engine, unsigned frames) {
     return peak;
 }
 
+// Boot is blank — tests that need audible pads must load demos explicitly.
+static void load_demos(Engine& engine) {
+    engine.queue_demo_if_empty();
+    assert(engine.service_loads());
+    assert(engine.pads[0].has_sample());
+}
+
 int main() {
     assert(std::string(sg::launch_name(sg::LaunchMode::Toggle)) == "clip");
     assert(std::string(sg::seq_sub_label(sg::SeqSub::Lock)) == "LOCK");
@@ -198,7 +205,7 @@ int main() {
     {
         Engine sel;
         sel.audio_opened(44100);
-        sel.service_loads();
+        load_demos(sel);
         sel.enter_sample_mode();
         sel.select_pad(1);
         assert(sel.focused.load() == 1);
@@ -267,7 +274,7 @@ int main() {
     {
         Engine ux;
         ux.audio_opened(44100);
-        ux.service_loads();
+        load_demos(ux);
         ux.clock.set_running(true);
         ux.pads[0].clip.playing = true;
         ux.pads[0].clip.steps[0].on = true;
@@ -314,7 +321,7 @@ int main() {
     {
         Engine live;
         live.audio_opened(44100);
-        live.service_loads();
+        load_demos(live);
         live.clock.set_running(true);
         live.clock.set_global_quant(sg::LaunchQuant::Immediate);
         live.pads[0].clip.playing = true;
@@ -396,9 +403,8 @@ int main() {
         assert(std::fabs(p2.voice.start - (old_start + 0.15f)) < 1e-4f
                || p2.voice.start > old_start);
         live.nudge_edit(1, -0.05f); // end
-        live.nudge_edit(2, 7.f);    // pad-level pitch ±72 path
-        assert(std::fabs(p2.voice.transpose_semitones - 19.f) < 1e-3f
-               || p2.voice.transpose_semitones > 12.f);
+        live.nudge_edit(2, 7.f);    // pad-level pitch ±72 path (blank boot = 0 → 7)
+        assert(std::fabs(p2.voice.transpose_semitones - 7.f) < 1e-3f);
         const float old_cut = p2.voice.filter_base;
         const auto old_fmode = p2.voice.filter_mode;
         live.nudge_edit(4, 0.2f); // filter_base only — no mode/amount latch
@@ -552,7 +558,7 @@ int main() {
     {
         Engine ind;
         ind.audio_opened(44100);
-        ind.service_loads();
+        load_demos(ind);
         auto& p = ind.pads[0];
         p.voice.loop_mode = sg::LoopMode::Forward;
         p.voice.amp_mode = sg::AmpEnvMode::LoopFull;
@@ -603,7 +609,7 @@ int main() {
 
         Engine lp;
         lp.audio_opened(44100);
-        lp.service_loads();
+        load_demos(lp);
         auto& p = lp.pads[0];
         p.voice.start = 0.f;
         p.voice.end = 1.f;
@@ -683,6 +689,7 @@ int main() {
     }
 
     // Stock-style knob automation: Record writes playhead step; Erase clears param.
+    // Continuous params glide between adjacent locks (Ash — not step-snapped).
     {
         Engine aut;
         aut.audio_opened(44100);
@@ -710,6 +717,34 @@ int main() {
         assert(aut.auto_cleared_banner.load() == int(sg::AutoStart));
         assert(!aut.pads[0].clip.steps[3].has_auto(sg::AutoStart));
         assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoLoop));
+
+        // Smooth glide: adjacent CUT locks interpolate at mid-step.
+        {
+            auto& pad = aut.pads[0];
+            pad.clip.loop_start = 0;
+            pad.clip.loop_end = 15;
+            pad.clip.clamp_brace();
+            pad.clip.steps[4].set_auto(sg::AutoFiltCut, 0.0f);
+            pad.clip.steps[5].set_auto(sg::AutoFiltCut, 1.0f);
+            const float mid = sg::smooth_auto_value(
+                pad.clip, 0, 16, 4.5f, sg::AutoFiltCut, 0.5f);
+            assert(std::fabs(mid - 0.5f) < 1e-3f);
+            const float hold = sg::smooth_auto_value(
+                pad.clip, 0, 16, 4.25f, sg::AutoFiltCut, 0.5f);
+            assert(hold > 0.2f && hold < 0.35f);
+            // Discrete type stays stepped (no mid-step blend).
+            pad.clip.steps[4].set_auto(sg::AutoFiltType, 0.f);
+            pad.clip.steps[5].set_auto(sg::AutoFiltType, 2.f);
+            const float typed = sg::smooth_auto_value(
+                pad.clip, 0, 16, 4.9f, sg::AutoFiltType, 0.f);
+            assert(std::fabs(typed - 0.f) < 1e-4f);
+            // Sticky propagate while RECORD: next empty step inherits last write.
+            sg::SeqStep next {};
+            sg::sticky_propagate_autos(next, pad.clip.steps[4]);
+            assert(next.has_auto(sg::AutoFiltCut));
+            assert(std::fabs(next.filter_base - 0.0f) < 1e-4f);
+            assert(next.has_auto(sg::AutoFiltType));
+        }
 
         // SEQ while REC latched: pad hits write notes; clips stay playing (no launch toggle).
         aut.enter_seq_mode();
@@ -1479,7 +1514,7 @@ int main() {
     {
         Engine mu;
         mu.audio_opened(44100);
-        mu.service_loads();
+        load_demos(mu);
         mu.clock.set_running(true);
         mu.clock.set_tempo(120.f);
         mu.pads[0].clip.playing = true;
@@ -1622,7 +1657,7 @@ int main() {
         {
             Engine rv;
             rv.audio_opened(44100);
-            rv.service_loads();
+            load_demos(rv);
             rv.clock.set_running(false);
             auto& pad = rv.pads[0];
             pad.clip.playing = false;
@@ -1644,7 +1679,7 @@ int main() {
 
         Engine ed;
         ed.audio_opened(44100);
-        ed.service_loads();
+        load_demos(ed);
         auto& pad = ed.focus();
         auto src = pad.sample_ptr();
         assert(src && src->ok());
@@ -1674,12 +1709,13 @@ int main() {
         if (!src->path.empty()) assert(pad.library_path == src->path);
     }
 
-    // Boot + new project: sample/env one-shot defaults (Ash — loop only from saves).
+    // Boot + new project: blank pads, sample/env one-shot defaults (Ash).
     // Full Pad Bank A = 16 pads. Engine is ~2.5MB — heap-allocate in tests.
     assert(sg::k_num_pads == 16u);
     {
         auto boot = std::make_unique<Engine>();
         boot->audio_opened(44100);
+        assert(!boot->service_loads()); // cold start queues no demo load
         assert(boot->pads.size() == 16u);
         for (unsigned i = 0; i < sg::k_num_pads; ++i) {
             assert(boot->pads[i].voice.loop_mode == sg::LoopMode::OneShot);
@@ -1687,12 +1723,17 @@ int main() {
             assert(boot->pads[i].voice.filter_mode == sg::FilterEnvMode::Off);
             assert(boot->pads[i].voice.pitch_env_mode == sg::PitchEnvMode::Off);
             assert(!boot->pads[i].sample_note_on);
+            assert(!boot->pads[i].has_sample());
+            // Every pad starts empty — no demo notes on 1–2.
+            for (unsigned s = 0; s < boot->pads[i].clip.safe_length(); ++s) {
+                assert(!boot->pads[i].clip.steps[s].on);
+                assert(boot->pads[i].clip.steps[s].auto_mask == 0u);
+            }
+            assert(std::fabs(boot->pads[i].voice.filter_base - 1.f) < 1e-3f);
+            assert(std::fabs(boot->pads[i].voice.start) < 1e-4f);
+            assert(std::fabs(boot->pads[i].voice.end - 1.f) < 1e-4f);
+            assert(std::fabs(boot->pads[i].voice.transpose_semitones) < 1e-4f);
         }
-        // Pads 3–16 start with empty lanes (demo notes only on 1–2).
-        bool any_on = false;
-        for (unsigned s = 0; s < boot->pads[2].clip.safe_length(); ++s)
-            if (boot->pads[2].clip.steps[s].on) any_on = true;
-        assert(!any_on);
     }
     {
         auto np = std::make_unique<Engine>();
@@ -1837,7 +1878,7 @@ int main() {
     {
         Engine cp;
         cp.audio_opened(44100);
-        cp.service_loads();
+        load_demos(cp);
         // Force distinct samples / sequences on the two pads.
         cp.pads[0].clip.ensure_length(16);
         cp.pads[1].clip.ensure_length(16);
@@ -2421,7 +2462,7 @@ int main() {
         auto prep = []() {
             auto e = std::make_unique<Engine>();
             e->audio_opened(44100);
-            e->service_loads();
+            load_demos(*e);
             e->clock.set_running(false);
             auto& pad = e->pads[0];
             pad.level = 1.f;
