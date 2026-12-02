@@ -11,6 +11,14 @@
 #include <exception>
 #include <string>
 
+namespace {
+// Top strip on every page. Soft chips used to start at y=2 (bottom y=30).
+// The bar takes that 2px margin plus 2px off the chip so content under the
+// chips stays where it was.
+constexpr int k_transport_bar_h = 6;
+constexpr int k_soft_bottom = 30;
+} // namespace
+
 SampleGlitchApp::SampleGlitchApp() = default;
 
 void SampleGlitchApp::audio_opened(const AudioFormat& format) {
@@ -1159,22 +1167,24 @@ void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const 
 void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2,
                                        const char* b3, int active_col) {
     // FUI soft chips — bright white on black; active = orange underline (Ash ui-refs).
-    const int soft_y = 2;
+    // Sit just under the transport bar. Chip bottom stays at y=30.
+    const int soft_y = k_transport_bar_h;
+    const int chip_h = k_soft_bottom - soft_y;
     const char* labels[3] = {b1, b2, b3};
     for (int i = 0; i < 3; ++i) {
         const float x = 8.f + float(i) * 104.f;
         const bool on = active_col == i;
         g.setColour(juce::Colours::black);
-        g.fillRect(x, float(soft_y), 96.f, 28.f);
+        g.fillRect(x, float(soft_y), 96.f, float(chip_h));
         g.setColour(juce::Colours::white);
-        g.drawRect(x, float(soft_y), 96.f, 28.f, 1.f);
+        g.drawRect(x, float(soft_y), 96.f, float(chip_h), 1.f);
         if (on) {
             g.setColour(juce::Colour(0xffff4500));
-            g.fillRect(x + 8.f, float(soft_y + 25), 80.f, 2.f);
+            g.fillRect(x + 8.f, float(soft_y + chip_h - 3), 80.f, 2.f);
         }
         g.setColour(juce::Colours::white);
         g.setFont(on ? 11.0f : 10.0f);
-        g.drawFittedText(labels[i], int(x) + 2, soft_y + 1, 92, 26,
+        g.drawFittedText(labels[i], int(x) + 2, soft_y + 1, 92, chip_h - 2,
                          juce::Justification::centred, 2);
     }
 }
@@ -1388,7 +1398,7 @@ void SampleGlitchApp::draw_cleared_banner(juce::Graphics& g) {
                   sg::auto_param_name(sg::AutoParam(p)));
     g.setColour(juce::Colours::white);
     g.setFont(12.0f);
-    g.drawText(line, 8, 0, 304, 14, juce::Justification::centred, false);
+    g.drawText(line, 8, k_transport_bar_h, 304, 14, juce::Justification::centred, false);
 }
 
 void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad, sg::PadPage page) {
@@ -1551,7 +1561,6 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     const int view = engine_.seq_view_clamped();
     const unsigned show = unsigned(std::min(zoom, int(len)));
     const int cursor = engine_.seq_cursor_clamped();
-    const unsigned play_step = pad.clip.step_index;
     const unsigned brace_a = pad.clip.safe_loop_start();
     const unsigned brace_b = pad.clip.safe_loop_end();
 
@@ -1610,7 +1619,6 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
         const bool on = st.on;
         const bool in_br = abs >= brace_a && abs <= brace_b;
         const bool cur = int(abs) == cursor;
-        const bool play = pad.clip.playing && play_step == abs;
         const bool is_armed = armed >= 0 && abs == unsigned(armed);
         const bool has_this_lock = st.has_auto(lock_ap);
         juce::Colour fill = in_br ? juce::Colour(0xff1a1a1a) : juce::Colour(0xff0a0a0a);
@@ -1630,7 +1638,8 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
         } else if (on) {
             fill = note_col;
         }
-        if (play) fill = juce::Colour(0xffffffff); // playhead white (FUI)
+        // No step flash here. The transport bar at the top of the screen is the
+        // playhead, and it is not gated on clip.playing.
         const int bx = 8 + int(i * step_w) + 1;
         const int bw = std::max(2, int(step_w) - 2);
         const int by = lane_y + 6 + (slot_h - bar_h);
@@ -2112,6 +2121,29 @@ void SampleGlitchApp::draw_confirm_overlay(juce::Graphics& g) {
                juce::Justification::centred, false);
 }
 
+void SampleGlitchApp::draw_transport_bar(juce::Graphics& g) {
+    // One bar, top of every page. Phase comes from the clock inside the focused
+    // pad's loop brace — not from clip.playing, so edits, stop, and retrigger
+    // cannot hide it. Fill grows across the region and wraps when it loops.
+    const int focus = std::clamp(engine_.focused.load(), 0, int(sg::k_num_pads) - 1);
+    const auto& clip = engine_.pads[size_t(focus)].clip;
+    const float frac = sg::brace_transport_fraction(
+        engine_.clock.sample_pos(), engine_.clock.samples_per_beat(), clip.brace_length());
+    int w = g.getClipBounds().getWidth();
+    if (w <= 0) w = 320;
+    // Solid orange track stays readable on black when the fill is empty (region start).
+    // The brighter fill is the position inside the loop.
+    g.setColour(juce::Colour(0xffc25012));
+    g.fillRect(0, 0, w, k_transport_bar_h);
+    int fill_w = int(std::lround(double(w) * double(std::clamp(frac, 0.f, 1.f))));
+    if (fill_w < 0) fill_w = 0;
+    if (fill_w > w) fill_w = w;
+    if (fill_w > 0) {
+        g.setColour(juce::Colour(0xffff8c28));
+        g.fillRect(0, 0, fill_w, k_transport_bar_h);
+    }
+}
+
 void SampleGlitchApp::draw(juce::Graphics& g) {
     try {
         if (!font_) font_ = load_typeface();
@@ -2141,4 +2173,6 @@ void SampleGlitchApp::draw(juce::Graphics& g) {
     } catch (...) {
         g.fillAll(juce::Colours::black);
     }
+    // After page paints (some call fillAll) so the bar stays on top of every page.
+    draw_transport_bar(g);
 }
