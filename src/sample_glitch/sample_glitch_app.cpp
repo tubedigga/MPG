@@ -1990,26 +1990,28 @@ void SampleGlitchApp::draw_pad_fx(juce::Graphics& g) {
         g.drawRect(164, area_top, 148, area_h, 1);
         g.setFont(11.0f);
         g.drawText("CATALOG", 168, area_top + 2, 140, 12, juce::Justification::centredLeft, false);
-        const int cat = std::clamp(pad.fx_catalog, 0, int(sg::InsertFx::Count) - 1);
-        const int cat_n = int(sg::InsertFx::Count);
+        const int cat = sg::insert_fx_catalog_index(sg::insert_fx_from_raw(
+            uint8_t(std::clamp(pad.fx_catalog, 0, 255))));
+        const int cat_n = int(sg::k_insert_fx_catalog_count);
         const int list_top = area_top + 16;
         const int list_h = area_bottom - list_top - 2;
         const int row_h = std::max(12, list_h / cat_n);
         for (int i = 0; i < cat_n; ++i) {
             const int y = list_top + i * row_h;
             if (y + row_h > area_bottom) break;
+            const auto fx = sg::insert_fx_catalog_at(unsigned(i));
             if (i == cat) {
                 // FX highlight — orange-red on black (never black-on-black) (Ash).
                 g.setColour(juce::Colour(0xffff4500));
                 g.fillRect(168, y, 140, row_h);
                 g.setColour(juce::Colours::black);
                 g.setFont(12.0f);
-                g.drawText(sg::insert_fx_name(sg::InsertFx(i)), 170, y, 136, row_h,
+                g.drawText(sg::insert_fx_name(fx), 170, y, 136, row_h,
                            juce::Justification::centredLeft, false);
             } else {
                 g.setColour(juce::Colours::white);
                 g.setFont(12.0f);
-                g.drawText(sg::insert_fx_name(sg::InsertFx(i)), 170, y, 136, row_h,
+                g.drawText(sg::insert_fx_name(fx), 170, y, 136, row_h,
                            juce::Justification::centredLeft, false);
             }
         }

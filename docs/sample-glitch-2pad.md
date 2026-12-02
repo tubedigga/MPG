@@ -92,7 +92,7 @@ Press **Tap Tempo** in any mode to latch a mid-screen BPM overlay; press again t
 | **Hold Pad FX + pad** | Select that pad’s effects — stay on Pad FX, same slots / params / mix page. Does **not** start, stop, or retrigger the clip, and does **not** run Shift+pad shortcuts (half/double and the rest). Releasing Pad FX leaves you on the new pad. A pad press **without** holding Pad FX still launches/stops. All **16** Bank A pads. |
 | **Knob FX** | Stock **global send** — unimplemented for now (**never** jumps to Amp). |
 
-Suite: Off / Delay / Reverb / Crush / Drive / Decimate / Chorus / Ring.
+Suite: Off / Delay / Reverb / Sample / Drive / Chorus / Ring. Sample is a real sample-and-hold (no lowpass, no interpolation). RATE runs from the engine sample rate down to 200 Hz. Old Crush and Decimate slots read as Sample.
 
 ## Sample Select
 
