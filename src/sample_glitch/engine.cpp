@@ -1363,14 +1363,13 @@ void Engine::record_auto(AutoParam param, float value) {
 }
 
 void Engine::request_erase_auto(AutoParam param) {
-    // Immediate clear + brief white flash at top of graphic (Ash — not a blocking overlay).
+    // Immediate clear + mid-screen confirm toast (same as Metro / Shift+pad — Ash).
+    // Top-of-graphic white text was lost under chop markers / soft chips.
     clear_auto_param(focused.load(), param);
     erase_auto_param.store(-1);
-    auto_cleared_banner.store(int(param));
-    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-    auto_cleared_ns.store(uint64_t(ns));
-    set_status(std::string("automation cleared for ") + auto_param_name(param));
+    auto_cleared_banner.store(-1);
+    auto_cleared_ns.store(0);
+    flash_confirm(std::string("cleared ") + auto_param_name(param));
 }
 
 void Engine::confirm_erase_auto() {
@@ -1385,7 +1384,7 @@ void Engine::confirm_erase_auto() {
 void Engine::cancel_erase_auto() {
     if (erase_auto_param.load() < 0) return;
     erase_auto_param.store(-1);
-    set_status("Erase cancelled");
+    flash_confirm("Erase cancelled");
 }
 
 AutoParam Engine::current_lock_param() const {
@@ -1485,7 +1484,7 @@ void Engine::break_undo_coalesce() {
 
 bool Engine::undo() {
     if (undo_stack_.empty()) {
-        set_status("UNDO — empty");
+        flash_confirm("UNDO — empty");
         return false;
     }
     const UndoFrame frame = undo_stack_.back();
@@ -1502,7 +1501,7 @@ bool Engine::undo() {
 
 bool Engine::redo() {
     if (redo_stack_.empty()) {
-        set_status("REDO — empty");
+        flash_confirm("REDO — empty");
         return false;
     }
     const UndoFrame frame = redo_stack_.back();

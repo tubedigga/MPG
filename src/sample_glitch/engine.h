@@ -94,10 +94,11 @@ public:
     // Never stops clips; never SAMPLE↔SEQ flip. SEQ pads do not launch while on;
     // SAMPLE pads still trigger the sample.
     std::atomic<bool> auto_record {false};
-    // Erase+knob prompt pending (-1 = none). Cleared notice = brief white top flash.
+    // Erase+knob prompt pending (-1 = none). Cleared notice uses flash_confirm toast.
     std::atomic<int> erase_auto_param {-1};
-    std::atomic<int> auto_cleared_banner {-1}; // AutoParam index while flashing
-    std::atomic<uint64_t> auto_cleared_ns {0}; // steady_clock ns when erase fired
+    // Legacy top-banner atomics — kept cleared; toast is confirm_text / confirm_ns.
+    std::atomic<int> auto_cleared_banner {-1};
+    std::atomic<uint64_t> auto_cleared_ns {0};
     // SEQ Shift+K1 selects AutoParam; Shift+K2 writes value on hover step (Ash).
     // Shift+/- is stock undo/redo — never cycles lock params.
     std::atomic<uint8_t> lock_param {uint8_t(AutoStart)};
@@ -276,7 +277,7 @@ public:
     void clear_pad_sample(int pad);
     void toggle_auto_record();    // RECORD arm — never stops clips / never flips SAMPLE/SEQ
     void record_auto(AutoParam param, float value); // write to playhead step if recording
-    void request_erase_auto(AutoParam param);       // Erase+knob → clear + brief top flash
+    void request_erase_auto(AutoParam param);       // Erase+knob → clear + flash_confirm toast
     void confirm_erase_auto();                      // B2 yes (if prompt path used)
     void cancel_erase_auto();                       // B3 no
     void clear_auto_param(int pad, AutoParam param); // wipe that param across lane

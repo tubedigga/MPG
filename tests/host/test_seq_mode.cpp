@@ -711,10 +711,12 @@ int main() {
         assert(std::fabs(aut.pads[0].clip.steps[3].start - 0.25f) < 1e-4f);
         aut.record_auto(sg::AutoLoop, 0.33f);
         assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoLoop));
-        // Erase+knob clears immediately + sets brief top flash banner.
+        // Erase+knob clears immediately + mid-screen flash_confirm toast (Ash).
         aut.request_erase_auto(sg::AutoStart);
         assert(aut.erase_auto_param.load() < 0);
-        assert(aut.auto_cleared_banner.load() == int(sg::AutoStart));
+        assert(aut.auto_cleared_banner.load() < 0); // top banner retired
+        assert(aut.confirm_ns.load() != 0);
+        assert(std::string(aut.confirm_text.data()) == "cleared START");
         assert(!aut.pads[0].clip.steps[3].has_auto(sg::AutoStart));
         assert(aut.pads[0].clip.steps[3].has_auto(sg::AutoLoop));
 
@@ -2134,9 +2136,23 @@ int main() {
         assert(u.undo());
         assert(pad.clip.steps[1].on);
         assert(u.redo_depth() >= 1);
+        assert(std::string(u.confirm_text.data()).find("Undo") == 0);
+        assert(u.confirm_ns.load() != 0);
 
         assert(u.redo());
         assert(!pad.clip.steps[1].on);
+        assert(std::string(u.confirm_text.data()).find("Redo") == 0);
+
+        // Empty stack still uses the mid-screen toast (not a top status line).
+        {
+            Engine empty_u;
+            empty_u.audio_opened(44100);
+            assert(!empty_u.undo());
+            assert(std::string(empty_u.confirm_text.data()) == "UNDO — empty");
+            assert(empty_u.confirm_ns.load() != 0);
+            assert(!empty_u.redo());
+            assert(std::string(empty_u.confirm_text.data()) == "REDO — empty");
+        }
 
         // Shift+K1 selects lock param; Shift+K2 writes hover value.
         u.set_lock_param_from_knob(0.f); // AutoStart

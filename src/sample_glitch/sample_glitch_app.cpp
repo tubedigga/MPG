@@ -655,12 +655,12 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         engine_.ensure_undo_point("automation");
     };
 
-    // Stock Erase+knob: prompt to clear that parameter's automation.
+    // Stock Erase+knob: clear that parameter's automation (mid-screen toast).
     if (erase_held_ && (control == SurfaceControl::K1 || control == SurfaceControl::K2
                          || control == SurfaceControl::K3)) {
         const int ap = auto_for_knob(control);
         if (ap >= 0) engine_.request_erase_auto(sg::AutoParam(ap));
-        else engine_.set_status("No automation on this knob");
+        else engine_.flash_confirm("no automation");
         return;
     }
 
@@ -1486,24 +1486,9 @@ void SampleGlitchApp::draw_mixer_vu(juce::Graphics& g, int x, int y, int w, int 
     }
 }
 
-void SampleGlitchApp::draw_cleared_banner(juce::Graphics& g) {
-    // Ash: white text along the top of the graphic — brief flash, never obscures view.
-    const int p = engine_.auto_cleared_banner.load();
-    if (p < 0 || p >= int(sg::AutoCount)) return;
-    const uint64_t set_ns = engine_.auto_cleared_ns.load();
-    const auto now_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
-    constexpr uint64_t k_flash_ns = 450ull * 1000ull * 1000ull; // ~½s
-    if (now_ns < set_ns || now_ns - set_ns > k_flash_ns) {
-        engine_.auto_cleared_banner.store(-1);
-        return;
-    }
-    char line[64];
-    std::snprintf(line, sizeof(line), "automation cleared for %s",
-                  sg::auto_param_name(sg::AutoParam(p)));
-    g.setColour(juce::Colours::white);
-    g.setFont(12.0f);
-    g.drawText(line, 8, k_transport_bar_h, 304, 14, juce::Justification::centred, false);
+void SampleGlitchApp::draw_cleared_banner(juce::Graphics& /*g*/) {
+    // Retired: Erase+knob clear now uses flash_confirm mid-screen toast (Ash).
+    // Top white text sat under chop markers / soft chips and was unreadable.
 }
 
 void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad, sg::PadPage page) {
@@ -2371,7 +2356,8 @@ void SampleGlitchApp::draw_tempo_overlay(juce::Graphics& g) {
 }
 
 void SampleGlitchApp::draw_confirm_overlay(juce::Graphics& g) {
-    // Half-size tempo-style toast after Shift+pad commits; ~1.5s then gone (Ash).
+    // Mid-screen toast: Metro / Shift+pad / erase-auto / undo / redo (Ash).
+    // Opaque fill so orange chop markers cannot bleed through the text.
     const uint64_t set_ns = engine_.confirm_ns.load();
     if (set_ns == 0) return;
     const auto now_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -2382,11 +2368,11 @@ void SampleGlitchApp::draw_confirm_overlay(juce::Graphics& g) {
         return;
     }
     if (engine_.confirm_text[0] == '\0') return;
-    // ~half of tempo overlay (272×90 → 200×48), faded fill, no alert border.
+    // ~half of tempo overlay (272×90 → 200×48), no alert border.
     constexpr float w = 200.f, h = 48.f;
     const float x = (320.f - w) * 0.5f;
     const float y = 96.f;
-    g.setColour(juce::Colour(0x990a0e14));
+    g.setColour(juce::Colour(0xf00a0e14)); // nearly opaque — chops must not obscure
     g.fillRoundedRectangle(x, y, w, h, 5.f);
     g.setColour(juce::Colours::white);
     g.setFont(16.0f);
