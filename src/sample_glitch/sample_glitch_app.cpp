@@ -976,15 +976,23 @@ void SampleGlitchApp::lights(SurfaceLights& lights, Clock::time_point) {
     lights.button(SurfaceButton::Mute,
                   mute_held_ ? ButtonLight::Bright : ButtonLight::Off);
 
+    // Focused pad = clearly bright; unfocused = dim — edit target must be obvious (Ash).
+    const int focus_i = engine_.focused.load();
     for (unsigned pad = 0; pad < 16; ++pad) {
         if (pad >= sg::k_num_pads) { lights.pad(pad, Rgb {}); continue; }
         const auto& p = engine_.pads[pad];
+        const bool focus = int(pad) == focus_i;
         Rgb c {};
-        if (p.audio_muted.load()) c = Rgb {40, 40, 48}; // audio-muted (seq still runs)
-        else if (p.held) c = Rgb {220, 70, 90};
-        else if (p.clip.playing) c = Rgb {240, 160, 40};
-        else if (int(pad) == engine_.focused.load()) c = Rgb {70, 120, 200};
-        else if (p.has_sample()) c = Rgb {50, 40, 70};
+        if (p.audio_muted.load())
+            c = focus ? Rgb {72, 72, 88} : Rgb {16, 16, 20}; // muted; focus still readable
+        else if (p.held)
+            c = focus ? Rgb {255, 95, 115} : Rgb {90, 28, 38};
+        else if (p.clip.playing)
+            c = focus ? Rgb {255, 195, 55} : Rgb {64, 40, 10}; // play orange, focus brighter
+        else if (focus)
+            c = Rgb {190, 225, 255}; // bright edit focus
+        else if (p.has_sample())
+            c = Rgb {16, 12, 22}; // dim loaded, not focused
         lights.pad(pad, c);
     }
 }
