@@ -212,7 +212,7 @@ public:
     void apply_due_launches();
     // Focus only — hold SAMPLE + pad (no trigger) or hold SEQ + pad (no launch/stop).
     void select_pad(int pad);
-    void toggle_sample_note_on(); // Shift+Chop — per focused pad; visible on screen
+    void toggle_sample_note_on(); // Shift+Chop — gate while held; flash_confirm toast
 
     // Sequencer note entry helper (cursor step — wheel path / tests).
     void seq_pad_note_entry(int pad, float velocity);
