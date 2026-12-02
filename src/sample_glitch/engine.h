@@ -107,6 +107,9 @@ public:
     std::atomic<int> assign_banner_pad {0}; // 1-based pad; 0 = idle
     std::atomic<uint64_t> assign_banner_ns {0};
     std::array<char, 48> assign_banner_name {{}};
+    // Shift+pad commit confirm: half-size tempo-style toast, ~1.5s (Ash).
+    std::atomic<uint64_t> confirm_ns {0};
+    std::array<char, 48> confirm_text {{}};
 
     // Load queue: MIDI asks, service fulfills, audio swaps shared_ptr.
     std::mutex load_lock;
@@ -125,6 +128,7 @@ public:
     void set_preview_volume(float v01); // browser K3 — live gain, no Shift+wheel
     void nudge_preview_volume(float delta01); // kept for tests / absolute deltas
     void flash_assign_banner(std::string_view name, int pad0);
+    void flash_confirm(std::string_view text); // short mid-screen confirm after commits
     void queue_load_file(int pad, const std::string& path);
     void queue_preview_file(int pad, const std::string& path);
     void queue_demo_if_empty();

@@ -1003,6 +1003,24 @@ int main() {
         assert(c.steps[34].has_auto(sg::AutoStart));
     }
 
+    // Shift+pad commit confirm toast (Ash).
+    {
+        Engine conf;
+        conf.audio_opened(44100);
+        assert(conf.confirm_ns.load() == 0);
+        conf.flash_confirm("sequence doubled");
+        assert(conf.confirm_ns.load() != 0);
+        assert(std::string(conf.confirm_text.data()) == "sequence doubled");
+        conf.double_length();
+        assert(std::string(conf.confirm_text.data()) == "sequence doubled");
+        conf.half_length();
+        assert(std::string(conf.confirm_text.data()) == "sequence halved");
+        conf.half_speed();
+        assert(std::string(conf.confirm_text.data()) == "half speed");
+        conf.double_speed();
+        assert(std::string(conf.confirm_text.data()) == "double speed");
+    }
+
     // Marker colors: sample start/SEQ brace start = green; end = red (Ash).
     {
         assert(sg::marker_start_argb() == 0xff22c55e);

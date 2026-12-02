@@ -2017,6 +2017,30 @@ void SampleGlitchApp::draw_tempo_overlay(juce::Graphics& g) {
                24, 128, 272, 20, juce::Justification::centred, false);
 }
 
+void SampleGlitchApp::draw_confirm_overlay(juce::Graphics& g) {
+    // Half-size tempo-style toast after Shift+pad commits; ~1.5s then gone (Ash).
+    const uint64_t set_ns = engine_.confirm_ns.load();
+    if (set_ns == 0) return;
+    const auto now_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    constexpr uint64_t k_flash_ns = 1500ull * 1000ull * 1000ull;
+    if (now_ns < set_ns || now_ns - set_ns > k_flash_ns) {
+        engine_.confirm_ns.store(0);
+        return;
+    }
+    if (engine_.confirm_text[0] == '\0') return;
+    // ~half of tempo overlay (272×90 → 200×48), faded fill, no alert border.
+    constexpr float w = 200.f, h = 48.f;
+    const float x = (320.f - w) * 0.5f;
+    const float y = 96.f;
+    g.setColour(juce::Colour(0x990a0e14));
+    g.fillRoundedRectangle(x, y, w, h, 5.f);
+    g.setColour(juce::Colours::white);
+    g.setFont(16.0f);
+    g.drawText(engine_.confirm_text.data(), int(x), int(y), int(w), int(h),
+               juce::Justification::centred, false);
+}
+
 void SampleGlitchApp::draw(juce::Graphics& g) {
     try {
         if (!font_) font_ = load_typeface();
@@ -2037,6 +2061,7 @@ void SampleGlitchApp::draw(juce::Graphics& g) {
             draw_sample_mode(g);
         }
         draw_tempo_overlay(g); // any mode
+        draw_confirm_overlay(g);
         draw_cleared_banner(g);
     } catch (const std::exception& e) {
         g.fillAll(juce::Colours::black);

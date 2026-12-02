@@ -220,6 +220,15 @@ void Engine::flash_assign_banner(std::string_view name, int pad0) {
     set_status(line);
 }
 
+void Engine::flash_confirm(std::string_view text) {
+    const size_t n = std::min(text.size(), confirm_text.size() - 1);
+    if (n) std::memcpy(confirm_text.data(), text.data(), n);
+    confirm_text[n] = '\0';
+    confirm_ns.store(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count()));
+    set_status(confirm_text.data());
+}
+
 void Engine::browser_activate() {
     // Wheel click: ".." / folder → enter; WAV/AIFF → assign to focused pad (stay in browser).
     BrowserEntry chosen;
@@ -803,7 +812,7 @@ void Engine::trim_sample_to_region() {
     p.voice.loop_point = 0.f;
     p.ram_edited = true;
     p.sync_edit_to_voice();
-    set_status("trimmed to start–end (RAM · library safe)");
+    flash_confirm("sample trimmed");
 }
 
 void Engine::apply_seq_soft(unsigned soft_index) {
@@ -1067,7 +1076,7 @@ void Engine::half_length() {
     focus().clip.half();
     clamp_seq_cursor();
     follow_seq_view();
-    set_status(focus().name + " HALF SEQ len " + std::to_string(focus().clip.safe_length()));
+    flash_confirm("sequence halved");
 }
 void Engine::double_length() {
     // Stock Shift+DOUBLE: duplicate brace contents; push later steps; expand brace.
@@ -1076,7 +1085,7 @@ void Engine::double_length() {
     focus().clip.double_brace();
     clamp_seq_cursor();
     follow_seq_view();
-    set_status(focus().name + " DOUBLE brace → len " + std::to_string(focus().clip.safe_length()));
+    flash_confirm("sequence doubled");
 }
 void Engine::trim_seq_to_brace() {
     break_undo_coalesce();
@@ -1090,13 +1099,13 @@ void Engine::half_speed() {
     focus().clip.half_speed();
     clamp_seq_cursor();
     follow_seq_view();
-    set_status(focus().name + " HALF SPEED");
+    flash_confirm("half speed");
 }
 void Engine::double_speed() {
     focus().clip.double_speed();
     clamp_seq_cursor();
     follow_seq_view();
-    set_status(focus().name + " DOUBLE SPEED");
+    flash_confirm("double speed");
 }
 
 void Engine::cycle_launch_mode(int pad_index) {
