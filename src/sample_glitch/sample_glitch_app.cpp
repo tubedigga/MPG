@@ -132,6 +132,15 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 return;
             }
 
+            // Hold Pad FX + pad: stay on this Pad FX page and focus that pad's
+            // inserts. No launch/stop/retrigger. Beats Shift+pad shortcuts
+            // (half/double and the rest). A bare pad still falls through (Ash).
+            if (sg::pad_fx_hold_selects(pad_fx_hold_, event.pad)) {
+                engine_.select_pad_fx(event.pad);
+                sg::pad_fx_hold_consumed_pad(pad_fx_hold_);
+                return;
+            }
+
             if (engine_.shift.load() && event.pad >= 0) {
                 // Ash: Shift+pad = ONLY stock shortcuts — never start/stop.
                 switch (event.pad) {
@@ -269,6 +278,15 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         engine_.enter_sample_mode();
         return;
     }
+    if (button == SurfaceButton::PadFx) {
+        // Hold Pad FX + pad = select that pad's FX without launch/stop (Ash).
+        // Short press still opens or closes the editor. Close waits for release
+        // so a hold can pick a pad and stay on the same slots/params/mix page.
+        const bool on = sg::PadPage(engine_.page.load()) == sg::PadPage::PadFx;
+        if (sg::pad_fx_button_edge(pad_fx_hold_, on, pressed))
+            engine_.enter_pad_fx_page();
+        return;
+    }
     if (!pressed) return;
 
     using B = SurfaceButton;
@@ -401,8 +419,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         else engine_.enter_chop_page();
         break;
     case B::PadFx:
-        // Ash: Pad FX = per-pad insert editor (not project / not Amp).
-        engine_.enter_pad_fx_page();
+        // Press and release are handled above (hold + pad select, short-press toggle).
         break;
     case B::KnobFx:
         // Stock global send — leave unimplemented for now (never jump to Amp).

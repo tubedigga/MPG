@@ -68,6 +68,8 @@ private:
     bool seq_held_ = false;
     // Hold SAMPLE + pad = select without triggering (stock).
     bool sample_held_ = false;
+    // Hold Pad FX + pad = select that pad's FX (no launch/stop). Short press still toggles.
+    sg::PadFxHoldGesture pad_fx_hold_ {};
     // Hold Mute + pad = audio mute/unmute (sequence keeps running).
     bool mute_held_ = false;
     // SEQ Shift lock session: block accidental Sample Select → browser.
