@@ -268,7 +268,11 @@ public:
     // Shift is held (Ash): drop a note, then set its lock without releasing Shift.
     // Shift+wheel scroll and Shift+K1/K2/K3 are separate paths.
     void seq_wheel_click(bool shift_held);
-    void clear_focused_lane();    // Erase+Seq ONLY: clear all notes on focused pad lane
+    void clear_focused_lane();    // Erase+Seq: clear all notes on focused pad lane
+    // Erase+pad in SEQ: clear that pad's sequence notes only (sample/params untouched).
+    void clear_pad_lane(int pad);
+    // Erase+pad in SAMPLE: clear that pad's sample assignment only (sequence stays).
+    void clear_pad_sample(int pad);
     void toggle_auto_record();    // RECORD arm — never stops clips / never flips SAMPLE/SEQ
     void record_auto(AutoParam param, float value); // write to playhead step if recording
     void request_erase_auto(AutoParam param);       // Erase+knob → clear + brief top flash

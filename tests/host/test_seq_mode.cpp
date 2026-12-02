@@ -108,6 +108,77 @@ int main() {
     assert(!engine.focus().clip.steps[2].on);
     assert(!engine.focus().clip.steps[5].on);
 
+    // Erase+pad clears that pad's sequence notes only — sample/params stay (Ash).
+    {
+        Engine erase_pad;
+        erase_pad.audio_opened(44100);
+        erase_pad.service_loads();
+        erase_pad.enter_seq_mode();
+        erase_pad.select_pad(0);
+        auto& src = erase_pad.pads[0];
+        auto& dst = erase_pad.pads[2];
+        src.clip.ensure_length(16);
+        dst.clip.ensure_length(16);
+        src.clip.steps[1].on = true;
+        dst.clip.steps[0].on = true;
+        dst.clip.steps[4].on = true;
+        dst.clip.steps[4].velocity = 0.55f;
+        dst.clip.steps[4].set_auto(sg::AutoPitch, -12.f);
+        const float keep_start = dst.voice.start;
+        const float keep_end = dst.voice.end;
+        const float keep_pitch = dst.voice.transpose_semitones;
+        const auto keep_name = dst.name;
+        erase_pad.clear_pad_lane(2);
+        assert(erase_pad.focused.load() == 2);
+        assert(!dst.clip.steps[0].on);
+        assert(!dst.clip.steps[4].on);
+        assert(!dst.clip.steps[4].has_auto(sg::AutoPitch));
+        assert(src.clip.steps[1].on); // other pads untouched
+        assert(dst.voice.start == keep_start);
+        assert(dst.voice.end == keep_end);
+        assert(dst.voice.transpose_semitones == keep_pitch);
+        assert(dst.name == keep_name);
+    }
+
+    // SAMPLE Erase+pad clears sample assignment only — sequence stays (Ash).
+    {
+        Engine erase_samp;
+        erase_samp.audio_opened(44100);
+        erase_samp.service_loads();
+        erase_samp.enter_sample_mode();
+        erase_samp.select_pad(0);
+        auto& keep = erase_samp.pads[0];
+        auto& wipe = erase_samp.pads[3];
+        wipe.load(std::make_shared<sg::LoadedSample>(sg::synth_demo("snare")));
+        wipe.library_path = "keep-me-gone.wav";
+        wipe.ram_edited = true;
+        wipe.equal_chop_split(4);
+        wipe.voice.transpose_semitones = -5.f;
+        wipe.clip.ensure_length(16);
+        wipe.clip.steps[2].on = true;
+        wipe.clip.steps[2].set_auto(sg::AutoPitch, 3.f);
+        keep.clip.ensure_length(16);
+        keep.clip.steps[0].on = true;
+        assert(wipe.has_sample());
+        erase_samp.clear_pad_sample(3);
+        assert(erase_samp.focused.load() == 3);
+        assert(!wipe.has_sample());
+        assert(wipe.library_path.empty());
+        assert(!wipe.ram_edited);
+        assert(wipe.chop_count == 0);
+        assert(wipe.clip.steps[2].on); // sequence untouched
+        assert(wipe.clip.steps[2].has_auto(sg::AutoPitch));
+        assert(std::fabs(wipe.voice.transpose_semitones + 5.f) < 1e-4f);
+        assert(keep.clip.steps[0].on);
+        // SEQ path still notes-only after a sample clear.
+        erase_samp.enter_seq_mode();
+        wipe.load(std::make_shared<sg::LoadedSample>(sg::synth_demo("hat")));
+        assert(wipe.has_sample());
+        erase_samp.clear_pad_lane(3);
+        assert(wipe.has_sample());
+        assert(!wipe.clip.steps[2].on);
+    }
+
     // Soft B3 LOCK does not toggle notes.
     {
         Engine ux;
