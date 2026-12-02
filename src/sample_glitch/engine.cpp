@@ -1714,14 +1714,21 @@ void Engine::seq_wheel_click(bool shift_held) {
     toggle_step_at_cursor();
 }
 
-void Engine::clear_focused_lane() {
+void Engine::clear_pad_lane(int pad) {
+    if (pad < 0 || pad >= int(k_num_pads)) return;
     break_undo_coalesce();
     push_undo();
-    auto& c = focus().clip;
+    focused.store(pad);
+    auto& c = pads[size_t(pad)].clip;
     c.ensure_length(c.safe_length());
+    // Notes + step locks only — never wipe sample / pad voice params (Ash).
     for (unsigned i = 0; i < c.safe_length(); ++i) c.steps[i] = {};
     clamp_seq_cursor();
-    set_status(focus().name + " lane cleared");
+    set_status(pads[size_t(pad)].name + " lane cleared");
+}
+
+void Engine::clear_focused_lane() {
+    clear_pad_lane(focused.load());
 }
 
 void Engine::set_loop_brace_start(unsigned step) {

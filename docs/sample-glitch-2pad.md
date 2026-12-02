@@ -44,6 +44,7 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 
 | Gesture | Behaviour |
 | --- | --- |
+| **Hold Erase + pad** | Clear **all notes** on that pad’s sequence lane (focuses the pad). Does **not** launch/stop, and does **not** wipe the sample or pad voice params. Same note wipe as Erase+SEQ. |
 | **Hold SEQ + pad** | Select that pad’s sequence for editing — does **not** start or stop it (mirrors hold SAMPLE + pad). Bare pad still launches/stops. |
 | **Stop → Play** | Resumes pads that were launched; unlaunched pads stay stopped (no re-hit needed). |
 | **Wheel** | Move hover (no wrap — stops at first/last sequence step, not brace), including while Shift is held. Press toggles a note at the hover step **with or without Shift** — hold Shift, drop a note, then set its lock with K1/K2 without releasing Shift. |

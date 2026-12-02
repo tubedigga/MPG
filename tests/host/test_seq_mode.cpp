@@ -108,6 +108,38 @@ int main() {
     assert(!engine.focus().clip.steps[2].on);
     assert(!engine.focus().clip.steps[5].on);
 
+    // Erase+pad clears that pad's sequence notes only — sample/params stay (Ash).
+    {
+        Engine erase_pad;
+        erase_pad.audio_opened(44100);
+        erase_pad.service_loads();
+        erase_pad.enter_seq_mode();
+        erase_pad.select_pad(0);
+        auto& src = erase_pad.pads[0];
+        auto& dst = erase_pad.pads[2];
+        src.clip.ensure_length(16);
+        dst.clip.ensure_length(16);
+        src.clip.steps[1].on = true;
+        dst.clip.steps[0].on = true;
+        dst.clip.steps[4].on = true;
+        dst.clip.steps[4].velocity = 0.55f;
+        dst.clip.steps[4].set_auto(sg::AutoPitch, -12.f);
+        const float keep_start = dst.voice.start;
+        const float keep_end = dst.voice.end;
+        const float keep_pitch = dst.voice.transpose_semitones;
+        const auto keep_name = dst.name;
+        erase_pad.clear_pad_lane(2);
+        assert(erase_pad.focused.load() == 2);
+        assert(!dst.clip.steps[0].on);
+        assert(!dst.clip.steps[4].on);
+        assert(!dst.clip.steps[4].has_auto(sg::AutoPitch));
+        assert(src.clip.steps[1].on); // other pads untouched
+        assert(dst.voice.start == keep_start);
+        assert(dst.voice.end == keep_end);
+        assert(dst.voice.transpose_semitones == keep_pitch);
+        assert(dst.name == keep_name);
+    }
+
     // Soft B3 LOCK does not toggle notes.
     {
         Engine ux;
@@ -2193,6 +2225,7 @@ int main() {
 
         unsetenv("SAMPLE_GLITCH_CARD");
         fs::remove_all(root);
+    }
 
     // Transport bar phase: clock position inside the brace, not clip.playing.
     // 120 BPM @ 44100 → 22050 samples/beat, 5512.5 samples per 16th.

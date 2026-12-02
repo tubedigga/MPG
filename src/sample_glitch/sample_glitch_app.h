@@ -64,7 +64,7 @@ private:
     bool knobs_synced_ = false;
     // Stock SAMPLE: hold 16 LEVELS + encoder selects a scale — we use hold + wheel = Seq zoom.
     bool sixteen_levels_held_ = false;
-    // Chord: Erase+Seq clears focused lane (Ash).
+    // Chord: Erase+Seq / Erase+pad clear sequence lane notes (Ash).
     bool erase_held_ = false;
     // Hold SEQ + pad = select sequence without launch/stop (Ash; mirrors SAMPLE).
     bool seq_held_ = false;
