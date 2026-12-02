@@ -553,7 +553,9 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
 
     auto push_live = [&]() {
         // Live param push — never note_on / release / stop other pads.
-        pad.sync_edit_to_voice();
+        // While a clip runs, keep playhead locks (Ash: decay record must not
+        // strip AutoStart and restart the sample).
+        engine_.live_push_focus();
     };
     auto set_start = [&](float t) {
         voice.start = std::clamp(t, 0.f, 1.f);
@@ -645,6 +647,13 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         if (ap < 0) return;
         engine_.record_auto(sg::AutoParam(ap), value_for_auto(sg::AutoParam(ap)));
     };
+    // Snapshot undo BEFORE pad-voice mutation so Shift+− restores pre-gesture
+    // pitch / defaults, not a half-written knob tick (Ash).
+    auto arm_auto_undo = [&](SurfaceControl c) {
+        if (!engine_.auto_record.load()) return;
+        if (auto_for_knob(c) < 0) return;
+        engine_.ensure_undo_point("automation");
+    };
 
     // Stock Erase+knob: prompt to clear that parameter's automation.
     if (erase_held_ && (control == SurfaceControl::K1 || control == SurfaceControl::K2
@@ -664,6 +673,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             // Catalog/slots page — knobs are not effect functions here.
             return;
         }
+        arm_auto_undo(control);
         float t = input.value / 127.f;
         auto& slot = pad.inserts[pad.fx_slot % sg::k_insert_slots];
         if (pad.fx_view == sg::PadFxView::Mixer) {
@@ -740,6 +750,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
                 return;
             }
             if (control == SurfaceControl::K2) {
+                arm_auto_undo(control);
                 voice.amp_sustain = t;
                 push_live();
                 engine_.record_auto(sg::AutoAmpSus, voice.amp_sustain);
@@ -747,6 +758,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
                 return;
             }
             if (control == SurfaceControl::K3) {
+                arm_auto_undo(control);
                 voice.amp_release_ms = 5.f + t * 900.f;
                 push_live();
                 engine_.record_auto(sg::AutoAmpRel, voice.amp_release_ms);
@@ -824,6 +836,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
     }
 
     if (control == SurfaceControl::K1) {
+        arm_auto_undo(control);
         float t = input.value / 127.f;
         if (page == sg::PadPage::Global) {
             engine_.clock.set_tempo(40.f + t * 200.f);
@@ -895,6 +908,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         }
         record_if(control);
     } else if (control == SurfaceControl::K2) {
+        arm_auto_undo(control);
         float t = input.value / 127.f;
         if (page == sg::PadPage::Global) {
             engine_.clock.set_global_quant(sg::LaunchQuant(std::min(5, int(t * 6.f))));
@@ -968,6 +982,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         }
         record_if(control);
     } else if (control == SurfaceControl::K3) {
+        arm_auto_undo(control);
         float t = input.value / 127.f;
         if (seq_mode) {
             // Shift+K3 = ROTATE brace notes (Ash). Release → Zoom again.

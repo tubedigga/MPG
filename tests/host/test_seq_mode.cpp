@@ -2643,6 +2643,120 @@ int main() {
         std::filesystem::remove_all(dir);
     }
 
+    // Ash: recording ADSR automation must not restart the sample; live locks
+    // update voice params only. Undo of that recording must not wipe pitch.
+    {
+        Engine live;
+        live.audio_opened(44100);
+        load_demos(live);
+        auto& p = live.pads[0];
+        p.voice.loop_mode = sg::LoopMode::Forward;
+        p.voice.amp_mode = sg::AmpEnvMode::Adsr;
+        p.voice.amp_attack_ms = 1.f;
+        p.voice.amp_decay_ms = 200.f;
+        p.voice.amp_sustain = 0.8f;
+        p.voice.amp_release_ms = 200.f;
+        p.voice.transpose_semitones = 7.f; // pitch set earlier — must survive undo
+        p.voice.start = 0.f;
+        p.voice.end = 1.f;
+        // Prior AutoStart lock: raw sync_edit_to_voice used to strip this and
+        // snap pos_ forward when decay was modulated (Ash re-trigger).
+        p.clip.ensure_length(16);
+        p.clip.loop_start = 0;
+        p.clip.loop_end = 15;
+        p.clip.clamp_brace();
+        for (unsigned i = 0; i < 16; ++i) p.clip.steps[i] = {};
+        p.clip.steps[0].set_auto(sg::AutoStart, 0.10f);
+        p.clip.playing = true;
+        p.clip.step_index = 0;
+        p.clip.last_tick_step = 0;
+        live.clock.set_running(true);
+        live.clock.set_tempo(120.f);
+        live.focused.store(0);
+
+        // Unrelated older undo frame at default pitch — previously what Shift+−
+        // restored after recording because record_auto pushed nothing.
+        live.break_undo_coalesce();
+        const float keep_pitch = p.voice.transpose_semitones;
+        {
+            const float saved = p.voice.transpose_semitones;
+            p.voice.transpose_semitones = 0.f;
+            live.push_undo("old edit");
+            p.voice.transpose_semitones = saved;
+        }
+        assert(live.undo_depth() == 1);
+        assert(std::fabs(p.voice.transpose_semitones - 7.f) < 1e-4f);
+
+        // Sound a ringing clip voice at the locked start.
+        p.trigger_clip(1.f, 44100, &p.clip.steps[0]);
+        auto& v = p.voices[0];
+        assert(v.active());
+        // Advance into the body so a snap-to-start would be obvious.
+        for (int i = 0; i < 2048; ++i) (void)v.process();
+        const float pos_before = v.norm_pos();
+        const uint32_t age_before = v.age();
+        assert(pos_before > 0.10f);
+        assert(age_before > 0);
+
+        live.toggle_auto_record();
+        assert(live.auto_record.load());
+        // Simulate Envs K2 decay record path: pad default write + live push + record.
+        live.ensure_undo_point("automation");
+        p.voice.amp_decay_ms = 40.f;
+        live.live_push_focus(); // must keep AutoStart — no playhead snap
+        live.record_auto(sg::AutoAmpDec, 40.f);
+        assert(p.clip.steps[0].has_auto(sg::AutoAmpDec));
+        assert(live.undo_depth() == 2); // old edit + automation
+
+        // More decay modulation while ringing.
+        for (int n = 0; n < 8; ++n) {
+            p.voice.amp_decay_ms = 40.f + float(n) * 30.f;
+            live.live_push_focus();
+            live.record_auto(sg::AutoAmpDec, p.voice.amp_decay_ms);
+            for (int i = 0; i < 256; ++i) (void)v.process();
+        }
+        assert(v.active());
+        assert(v.age() > age_before);
+        // Playhead must only advance — never jump back to the locked start.
+        assert(v.norm_pos() >= pos_before - 0.01f);
+
+        // Contrast: raw sync_edit_to_voice (old path) WOULD strip AutoStart and
+        // snap; live_push_focus must not.
+        {
+            Engine bad;
+            bad.audio_opened(44100);
+            load_demos(bad);
+            auto& bp = bad.pads[0];
+            bp.voice.loop_mode = sg::LoopMode::Forward;
+            bp.voice.start = 0.f;
+            bp.voice.end = 1.f;
+            bp.clip.ensure_length(16);
+            bp.clip.steps[0].set_auto(sg::AutoStart, 0.25f);
+            bp.clip.playing = true;
+            bp.clip.step_index = 0;
+            bad.clock.set_running(true);
+            bp.trigger_clip(1.f, 44100, &bp.clip.steps[0]);
+            auto& bv = bp.voices[0];
+            for (int i = 0; i < 512; ++i) (void)bv.process();
+            const float mid = bv.norm_pos();
+            assert(mid > 0.25f);
+            // Old bug: push pad defaults without locks → start=0 briefly is OK,
+            // but start raised above pos snaps forward. Simulate strip+raise:
+            bp.voice.start = 0.40f;
+            bp.sync_edit_to_voice(); // strips lock — lo jumps to 0.40
+            for (int i = 0; i < 8; ++i) (void)bv.process();
+            assert(bv.norm_pos() >= 0.39f); // snapped up = audible restart
+        }
+
+        // Undo automation only: pitch stays 7; decay auto cleared.
+        assert(live.undo());
+        assert(std::string(live.confirm_text.data()) == "Undo automation");
+        assert(std::fabs(p.voice.transpose_semitones - keep_pitch) < 1e-4f);
+        assert(!p.clip.steps[0].has_auto(sg::AutoAmpDec));
+        assert(p.clip.steps[0].has_auto(sg::AutoStart)); // pre-existing lock kept
+        assert(live.undo_depth() == 1); // older unrelated frame still there
+    }
+
     std::cout << "OK test_seq_mode\n";
     return 0;
 }

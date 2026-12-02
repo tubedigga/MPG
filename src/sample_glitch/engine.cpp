@@ -1327,7 +1327,7 @@ void Engine::cycle_sample_loop(int pad_index) {
     auto& v = p.voice;
     v.loop_mode = LoopMode((uint8_t(clamp_loop_mode(int(v.loop_mode))) + 1) % 3);
     // Live param push only — no note_on / choke / amp or launch latch.
-    p.sync_edit_to_voice();
+    live_push_pad(pad_index);
     set_status(loop_mode_name(v.loop_mode));
 }
 
@@ -1337,6 +1337,8 @@ void Engine::toggle_auto_record() {
     auto_record.store(on);
     erase_auto_param.store(-1);
     auto_cleared_banner.store(-1);
+    // Close the current automation undo gesture when REC flips (Ash).
+    break_undo_coalesce();
     // SEQ while latched: pads write notes (no launch). SAMPLE pads still trigger.
     set_status(on ? "REC latch — SEQ pads=notes · SAMPLE=trig · knobs=auto"
                   : "REC off — SEQ pads launch again");
@@ -1348,6 +1350,9 @@ void Engine::record_auto(AutoParam param, float value) {
     if (!p.clip.playing || !clock.running()) return;
     const unsigned step = p.clip.step_index;
     if (step >= p.clip.safe_length()) return;
+    // One undo frame per REC gesture — captured before lane writes so Shift+−
+    // removes automation without restoring an older unrelated pitch (Ash).
+    ensure_undo_point("automation");
     p.clip.steps[step].set_auto(param, value);
     if (param == AutoFxA || param == AutoFxB || param == AutoFxC)
         p.clip.steps[step].fx_lock_slot = p.fx_slot % k_insert_slots;
@@ -1469,9 +1474,9 @@ void Engine::push_undo(const char* label) {
     undo_coalesce_ = true;
 }
 
-void Engine::ensure_undo_point() {
+void Engine::ensure_undo_point(const char* label) {
     if (undo_suppress_ || undo_coalesce_) return;
-    push_undo();
+    push_undo(label && label[0] ? label : "edit");
 }
 
 void Engine::break_undo_coalesce() {
@@ -1674,6 +1679,22 @@ void Engine::apply_playhead_automation(PadCell& p) {
     }
     for (auto& v : p.voices) {
         if (v.active()) v.live_params(params);
+    }
+}
+
+void Engine::live_push_pad(int pad_index) {
+    // Sound-design knob path: update pad defaults into ringing voices without
+    // note_on / choke. While the clip runs, keep playhead locks applied so a
+    // decay (etc.) edit cannot briefly strip AutoStart and snap pos_ (Ash).
+    auto& p = pad(pad_index);
+    clamp_trim_markers(p.voice);
+    p.voice.level = p.level;
+    if (p.clip.playing && clock.running()) {
+        apply_playhead_automation(p);
+        return;
+    }
+    for (auto& v : p.voices) {
+        if (v.active()) v.live_params(p.voice);
     }
 }
 
@@ -1984,7 +2005,7 @@ void Engine::set_seq_zoom_from_knob(float t01) {
 void Engine::nudge_edit(int which, float delta) {
     auto& pad = focus();
     auto& v = pad.voice;
-    // Start/end nudges pull loop into range via sync_edit_to_voice → clamp_trim_markers.
+    // Start/end nudges pull loop into range via live_push_focus → clamp_trim_markers.
     if (which == 0) v.start = std::clamp(v.start + delta, 0.f, 1.f);
     else if (which == 1) v.end = std::clamp(v.end + delta, 0.f, 1.f);
     else if (which == 2) v.transpose_semitones = std::clamp(v.transpose_semitones + delta, -72.f, 72.f);
@@ -1998,8 +2019,8 @@ void Engine::nudge_edit(int which, float delta) {
         // Loop ms only — never latch cutoff or force amount.
         v.filter_loop_ms = std::clamp(v.filter_loop_ms + delta, 5.f, 2000.f);
     }
-    // Live push — never retrigger / choke other pads.
-    pad.sync_edit_to_voice();
+    // Live push — never retrigger / choke other pads; keep playhead locks.
+    live_push_focus();
 }
 
 void Engine::enter_project_page() {

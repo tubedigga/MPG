@@ -231,7 +231,21 @@ public:
     // Live sound-design: push pad params into a playing voice without
     // retriggering (no pos/age/gate reset). Trim/pitch/filter read params_
     // every sample in process().
+    // Amp A/D/R time edits keep relative envelope progress so modulating
+    // decay while recording does not re-swell / sound like a restart (Ash).
     void live_params(const VoiceParams& params) {
+        auto scale_phase = [&](float old_ms, float new_ms) {
+            old_ms = std::max(0.2f, old_ms);
+            new_ms = std::max(0.2f, new_ms);
+            if (std::fabs(old_ms - new_ms) < 1e-6f || !(amp_phase_pos_ > 0.f)) return;
+            amp_phase_pos_ *= new_ms / old_ms;
+        };
+        if (amp_phase_ == AmpPhase::Attack)
+            scale_phase(params_.amp_attack_ms, params.amp_attack_ms);
+        else if (amp_phase_ == AmpPhase::Decay)
+            scale_phase(params_.amp_decay_ms, params.amp_decay_ms);
+        else if (amp_phase_ == AmpPhase::Release)
+            scale_phase(params_.amp_release_ms, params.amp_release_ms);
         params_ = params;
         clamp_trim_markers(params_);
         if (params_.reverse)

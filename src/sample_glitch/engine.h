@@ -281,6 +281,10 @@ public:
     void cancel_erase_auto();                       // B3 no
     void clear_auto_param(int pad, AutoParam param); // wipe that param across lane
     void apply_playhead_automation(PadCell& p);      // live-push locks without retrigger
+    // Knob / sound-design live push: merges playhead locks when the clip is
+    // running so edits never strip automation or snap the playhead (Ash).
+    void live_push_pad(int pad_index);
+    void live_push_focus() { live_push_pad(focused.load()); }
     void cycle_lock_param(int direction);            // Shift+K1 discrete / tests
     void set_lock_param_from_knob(float t01);        // SEQ Shift+K1 — pick lock param
     void set_lock_value_from_unit(float t01);        // SEQ Shift+K2 — write hover step value
@@ -291,7 +295,8 @@ public:
     // Stock Shift+− / Shift++ undo & redo (incl. SEQ). Bounded stack = k_undo_depth.
     // label appears in the 1–2s Undo/Redo info box (Ash).
     void push_undo(const char* label = "edit");
-    void ensure_undo_point(); // coalesce continuous knob gestures into one frame
+    // Coalesce continuous knob / automation gestures into one frame.
+    void ensure_undo_point(const char* label = "edit");
     void break_undo_coalesce();
     bool undo();
     bool redo();
