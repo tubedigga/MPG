@@ -64,6 +64,7 @@ private:
     bool sixteen_levels_held_ = false;
     // Chord: Erase+Seq clears focused lane (Ash).
     bool erase_held_ = false;
+    // Hold SEQ + pad = select sequence without launch/stop (Ash; mirrors SAMPLE).
     bool seq_held_ = false;
     // Hold SAMPLE + pad = select without triggering (stock).
     bool sample_held_ = false;
