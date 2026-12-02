@@ -103,6 +103,7 @@ int main() {
     }
 
     // SEQ: pad_press launches clip only (immediate quant for test).
+    // Hold SEQ + pad uses select_pad — focuses without start/stop (Ash).
     {
         Engine seq;
         seq.audio_opened(44100);
@@ -114,6 +115,18 @@ int main() {
         seq.pad_press(0, 1.f);
         assert(seq.pads[0].clip.playing);
         assert(!seq.pads[0].clip.steps[0].on || true); // launch ≠ note entry
+
+        seq.pads[1].clip.playing = true;
+        const bool p0 = seq.pads[0].clip.playing;
+        const bool p1 = seq.pads[1].clip.playing;
+        seq.select_pad(1);
+        assert(seq.focused.load() == 1);
+        assert(seq.pads[0].clip.playing == p0); // select does not stop
+        assert(seq.pads[1].clip.playing == p1); // select does not toggle
+        seq.select_pad(0);
+        assert(seq.focused.load() == 0);
+        assert(seq.pads[0].clip.playing == p0);
+        assert(seq.pads[1].clip.playing == p1);
     }
 
     // Keep-playing across mode changes.

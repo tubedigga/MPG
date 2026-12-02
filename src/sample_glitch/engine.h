@@ -165,7 +165,7 @@ public:
     void mute_all_pads(); // Mute held + soft B2 — performance cut
     void apply_due_mutes(); // audio thread
     void apply_due_launches();
-    // Focus only (hold SAMPLE + pad, stock select-without-trigger).
+    // Focus only — hold SAMPLE + pad (no trigger) or hold SEQ + pad (no launch/stop).
     void select_pad(int pad);
     void toggle_sample_note_on(); // Shift+Chop — per focused pad; visible on screen
 

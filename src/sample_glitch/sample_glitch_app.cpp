@@ -177,16 +177,18 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 return;
             }
 
-            // SEQ + Record latched: any/multiple pad hits write notes into those lanes.
-            // Does NOT launch/stop — clips keep playing; launch returns when REC off.
-            if (engine_.auto_record.load() && engine_.in_seq_mode()
-                && !engine_.is_overlay_page()) {
-                engine_.live_record_pad_note(event.pad, event.midi.value / 127.0f);
-                return;
-            }
-
-            // SEQ (Record off): pads launch that pad's clip only.
+            // SEQ: hold SEQ + pad = select that pad's sequence without launch/stop
+            // (Ash; mirrors hold SAMPLE + pad). Bare pad still launches/stops;
+            // Record latch still writes notes when SEQ is not held.
             if (engine_.in_seq_mode() && !engine_.is_overlay_page()) {
+                if (seq_held_) {
+                    engine_.select_pad(event.pad);
+                    return;
+                }
+                if (engine_.auto_record.load()) {
+                    engine_.live_record_pad_note(event.pad, event.midi.value / 127.0f);
+                    return;
+                }
                 engine_.pad_press(event.pad, event.midi.value / 127.0f);
                 return;
             }
@@ -248,6 +250,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         return;
     }
     if (button == SurfaceButton::Seq) {
+        // Track hold for SEQ+pad select-without-launch (Ash; mirrors SAMPLE+pad).
         seq_held_ = pressed;
         if (!pressed) return;
         // Erase+Seq = clear all notes on focused pad lane.
