@@ -773,6 +773,8 @@ inline VoiceParams apply_step_locks(VoiceParams base, const SeqStep& st) {
     else if (st.lock_end) base.end = st.end;
 
     if (st.has_auto(AutoLoop)) base.loop_point = st.loop_point;
+    // Loop must stay inside the (possibly locked) start/end window.
+    clamp_trim_markers(base);
 
     if (st.has_auto(AutoPitch)) base.transpose_semitones = st.pitch;
     else if (st.lock_pitch && !st.has_any_pitch_auto())
@@ -918,6 +920,8 @@ struct PadCell {
     // Copy pad level into VoiceParams and push to every active voice slot.
     // Never note_on/note_off — editing SAMPLE must not choke or restart clips.
     void sync_edit_to_voice() {
+        // Pull loop inside [start, end] whenever trim markers move (Ash).
+        clamp_trim_markers(voice);
         voice.level = level;
         for (auto& v : voices) {
             if (v.active()) v.live_params(voice);

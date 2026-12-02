@@ -541,10 +541,12 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
     auto set_start = [&](float t) {
         voice.start = std::clamp(t, 0.f, 1.f);
         if (engine_.loop_lock.load()) voice.loop_point = voice.start;
+        // Moving start pulls loop into [start, end] (via clamp_trim_markers).
         push_live();
     };
     auto set_end = [&](float t) {
         voice.end = std::clamp(t, 0.f, 1.f);
+        // Moving end pulls loop into [start, end] — never leave loop past end.
         push_live();
     };
     auto auto_for_knob = [&](SurfaceControl c) -> int {
@@ -978,7 +980,8 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         switch (page) {
         case sg::PadPage::Trim:
             // Loop point only — never latches sample LoopMode (Loop button owns that).
-            voice.loop_point = std::clamp(t, 0.f, 1.f);
+            // Clamp into [start, end] (push_live → clamp_trim_markers); not free 0..1.
+            voice.loop_point = t;
             if (engine_.loop_lock.load()) voice.loop_point = voice.start;
             push_live();
             break;
