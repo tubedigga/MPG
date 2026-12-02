@@ -25,7 +25,10 @@ struct UndoPadState {
     std::array<SeqStep, k_max_steps> steps {};
     VoiceParams voice {};
     std::array<float, k_max_chops> chops {};
+    std::array<int8_t, k_max_chops> chop_pad {{
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}};
     unsigned chop_count = 0;
+    int chop_selected = -1;
     float level = 1.f;
     bool sample_note_on = false;
     // Full pad restore (Ash): sample + FX + launch, not just seq/voice.
@@ -250,9 +253,15 @@ public:
     void enter_trim_page();
     void enter_pitch_page();
     void enter_chop_page();
-    // Chop page: pad1 starts lazy play; pads 2–16 drop chops. Equal 2/4/8/16.
+    // Chop overlay: equal 2..16 + lazy pad assign. Pads play/select slices only
+    // while Chop is active; leaving returns to the single sample for the track.
+    bool in_chop_mode() const {
+        return SampleSub(sample_sub.load()) == SampleSub::Chop;
+    }
     void chop_pad_press(int pad_index);
     void equal_chop_split(unsigned n);
+    // Chop-page K1/K2: edit selected slice start/end (not whole-sample trim).
+    void set_chop_edge(bool edit_end, float pos01);
     void enter_envs_page();
     void enter_filter_page();
     void enter_pad_fx_page(); // Pad FX button — insert editor (toggle)

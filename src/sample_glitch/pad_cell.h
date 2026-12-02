@@ -999,45 +999,85 @@ struct PadCell {
 
     // Chop slices (stock-like lazy + equal splits). Positions are sorted 0..1 starts.
     // Slice i plays [chops[i], chops[i+1]) with chops[chop_count]=1 implicitly.
+    // Multi-pad lights are a Chop-mode overlay only — chops stay on this pad.
     std::array<float, k_max_chops> chops {};
+    // Hardware pad that owns slice i during Chop overlay (-1 = unassigned).
+    std::array<int8_t, k_max_chops> chop_pad {{
+        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}};
     unsigned chop_count = 0;
-    bool chop_lazy_armed = false; // pad1 started playback; further pads drop chops
+    bool chop_lazy_armed = false; // lazy session: further pads drop chops at playhead
+    int chop_selected = -1;       // waveform/edit focus (slice index); -1 = none
 
     void clear_chops() {
         chops.fill(0.f);
+        chop_pad.fill(int8_t(-1));
         chop_count = 0;
         chop_lazy_armed = false;
+        chop_selected = -1;
     }
 
-    // Equal splits: 2 / 4 / 8 / 16 regions across the sample (Ash).
+    // Equal splits: any n in 2..16 across the sample; pad i owns slice i (Ash).
     void equal_chop_split(unsigned n) {
         n = std::clamp(n, 2u, k_max_chops);
         chop_count = n;
-        for (unsigned i = 0; i < n; ++i)
+        for (unsigned i = 0; i < n; ++i) {
             chops[i] = float(i) / float(n);
+            chop_pad[i] = int8_t(i);
+        }
+        for (unsigned i = n; i < k_max_chops; ++i) {
+            chops[i] = 0.f;
+            chop_pad[i] = int8_t(-1);
+        }
         chop_lazy_armed = false;
+        chop_selected = 0;
     }
 
-    // Insert a chop at normalized pos; keep sorted; max k_max_chops. Returns index or -1.
-    int add_chop_at(float pos01) {
+    // Slice index owned by hardware pad, or -1.
+    int slice_for_pad(int pad_index) const {
+        if (pad_index < 0 || pad_index >= int(k_num_pads)) return -1;
+        for (unsigned i = 0; i < chop_count; ++i) {
+            if (int(chop_pad[i]) == pad_index) return int(i);
+        }
+        return -1;
+    }
+
+    bool pad_has_chop(int pad_index) const { return slice_for_pad(pad_index) >= 0; }
+
+    // Insert a chop at normalized pos for owner_pad; keep sorted; max k_max_chops.
+    // Returns slice index or -1.
+    int add_chop_at(float pos01, int owner_pad = -1) {
         pos01 = std::clamp(pos01, 0.f, 1.f);
+        if (owner_pad < -1 || owner_pad >= int(k_num_pads)) owner_pad = -1;
         if (chop_count == 0) {
             chops[0] = 0.f;
+            chop_pad[0] = int8_t(owner_pad);
             chop_count = 1;
             if (pos01 <= 0.001f) return 0;
         }
-        // Reject near-duplicates.
+        // Reject near-duplicates (re-assign pad ownership to the press).
         for (unsigned i = 0; i < chop_count; ++i) {
-            if (std::fabs(chops[i] - pos01) < 0.004f) return int(i);
+            if (std::fabs(chops[i] - pos01) < 0.004f) {
+                if (owner_pad >= 0) chop_pad[i] = int8_t(owner_pad);
+                return int(i);
+            }
         }
         if (chop_count >= k_max_chops) return -1;
-        chops[chop_count++] = pos01;
-        std::sort(chops.begin(), chops.begin() + ptrdiff_t(chop_count));
-        for (unsigned i = 0; i < chop_count; ++i)
-            if (std::fabs(chops[i] - pos01) < 0.004f) return int(i);
-        return int(chop_count) - 1;
+        // Insert sorted — shift parallel chop_pad with chops.
+        unsigned insert = chop_count;
+        for (unsigned i = 0; i < chop_count; ++i) {
+            if (pos01 < chops[i]) { insert = i; break; }
+        }
+        for (unsigned i = chop_count; i > insert; --i) {
+            chops[i] = chops[i - 1];
+            chop_pad[i] = chop_pad[i - 1];
+        }
+        chops[insert] = pos01;
+        chop_pad[insert] = int8_t(owner_pad);
+        ++chop_count;
+        return int(insert);
     }
 
+    // Slice i = [chops[i], next start) — last slice ends at sample end (Ash).
     bool chop_bounds(unsigned index, float& start01, float& end01) const {
         if (chop_count == 0) {
             start01 = 0.f;
@@ -1049,6 +1089,61 @@ struct PadCell {
         end01 = (index + 1 < chop_count) ? chops[index + 1] : 1.f;
         if (end01 <= start01) end01 = std::min(1.f, start01 + 0.01f);
         return true;
+    }
+
+    // Force VoiceParams into a slice window. Used by Chop overlay + AutoChop P-locks
+    // so live_params cannot reopen end to the full sample (Ash: chop 12/16 bug).
+    void apply_chop_bounds(VoiceParams& params, unsigned index,
+                           bool force_one_shot = true) const {
+        float a = 0.f, b = 1.f;
+        if (!chop_bounds(index, a, b)) return;
+        params.start = a;
+        params.end = b;
+        params.loop_point = std::clamp(params.loop_point, a, b);
+        if (force_one_shot) params.loop_mode = LoopMode::OneShot;
+        clamp_trim_markers(params);
+    }
+
+    void apply_chop_lock(VoiceParams& params, const SeqStep* step_locks) const {
+        if (!step_locks || !step_locks->has_auto(AutoChop) || chop_count == 0) return;
+        const unsigned idx = unsigned(std::clamp(
+            int(step_locks->chop_index + 0.5f), 0, int(chop_count) - 1));
+        apply_chop_bounds(params, idx, true);
+    }
+
+    // Move selected slice start (and previous end) / end (next start). Keeps order.
+    void nudge_chop_edge(unsigned index, bool edit_end, float pos01) {
+        if (chop_count == 0 || index >= chop_count) return;
+        pos01 = std::clamp(pos01, 0.f, 1.f);
+        if (!edit_end) {
+            const float lo = (index == 0) ? 0.f : chops[index - 1] + 0.004f;
+            const float hi = (index + 1 < chop_count) ? chops[index + 1] - 0.004f : 0.996f;
+            chops[index] = std::clamp(pos01, lo, hi);
+        } else {
+            // End of slice i is start of slice i+1 (or sample end for last).
+            if (index + 1 >= chop_count) return; // last slice end fixed at 1
+            const float lo = chops[index] + 0.004f;
+            const float hi = (index + 2 < chop_count) ? chops[index + 2] - 0.004f : 0.996f;
+            chops[index + 1] = std::clamp(pos01, lo, hi);
+        }
+    }
+
+    // Audition one slice on the Chop overlay (bounded start→next). Never launches clip.
+    void trigger_chop_slice(unsigned index, float velocity, unsigned host_sr) {
+        auto keep = sample_ptr();
+        if (!keep || !keep->ok() || chop_count == 0) return;
+        index = std::min(index, chop_count - 1);
+        chop_selected = int(index);
+        VoiceParams params = voice;
+        apply_chop_bounds(params, index, /*force_one_shot=*/params.loop_mode == LoopMode::OneShot);
+        // Always bound end; if pad is looping, loop stays inside the slice window.
+        float a = 0.f, b = 1.f;
+        chop_bounds(index, a, b);
+        params.start = a;
+        params.end = b;
+        clamp_trim_markers(params);
+        for (auto& v : voices) v.force_stop();
+        voices[k_clip_voices].note_on(std::move(keep), params, velocity, host_sr);
     }
 
     // Copy pad level into VoiceParams and push to every active voice slot.
@@ -1103,16 +1198,8 @@ struct PadCell {
         sync_edit_to_voice();
         VoiceParams params = voice;
         if (step_locks) params = apply_step_locks(params, *step_locks);
-        // AutoChop: each step can fire a different slice (Ash).
-        if (step_locks && step_locks->has_auto(AutoChop) && chop_count > 0) {
-            const unsigned idx = unsigned(std::clamp(
-                int(step_locks->chop_index + 0.5f), 0, int(chop_count) - 1));
-            float a = 0.f, b = 1.f;
-            chop_bounds(idx, a, b);
-            params.start = a;
-            params.end = b;
-            params.loop_mode = LoopMode::OneShot;
-        }
+        // AutoChop: slice start→next (or sample end). Must win over pad end=1.
+        apply_chop_lock(params, step_locks);
         if (step_locks && step_locks->has_auto(AutoVelocity))
             velocity = step_locks->velocity;
         for (auto& v : voices) v.force_stop();

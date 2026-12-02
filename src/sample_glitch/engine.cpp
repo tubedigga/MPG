@@ -262,7 +262,9 @@ bool Engine::paste_copy_to(int dest_pad) {
         to.ram_edited = from.ram_edited;
         to.voice = from.voice;
         to.chops = from.chops;
+        to.chop_pad = from.chop_pad;
         to.chop_count = from.chop_count;
+        to.chop_selected = from.chop_selected;
         to.chop_lazy_armed = false;
         to.sample_note_on = from.sample_note_on;
         to.level = from.level;
@@ -549,6 +551,14 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
             const unsigned brace = le >= ls ? (le - ls + 1u) : 1u;
             const float pos = brace_step_position(abs0, spb, brace);
             VoiceParams live = apply_smooth_step_locks(p.voice, lane, ls, brace, pos);
+            // Re-apply AutoChop slice end every buffer — otherwise live_params
+            // reopens end to pad.voice.end (usually 1) and chop N plays the rest
+            // of the sample (Ash: chop 12 of 16).
+            {
+                const unsigned i0 = brace == 0 ? 0u
+                    : std::min(unsigned(std::max(0.f, pos)), brace - 1u);
+                p.apply_chop_lock(live, &lane.step_at(ls + i0));
+            }
             for (auto& v : p.voices) {
                 if (v.active()) v.live_params(live);
             }
@@ -843,6 +853,11 @@ void Engine::set_sample_sub(SampleSub sub) {
     primary.store(uint8_t(PrimaryMode::Sample));
     // Soft-page changes must not carry SEQ lock arm into SAMPLE sound design.
     lock_step.store(-1, std::memory_order_relaxed);
+    // Leaving Chop overlay via softs: keep chops, drop temporary pad selection.
+    if (SampleSub(sample_sub.load()) == SampleSub::Chop && sub != SampleSub::Chop) {
+        focus().chop_lazy_armed = false;
+        focus().chop_selected = -1;
+    }
     // Play + Pitch Env pages dropped — legacy softs redirect to Tune (Ash).
     if (sub == SampleSub::Launch || sub == SampleSub::PitchEnv) sub = SampleSub::Pitch;
     sample_sub.store(uint8_t(sub));
@@ -1111,14 +1126,20 @@ void Engine::enter_pitch_page() {
 }
 
 void Engine::enter_chop_page() {
-    // Stock CHOP toggles: on = chop view on same screen; again returns to soft page.
+    // Stock CHOP toggles: on = chop overlay + waveform; again leaves overlay
+    // (chops stay on the focused pad for SEQ P-locks / re-entry).
     if (SampleSub(sample_sub.load()) == SampleSub::Chop) {
-        focus().chop_lazy_armed = false;
+        auto& p = focus();
+        p.chop_lazy_armed = false;
+        p.chop_selected = -1;
         set_sample_sub(soft_column_current(soft_active_col.load() % 3u));
+        set_status("CHOP off — single sample");
         return;
     }
     set_sample_sub(SampleSub::Chop);
-    set_status("CHOP — pad1=play · pads drop chops · B1/B2/B3 = equal 2/4/8 · K3=16");
+    auto& p = focus();
+    if (p.chop_count > 0 && p.chop_selected < 0) p.chop_selected = 0;
+    set_status("CHOP — pads=slices · lazy=first pad play · B1/B2/B3 · K3=2..16");
 }
 
 void Engine::equal_chop_split(unsigned n) {
@@ -1133,64 +1154,105 @@ void Engine::equal_chop_split(unsigned n) {
     set_status(std::string("EQUAL ") + std::to_string(n) + " chops");
 }
 
+void Engine::set_chop_edge(bool edit_end, float pos01) {
+    auto& p = focus();
+    if (p.chop_count == 0 || p.chop_selected < 0) return;
+    ensure_undo_point(); // coalesce continuous K1/K2 moves
+    p.nudge_chop_edge(unsigned(p.chop_selected), edit_end, pos01);
+    // Keep focused pad trim markers mirroring the selected slice for UI knobs.
+    float a = 0.f, b = 1.f;
+    p.chop_bounds(unsigned(p.chop_selected), a, b);
+    p.voice.start = a;
+    p.voice.end = b;
+    clamp_trim_markers(p.voice);
+    p.sync_edit_to_voice();
+}
+
 void Engine::chop_pad_press(int pad_index) {
-    // Lazy chop on the focused sample (Ash): pad1 starts playback; further pads
-    // drop consecutive chops at the live playhead. Hardware pads 1–16 map here.
+    // Chop overlay on the focused sample only (Ash):
+    // - Lazy armed: pad press drops a marker at the playhead and owns that slice.
+    // - Else if pad already owns a slice: select + audition that bounded slice.
+    // - Else (no chops / fresh lazy): first pad starts playback as slice 1.
     auto& p = focus();
     if (!p.has_sample()) {
         set_status("chop: empty pad");
         return;
     }
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
     const unsigned sr = clock.sample_rate() ? clock.sample_rate() : 44100;
-    if (pad_index <= 0) {
-        // Pad 1: start one-shot play from start; seed chop 0 at 0.
-        break_undo_coalesce();
-        push_undo();
-        p.clear_chops();
-        p.chops[0] = 0.f;
-        p.chop_count = 1;
-        p.chop_lazy_armed = true;
-        VoiceParams play = p.voice;
-        play.start = 0.f;
-        play.end = 1.f;
-        play.loop_mode = LoopMode::OneShot;
-        play.amp_mode = AmpEnvMode::Adsr;
-        play.amp_sustain = 1.f;
-        play.amp_release_ms = 40.f;
-        for (auto& v : p.voices) v.force_stop();
-        p.voices[k_clip_voices].note_on(p.sample_ptr(), play, 1.f, sr);
-        set_status("CHOP play — hit pads to drop chops");
-        return;
-    }
-    if (!p.chop_lazy_armed) {
-        set_status("CHOP — pad1 first to start");
-        return;
-    }
-    float pos = 0.f;
-    bool got = false;
-    for (auto& v : p.voices) {
-        if (v.active()) {
-            pos = v.norm_pos();
-            got = true;
-            break;
+
+    if (p.chop_lazy_armed) {
+        float pos = 0.f;
+        bool got = false;
+        for (auto& v : p.voices) {
+            if (v.active()) {
+                pos = v.norm_pos();
+                got = true;
+                break;
+            }
+        }
+        if (!got) {
+            p.chop_lazy_armed = false;
+            set_status("CHOP — playback ended · pads play slices");
+            // Fall through to select/play if this pad already owns a slice.
+        } else {
+            break_undo_coalesce();
+            push_undo();
+            const int idx = p.add_chop_at(pos, pad_index);
+            if (idx < 0) {
+                set_status("CHOP — max 16 slices");
+                return;
+            }
+            p.chop_selected = idx;
+            char line[48];
+            std::snprintf(line, sizeof(line), "chop #%d → pad%d @ %.2f",
+                          idx + 1, pad_index + 1, double(pos));
+            set_status(line);
+            return;
         }
     }
-    if (!got) {
-        p.chop_lazy_armed = false;
-        set_status("CHOP — playback ended");
+
+    const int existing = p.slice_for_pad(pad_index);
+    if (existing >= 0) {
+        p.trigger_chop_slice(unsigned(existing), 1.f, sr);
+        float a = 0.f, b = 1.f;
+        p.chop_bounds(unsigned(existing), a, b);
+        p.voice.start = a;
+        p.voice.end = b;
+        clamp_trim_markers(p.voice);
+        char line[40];
+        std::snprintf(line, sizeof(line), "slice %d  %.2f–%.2f",
+                      existing + 1, double(a), double(b));
+        set_status(line);
         return;
     }
+
+    // Soft-restart lazy only when there are no chops yet (don't wipe equal/lazy).
+    if (p.chop_count > 0) {
+        set_status("CHOP — pad has no slice · EQ or lazy from empty");
+        return;
+    }
+
+    // Start lazy chop: this pad becomes slice 1 at 0; further pads drop markers.
     break_undo_coalesce();
     push_undo();
-    const int idx = p.add_chop_at(pos);
-    if (idx < 0) {
-        set_status("CHOP — max 16 slices");
-        return;
-    }
-    char line[48];
-    std::snprintf(line, sizeof(line), "chop #%d @ %.2f (%u/%u)",
-                  idx + 1, double(pos), p.chop_count, k_max_chops);
-    set_status(line);
+    p.clear_chops();
+    p.chops[0] = 0.f;
+    p.chop_pad[0] = int8_t(pad_index);
+    p.chop_count = 1;
+    p.chop_selected = 0;
+    p.chop_lazy_armed = true;
+    VoiceParams play = p.voice;
+    play.start = 0.f;
+    play.end = 1.f;
+    play.loop_mode = LoopMode::OneShot;
+    play.amp_mode = AmpEnvMode::Adsr;
+    play.amp_sustain = 1.f;
+    play.amp_release_ms = 40.f;
+    for (auto& v : p.voices) v.force_stop();
+    p.voices[k_clip_voices].note_on(p.sample_ptr(), play, 1.f, sr);
+    set_status(std::string("CHOP lazy — pad") + std::to_string(pad_index + 1)
+               + " play · hit pads to drop");
 }
 
 void Engine::enter_envs_page() {
@@ -1400,7 +1462,9 @@ UndoFrame Engine::capture_undo_frame() const {
         s.steps = p.clip.steps;
         s.voice = p.voice;
         s.chops = p.chops;
+        s.chop_pad = p.chop_pad;
         s.chop_count = p.chop_count;
+        s.chop_selected = p.chop_selected;
         s.level = p.level;
         s.sample_note_on = p.sample_note_on;
         s.sample = p.sample_ptr();
@@ -1434,7 +1498,9 @@ void Engine::apply_undo_frame(const UndoFrame& frame) {
         p.clip.last_tick_step = last;
         p.voice = s.voice;
         p.chops = s.chops;
+        p.chop_pad = s.chop_pad;
         p.chop_count = s.chop_count;
+        p.chop_selected = s.chop_selected;
         p.level = s.level;
         p.sample_note_on = s.sample_note_on;
         p.store_sample(s.sample);
@@ -1670,6 +1736,9 @@ void Engine::apply_playhead_automation(PadCell& p) {
         const float pos = brace_step_position(
             clock.sample_pos(), clock.samples_per_beat(), brace);
         params = apply_smooth_step_locks(params, lane, ls, brace, pos);
+        const unsigned i0 = brace == 0 ? 0u
+            : std::min(unsigned(std::max(0.f, pos)), brace - 1u);
+        p.apply_chop_lock(params, &lane.step_at(ls + i0));
         apply_smooth_insert_locks(p, lane, ls, brace, pos);
     }
     for (auto& v : p.voices) {
