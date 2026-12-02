@@ -910,12 +910,80 @@ void Engine::enter_pitch_page() {
 }
 
 void Engine::enter_chop_page() {
-    // Stock CHOP toggles: on replaces Trim knobs; again returns to soft-column page.
+    // Stock CHOP toggles: on = chop view on same screen; again returns to soft page.
     if (SampleSub(sample_sub.load()) == SampleSub::Chop) {
+        focus().chop_lazy_armed = false;
         set_sample_sub(soft_column_current(soft_active_col.load() % 3u));
         return;
     }
     set_sample_sub(SampleSub::Chop);
+    set_status("CHOP — pad1=play · pads drop chops · B1/B2/B3 = equal 2/4/8 · K3=16");
+}
+
+void Engine::equal_chop_split(unsigned n) {
+    auto& p = focus();
+    if (!p.has_sample()) {
+        set_status("chop: empty pad");
+        return;
+    }
+    p.equal_chop_split(n);
+    set_status(std::string("EQUAL ") + std::to_string(n) + " chops");
+}
+
+void Engine::chop_pad_press(int pad_index) {
+    // Lazy chop on the focused sample (Ash): pad1 starts playback; further pads
+    // drop consecutive chops at the live playhead. Hardware pads 1–16 map here.
+    auto& p = focus();
+    if (!p.has_sample()) {
+        set_status("chop: empty pad");
+        return;
+    }
+    const unsigned sr = clock.sample_rate() ? clock.sample_rate() : 44100;
+    if (pad_index <= 0) {
+        // Pad 1: start one-shot play from start; seed chop 0 at 0.
+        p.clear_chops();
+        p.chops[0] = 0.f;
+        p.chop_count = 1;
+        p.chop_lazy_armed = true;
+        VoiceParams play = p.voice;
+        play.start = 0.f;
+        play.end = 1.f;
+        play.loop_mode = LoopMode::OneShot;
+        play.amp_mode = AmpEnvMode::Adsr;
+        play.amp_sustain = 1.f;
+        play.amp_release_ms = 40.f;
+        for (auto& v : p.voices) v.force_stop();
+        p.voices[k_clip_voices].note_on(p.sample_ptr(), play, 1.f, sr);
+        set_status("CHOP play — hit pads to drop chops");
+        return;
+    }
+    if (!p.chop_lazy_armed) {
+        set_status("CHOP — pad1 first to start");
+        return;
+    }
+    float pos = 0.f;
+    bool got = false;
+    for (auto& v : p.voices) {
+        if (v.active()) {
+            pos = v.norm_pos();
+            got = true;
+            break;
+        }
+    }
+    if (!got) {
+        p.chop_lazy_armed = false;
+        set_status("CHOP — playback ended");
+        return;
+    }
+    const int idx = p.add_chop_at(pos);
+    if (idx < 0) {
+        set_status("CHOP — max 16 slices");
+        return;
+    }
+    char line[48];
+    std::snprintf(line, sizeof(line), "chop #%d @ %.2f (%u/%u)",
+                  idx + 1, double(pos), p.chop_count, k_max_chops);
+    set_status(line);
 }
 
 void Engine::enter_envs_page() {
@@ -1151,6 +1219,7 @@ void Engine::nudge_lock_param_value(int wheel_delta) {
     case AutoFiltSus: v = base.filter_sustain; break;
     case AutoVelocity: v = st.has_auto(AutoVelocity) ? st.velocity
                         : (st.on ? st.velocity : 1.f); break;
+    case AutoChop: v = st.has_auto(AutoChop) ? st.chop_index : 0.f; step = 1.f; break;
     case AutoFxA: case AutoFxB: case AutoFxC: {
         const unsigned s = (st.has_auto(ap) ? st.fx_lock_slot : p.fx_slot) % k_insert_slots;
         if (ap == AutoFxA) v = st.has_auto(AutoFxA) ? st.fx_a : p.inserts[s].a;
@@ -1167,6 +1236,11 @@ void Engine::nudge_lock_param_value(int wheel_delta) {
     case AutoVelocity:
     case AutoFxA: case AutoFxB: case AutoFxC:
         v = std::clamp(v, 0.f, 1.f); break;
+    case AutoChop: {
+        const float max_i = p.chop_count > 0 ? float(p.chop_count - 1) : float(k_max_chops - 1);
+        v = std::clamp(std::round(v), 0.f, max_i);
+        break;
+    }
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
         v = std::clamp(v, 0.2f, 900.f); break;
@@ -1633,7 +1707,8 @@ bool Engine::load_project() {
 }
 
 void Engine::new_project() {
-    // Reset sound design / lanes; leave currently playing flags alone (Ash keep-playing).
+    // Ash: every pad one-shot, every envelope one-shot. Loop only if a saved
+    // project reloads that way — never default to sample/env loops on NEW.
     for (unsigned i = 0; i < k_num_pads; ++i) {
         pads[i].clip.ensure_length(32);
         pads[i].clip.loop_start = 0;
@@ -1646,19 +1721,23 @@ void Engine::new_project() {
             for (unsigned s = 2; s < 32; s += 4) pads[i].clip.steps[s].on = true;
         }
         pads[i].voice = VoiceParams {};
+        pads[i].voice.loop_mode = LoopMode::OneShot;
         pads[i].voice.amp_mode = AmpEnvMode::Adsr;
         pads[i].voice.amp_attack_ms = 2.f;
         pads[i].voice.amp_decay_ms = 80.f;
         pads[i].voice.amp_sustain = 0.75f;
         pads[i].voice.amp_release_ms = 60.f;
-        pads[i].voice.filter_mode = FilterEnvMode::LoopAd;
-        pads[i].voice.filter_amount = 0.75f;
-        pads[i].voice.amp_loop_ms = (i == 0) ? 35.f : 18.f;
+        pads[i].voice.filter_mode = FilterEnvMode::Off;
+        pads[i].voice.filter_amount = 0.f;
+        pads[i].voice.pitch_env_mode = PitchEnvMode::Off;
+        pads[i].voice.pitch_env_amount = 0.f;
+        pads[i].sample_note_on = false; // ONE SHOT play
+        pads[i].clear_chops();
         pads[i].level = 0.9f;
         pads[i].sync_edit_to_voice();
     }
     queue_demo_if_empty();
-    set_status("new project — demos queued");
+    set_status("new project — one-shot pads/envs");
 }
 
 } // namespace sg

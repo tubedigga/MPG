@@ -895,6 +895,62 @@ int main() {
         if (!src->path.empty()) assert(pad.library_path == src->path);
     }
 
+    // New project one-shot + chop equal/lazy + SEQ AutoChop (Ash).
+    {
+        Engine np;
+        np.audio_opened(44100);
+        np.service_loads();
+        np.new_project();
+        for (unsigned i = 0; i < sg::k_num_pads; ++i) {
+            assert(np.pads[i].voice.loop_mode == sg::LoopMode::OneShot);
+            assert(np.pads[i].voice.amp_mode == sg::AmpEnvMode::Adsr);
+            assert(np.pads[i].voice.filter_mode == sg::FilterEnvMode::Off);
+            assert(np.pads[i].voice.pitch_env_mode == sg::PitchEnvMode::Off);
+            assert(!np.pads[i].sample_note_on);
+            assert(np.pads[i].chop_count == 0);
+        }
+        np.service_loads();
+
+        auto& pad = np.focus();
+        np.equal_chop_split(4);
+        assert(pad.chop_count == 4);
+        assert(std::fabs(pad.chops[0]) < 1e-4f);
+        assert(std::fabs(pad.chops[1] - 0.25f) < 1e-4f);
+        assert(std::fabs(pad.chops[3] - 0.75f) < 1e-4f);
+        float a = 0.f, b = 0.f;
+        assert(pad.chop_bounds(1, a, b));
+        assert(std::fabs(a - 0.25f) < 1e-4f);
+        assert(std::fabs(b - 0.5f) < 1e-4f);
+
+        np.equal_chop_split(16);
+        assert(pad.chop_count == 16);
+        np.equal_chop_split(2);
+        assert(pad.chop_count == 2);
+
+        // Lazy chop: pad1 arms, pad2 drops at playhead.
+        np.enter_chop_page();
+        np.chop_pad_press(0);
+        assert(pad.chop_lazy_armed);
+        assert(pad.chop_count >= 1);
+        // Simulate playhead mid-sample then drop.
+        if (pad.voices[sg::k_clip_voices].active()) {
+            // Force a mid position by adding a synthetic chop.
+            assert(pad.add_chop_at(0.33f) >= 0);
+            assert(pad.chop_count >= 2);
+        }
+
+        assert(std::string(sg::auto_param_lock_label(sg::AutoChop)) == "chop #");
+        pad.clip.ensure_length(8);
+        pad.clip.steps[0].on = true;
+        pad.clip.steps[0].set_auto(sg::AutoChop, 1.f);
+        assert(pad.clip.steps[0].has_auto(sg::AutoChop));
+        assert(std::fabs(pad.clip.steps[0].chop_index - 1.f) < 1e-4f);
+        np.pads[0].clip.playing = true;
+        np.pads[0].clip.steps[0].on = true;
+        float peak = render_peak(np, 2048);
+        assert(std::isfinite(peak));
+    }
+
     std::cout << "OK test_seq_mode\n";
     return 0;
 }

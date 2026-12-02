@@ -155,6 +155,13 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 }
             }
 
+            // Chop page: pad1 starts lazy play; pads 2–16 drop chops (Ash stock-like).
+            if (sg::PadPage(engine_.page.load()) == sg::PadPage::Chop
+                && engine_.in_sample_mode()) {
+                engine_.chop_pad_press(event.pad);
+                return;
+            }
+
             if (event.pad >= int(sg::k_num_pads)) return;
 
             // SAMPLE: pads still trigger the sample even while Record is latched (Ash).
@@ -325,6 +332,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             }
             engine_.set_pad_fx_view(sg::PadFxView::Slots);
         }
+        else if (page == sg::PadPage::Chop) engine_.equal_chop_split(2);
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
         else if (page == sg::PadPage::Project) engine_.save_project();
@@ -341,6 +349,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             break;
         }
         if (page == sg::PadPage::PadFx) engine_.set_pad_fx_view(sg::PadFxView::Params);
+        else if (page == sg::PadPage::Chop) engine_.equal_chop_split(4);
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.confirm_erase_auto();
         else if (page == sg::PadPage::Project) engine_.load_project();
@@ -352,6 +361,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         break;
     case B::TopRight: // B3
         if (page == sg::PadPage::PadFx) engine_.set_pad_fx_view(sg::PadFxView::Mixer);
+        else if (page == sg::PadPage::Chop) engine_.equal_chop_split(shift ? 16u : 8u);
         else if (page == sg::PadPage::Project) engine_.new_project();
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
@@ -834,10 +844,13 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             if (engine_.loop_lock.load()) voice.loop_point = voice.start;
             push_live();
             break;
-        case sg::PadPage::Chop:
-            voice.loop_mode = sg::LoopMode(discrete3(t));
-            push_live();
+        case sg::PadPage::Chop: {
+            // K3 = equal split 2/4/8/16 (Ash).
+            static constexpr unsigned splits[] = {2u, 4u, 8u, 16u};
+            const int sel = std::clamp(int(t * 3.999f), 0, 3);
+            engine_.equal_chop_split(splits[sel]);
             break;
+        }
         case sg::PadPage::Mix:
             voice.reverb_mix = t * 0.4f;
             push_live();
@@ -1043,6 +1056,22 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
     g.drawVerticalLine(x_at(viz.end), float(y), float(y + h));
     g.setColour(juce::Colours::white); // loop
     g.drawVerticalLine(x_at(viz.loop_point), float(y + 2), float(y + h - 2));
+    // Chop markers (white ticks) when pad has slices.
+    if (pad.chop_count > 0) {
+        g.setColour(juce::Colour(0xffff4500));
+        for (unsigned i = 0; i < pad.chop_count; ++i) {
+            const int cx = x_at(pad.chops[i]);
+            g.drawVerticalLine(cx, float(y), float(y + h));
+            if (i < 9) {
+                char num[4];
+                std::snprintf(num, sizeof(num), "%u", i + 1);
+                g.setFont(9.0f);
+                g.setColour(juce::Colours::white);
+                g.drawSingleLineText(num, cx + 2, y + 10);
+                g.setColour(juce::Colour(0xffff4500));
+            }
+        }
+    }
 }
 
 void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3) {
@@ -1077,8 +1106,8 @@ void SampleGlitchApp::draw_sample_column_chips(juce::Graphics& g) {
     // any other Shift labels on SAMPLE pages (Ash) — Shift+B1 Loop Lock is status-only.
     const int active_col = int(engine_.soft_active_col.load() % 3u);
     if (sg::SampleSub(engine_.sample_sub.load()) == sg::SampleSub::Chop) {
-        // CHOP hardware overlay — still label the three soft columns.
-        draw_soft_labels(g, "CHOP\n***", "TUNE\n*. ", "FILT\n*. ", 0);
+        // Chop softs = equal splits (Ash).
+        draw_soft_labels(g, "EQ 2\n*..", "EQ 4\n.*.", "EQ 8\n..*", 0);
         return;
     }
     char c0[24], c1[24], c2[24];
@@ -1305,11 +1334,15 @@ void SampleGlitchApp::draw_mid_status(juce::Graphics& g, const sg::PadCell& pad,
     }
 
     if (page == sg::PadPage::Chop) {
-        // No mid waste — wave owns the page. Tiny loop mode corner only.
+        // Wave owns the page; show chop count / lazy hint.
         g.setColour(juce::Colours::white);
         g.setFont(11.0f);
-        g.drawText(sg::loop_mode_name(voice.loop_mode), 220, 48, 90, 14,
-                   juce::Justification::centredRight, false);
+        char chop_lab[40];
+        if (pad.chop_count > 0)
+            std::snprintf(chop_lab, sizeof(chop_lab), "%u chops", pad.chop_count);
+        else
+            std::snprintf(chop_lab, sizeof(chop_lab), "pad1=play");
+        g.drawText(chop_lab, 200, 48, 110, 14, juce::Justification::centredRight, false);
         if (engine_.auto_record.load()) {
             g.setColour(juce::Colour(0xffff4500));
             g.setFont(10.0f);
@@ -1647,7 +1680,8 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
     case sg::PadPage::Chop:
         std::snprintf(k1, sizeof(k1), "ST\n%.2f", double(voice.start));
         std::snprintf(k2, sizeof(k2), "EN\n%.2f", double(voice.end));
-        std::snprintf(k3, sizeof(k3), "LOOP\n%s", sg::loop_mode_name(voice.loop_mode));
+        std::snprintf(k3, sizeof(k3), "EQ\n%u",
+                      pad.chop_count >= 2 ? pad.chop_count : 0u);
         break;
     case sg::PadPage::Trim:
     default:

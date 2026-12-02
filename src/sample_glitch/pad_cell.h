@@ -238,6 +238,8 @@ enum AutoParam : uint8_t {
     AutoFiltSus,
     // Step velocity / volume lock (Ash).
     AutoVelocity,
+    // Chop slice index 0..15 — once pad is chopped (Ash).
+    AutoChop,
     // Knob FX insert params for the step's fx_lock_slot (Ash: automatable).
     AutoFxA,
     AutoFxB,
@@ -264,6 +266,7 @@ inline const char* auto_param_name(AutoParam p) {
     case AutoFiltDec: return "F DEC";
     case AutoFiltSus: return "F SUS";
     case AutoVelocity: return "VEL";
+    case AutoChop: return "CHOP";
     case AutoFxA: return "FX A";
     case AutoFxB: return "FX B";
     case AutoFxC: return "FX C";
@@ -291,6 +294,7 @@ inline const char* auto_param_lock_label(AutoParam p) {
     case AutoFiltDec: return "filt decay";
     case AutoFiltSus: return "filt sustain";
     case AutoVelocity: return "velocity";
+    case AutoChop: return "chop #";
     case AutoFxA: return "fx a";
     case AutoFxB: return "fx b";
     case AutoFxC: return "fx c";
@@ -308,6 +312,9 @@ inline void format_auto_param_value(char* out, size_t n, AutoParam p, float v) {
         break;
     case AutoVelocity:
         std::snprintf(out, n, "%.0f%%", double(v * 100.f));
+        break;
+    case AutoChop:
+        std::snprintf(out, n, "#%d", int(v + 0.5f) + 1);
         break;
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
@@ -339,6 +346,8 @@ inline float auto_param_to_unit(AutoParam p, float v) {
     case AutoVelocity:
     case AutoFxA: case AutoFxB: case AutoFxC:
         return std::clamp(v, 0.f, 1.f);
+    case AutoChop:
+        return std::clamp(v / float(k_max_chops - 1), 0.f, 1.f);
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
         return std::clamp(v / 900.f, 0.f, 1.f);
@@ -357,6 +366,8 @@ inline float auto_param_from_unit(AutoParam p, float t) {
     case AutoVelocity:
     case AutoFxA: case AutoFxB: case AutoFxC:
         return t;
+    case AutoChop:
+        return std::round(t * float(k_max_chops - 1));
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
         return 0.2f + t * 899.8f;
@@ -410,6 +421,7 @@ struct SeqStep {
     float fx_a = 0.35f;
     float fx_b = 0.35f;
     float fx_c = 0.25f;
+    float chop_index = 0.f; // AutoChop — 0-based slice
 
     bool has_auto(AutoParam p) const { return (auto_mask & (1u << unsigned(p))) != 0; }
     bool has_any_filter_auto() const {
@@ -445,6 +457,9 @@ struct SeqStep {
         case AutoFiltDec: filter_decay_ms = v; break;
         case AutoFiltSus: filter_sustain = v; break;
         case AutoVelocity: velocity = std::clamp(v, 0.f, 1.f); break;
+        case AutoChop:
+            chop_index = std::clamp(std::round(v), 0.f, float(k_max_chops - 1));
+            break;
         case AutoFxA: fx_a = v; break;
         case AutoFxB: fx_b = v; break;
         case AutoFxC: fx_c = v; break;
@@ -496,6 +511,7 @@ inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoicePara
         case AutoFiltDec: return st.filter_decay_ms;
         case AutoFiltSus: return st.filter_sustain;
         case AutoVelocity: return st.velocity;
+        case AutoChop: return st.chop_index;
         case AutoFxA: return st.fx_a;
         case AutoFxB: return st.fx_b;
         case AutoFxC: return st.fx_c;
@@ -521,6 +537,7 @@ inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoicePara
     case AutoFiltDec: return seed.filter_decay_ms;
     case AutoFiltSus: return seed.filter_sustain;
     case AutoVelocity: return st.velocity > 0.f ? st.velocity : 1.f;
+    case AutoChop: return st.chop_index;
     case AutoFxA: case AutoFxB: case AutoFxC: return 0.35f;
     default: return 0.f;
     }
@@ -765,6 +782,60 @@ struct PadCell {
     bool ram_edited = false;
     std::string library_path;
 
+    // Chop slices (stock-like lazy + equal splits). Positions are sorted 0..1 starts.
+    // Slice i plays [chops[i], chops[i+1]) with chops[chop_count]=1 implicitly.
+    std::array<float, k_max_chops> chops {};
+    unsigned chop_count = 0;
+    bool chop_lazy_armed = false; // pad1 started playback; further pads drop chops
+
+    void clear_chops() {
+        chops.fill(0.f);
+        chop_count = 0;
+        chop_lazy_armed = false;
+    }
+
+    // Equal splits: 2 / 4 / 8 / 16 regions across the sample (Ash).
+    void equal_chop_split(unsigned n) {
+        n = std::clamp(n, 2u, k_max_chops);
+        chop_count = n;
+        for (unsigned i = 0; i < n; ++i)
+            chops[i] = float(i) / float(n);
+        chop_lazy_armed = false;
+    }
+
+    // Insert a chop at normalized pos; keep sorted; max k_max_chops. Returns index or -1.
+    int add_chop_at(float pos01) {
+        pos01 = std::clamp(pos01, 0.f, 1.f);
+        if (chop_count == 0) {
+            chops[0] = 0.f;
+            chop_count = 1;
+            if (pos01 <= 0.001f) return 0;
+        }
+        // Reject near-duplicates.
+        for (unsigned i = 0; i < chop_count; ++i) {
+            if (std::fabs(chops[i] - pos01) < 0.004f) return int(i);
+        }
+        if (chop_count >= k_max_chops) return -1;
+        chops[chop_count++] = pos01;
+        std::sort(chops.begin(), chops.begin() + ptrdiff_t(chop_count));
+        for (unsigned i = 0; i < chop_count; ++i)
+            if (std::fabs(chops[i] - pos01) < 0.004f) return int(i);
+        return int(chop_count) - 1;
+    }
+
+    bool chop_bounds(unsigned index, float& start01, float& end01) const {
+        if (chop_count == 0) {
+            start01 = 0.f;
+            end01 = 1.f;
+            return false;
+        }
+        index = std::min(index, chop_count - 1);
+        start01 = chops[index];
+        end01 = (index + 1 < chop_count) ? chops[index + 1] : 1.f;
+        if (end01 <= start01) end01 = std::min(1.f, start01 + 0.01f);
+        return true;
+    }
+
     // Copy pad level into VoiceParams and push to every active voice slot.
     // Never note_on/note_off — editing SAMPLE must not choke or restart clips.
     void sync_edit_to_voice() {
@@ -781,6 +852,7 @@ struct PadCell {
         voice.end = 1.f;
         voice.loop_point = 0.f;
         ram_edited = false;
+        clear_chops();
         sync_edit_to_voice();
     }
 
@@ -805,6 +877,18 @@ struct PadCell {
         sync_edit_to_voice();
         VoiceParams params = voice;
         if (step_locks) params = apply_step_locks(params, *step_locks);
+        // AutoChop: each step can fire a different slice (Ash).
+        if (step_locks && step_locks->has_auto(AutoChop) && chop_count > 0) {
+            const unsigned idx = unsigned(std::clamp(
+                int(step_locks->chop_index + 0.5f), 0, int(chop_count) - 1));
+            float a = 0.f, b = 1.f;
+            chop_bounds(idx, a, b);
+            params.start = a;
+            params.end = b;
+            params.loop_mode = LoopMode::OneShot;
+        }
+        if (step_locks && step_locks->has_auto(AutoVelocity))
+            velocity = step_locks->velocity;
         for (auto& v : voices) v.force_stop();
         voices[0].note_on(std::move(keep), params, velocity, host_sr);
     }

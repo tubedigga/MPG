@@ -173,6 +173,9 @@ public:
     void enter_trim_page();
     void enter_pitch_page();
     void enter_chop_page();
+    // Chop page: pad1 starts lazy play; pads 2–16 drop chops. Equal 2/4/8/16.
+    void chop_pad_press(int pad_index);
+    void equal_chop_split(unsigned n);
     void enter_envs_page();
     void enter_filter_page();
     void enter_pad_fx_page(); // Pad FX button — insert editor (toggle)
