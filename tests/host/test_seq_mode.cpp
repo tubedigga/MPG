@@ -212,11 +212,14 @@ int main() {
         assert(SampleSub(live.sample_sub.load()) == SampleSub::FiltEnv);
         live.apply_sample_shift_soft(0); // Loop Lock toggle (real secondary)
         assert(live.loop_lock.load());
-        // Shift+B2/B3 no longer fake Launch/FiltEnv jumps — NOTE ON stays Shift+Chop.
+        // Shift+B2 = normalize region (no page jump); B3 = no-op. NOTE ON stays Shift+Chop.
         const bool note_before = live.focus().sample_note_on;
+        const auto sub_before = SampleSub(live.sample_sub.load());
         live.apply_sample_shift_soft(1);
         assert(live.focus().sample_note_on == note_before);
-        assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
+        assert(SampleSub(live.sample_sub.load()) == sub_before);
+        live.apply_sample_shift_soft(2);
+        assert(SampleSub(live.sample_sub.load()) == sub_before);
         // Legacy Launch / PitchEnv softs map to Tune.
         live.set_sample_sub(SampleSub::Launch);
         assert(SampleSub(live.sample_sub.load()) == SampleSub::Pitch);
@@ -833,6 +836,63 @@ int main() {
         pad.voice.filter_type = sg::FilterType::Notch;
         peak = render_peak(ft, 2048);
         assert(std::isfinite(peak));
+    }
+
+    // Velocity lock + reverb insert audible + normalize/trim RAM edits (Ash morning).
+    {
+        assert(std::string(sg::auto_param_lock_label(sg::AutoVelocity)) == "velocity");
+        sg::VoiceParams seed {};
+        sg::SeqStep st {};
+        st.set_auto(sg::AutoVelocity, 0.4f);
+        assert(st.has_auto(sg::AutoVelocity));
+        assert(std::fabs(st.velocity - 0.4f) < 1e-4f);
+        assert(std::fabs(sg::seq_step_auto_value(st, sg::AutoVelocity, seed) - 0.4f) < 1e-4f);
+        assert(std::fabs(sg::auto_param_to_unit(sg::AutoVelocity, 0.4f) - 0.4f) < 1e-4f);
+
+        sg::InsertChain chain;
+        sg::InsertSlot rvb {};
+        rvb.type = sg::InsertFx::Reverb;
+        rvb.a = 0.7f; // mix
+        rvb.b = 0.6f; // size
+        rvb.c = 0.3f; // damp
+        float energy = 0.f;
+        for (int i = 0; i < 8000; ++i) {
+            const float x = (i < 64) ? 0.9f : 0.f; // impulse then silence
+            const float y = chain.process_slot(x, rvb, 44100);
+            if (i > 64) energy += std::fabs(y);
+        }
+        assert(energy > 1.f); // reverb must leave a tail (was silent)
+
+        Engine ed;
+        ed.audio_opened(44100);
+        ed.service_loads();
+        auto& pad = ed.focus();
+        auto src = pad.sample_ptr();
+        assert(src && src->ok());
+        const size_t before = src->mono.size();
+        pad.voice.start = 0.1f;
+        pad.voice.end = 0.6f;
+        ed.normalize_trim_region();
+        assert(pad.ram_edited);
+        auto mid = pad.sample_ptr();
+        assert(mid && mid->mono.size() == before);
+        float peak = 0.f;
+        const size_t n = mid->mono.size();
+        size_t i0 = size_t(0.1f * float(n - 1));
+        size_t i1 = size_t(0.6f * float(n - 1)) + 1;
+        for (size_t i = i0; i < i1 && i < n; ++i)
+            peak = std::max(peak, std::fabs(mid->mono[i]));
+        assert(peak > 0.9f);
+
+        ed.trim_sample_to_region();
+        auto trimmed = pad.sample_ptr();
+        assert(trimmed && trimmed->ok());
+        assert(trimmed->mono.size() < before);
+        assert(std::fabs(pad.voice.start) < 1e-4f);
+        assert(std::fabs(pad.voice.end - 1.f) < 1e-4f);
+        assert(pad.ram_edited);
+        // library_path set when source had a path; synth demos may be empty.
+        if (!src->path.empty()) assert(pad.library_path == src->path);
     }
 
     std::cout << "OK test_seq_mode\n";

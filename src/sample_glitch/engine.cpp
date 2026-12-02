@@ -716,10 +716,8 @@ void Engine::apply_sample_soft(unsigned soft_index) {
 
 void Engine::apply_sample_shift_soft(unsigned soft_index) {
     soft_index = std::min(soft_index, 2u);
-    // Only real secondaries. Fake Launch / FiltEnv Shift labels removed (Ash) —
-    // NOTE ON is Shift+Chop; FiltEnv is normal B3 cycle.
+    // Real secondaries only (Ash): B1 Loop Lock · B2 normalize region · B3 none.
     if (soft_index == 0) {
-        // Loop Lock: keep loop_point glued to start (status toast; chips stay normal).
         const bool on = !loop_lock.load();
         loop_lock.store(on);
         if (on) {
@@ -729,8 +727,81 @@ void Engine::apply_sample_shift_soft(unsigned soft_index) {
         set_status(on ? "Loop Lock ON" : "Loop Lock OFF");
         return;
     }
-    // B2/B3: no fake Shift secondary — same as unshifted soft.
-    apply_sample_soft(soft_index);
+    if (soft_index == 1) {
+        // Shift+Tune soft = normalize peak between start/end (Ash).
+        normalize_trim_region();
+        return;
+    }
+    // B3: no Shift secondary.
+}
+
+void Engine::normalize_trim_region() {
+    auto& p = focus();
+    auto src = p.sample_ptr();
+    if (!src || !src->ok() || src->mono.empty()) {
+        set_status("normalize: empty pad");
+        return;
+    }
+    const size_t n = src->mono.size();
+    float a = std::clamp(p.voice.start, 0.f, 1.f);
+    float b = std::clamp(p.voice.end, 0.f, 1.f);
+    if (b < a) std::swap(a, b);
+    size_t i0 = size_t(a * float(n - 1));
+    size_t i1 = size_t(b * float(n - 1)) + 1;
+    if (i1 <= i0) i1 = std::min(n, i0 + 1);
+    if (i1 > n) i1 = n;
+    float peak = 0.f;
+    for (size_t i = i0; i < i1; ++i)
+        peak = std::max(peak, std::fabs(src->mono[i]));
+    if (peak < 1e-6f) {
+        set_status("normalize: silence");
+        return;
+    }
+    auto edited = std::make_shared<LoadedSample>(*src);
+    const float g = 1.f / peak;
+    for (size_t i = i0; i < i1; ++i)
+        edited->mono[i] = std::clamp(edited->mono[i] * g, -1.f, 1.f);
+    if (p.library_path.empty()) p.library_path = src->path;
+    p.store_sample(edited);
+    p.ram_edited = true;
+    p.sync_edit_to_voice();
+    set_status("normalized start–end (RAM)");
+}
+
+void Engine::trim_sample_to_region() {
+    // Shift+Pad13: crop pad sample to start–end in RAM. Sample Library file untouched.
+    auto& p = focus();
+    auto src = p.sample_ptr();
+    if (!src || !src->ok() || src->mono.empty()) {
+        set_status("trim: empty pad");
+        return;
+    }
+    const size_t n = src->mono.size();
+    float a = std::clamp(p.voice.start, 0.f, 1.f);
+    float b = std::clamp(p.voice.end, 0.f, 1.f);
+    if (b < a) std::swap(a, b);
+    size_t i0 = size_t(a * float(n - 1));
+    size_t i1 = size_t(b * float(n - 1)) + 1;
+    if (i1 <= i0) i1 = std::min(n, i0 + 1);
+    if (i1 > n) i1 = n;
+    auto edited = std::make_shared<LoadedSample>();
+    edited->name = src->name.empty() ? ("pad" + std::to_string(p.index + 1) + "-trim")
+                                     : (src->name + "-trim");
+    edited->sample_rate = src->sample_rate ? src->sample_rate : 44100;
+    edited->path = src->path; // display only until project save writes a copy
+    edited->mono.assign(src->mono.begin() + ptrdiff_t(i0), src->mono.begin() + ptrdiff_t(i1));
+    if (edited->mono.empty()) {
+        set_status("trim: empty region");
+        return;
+    }
+    if (p.library_path.empty()) p.library_path = src->path;
+    p.store_sample(edited);
+    p.voice.start = 0.f;
+    p.voice.end = 1.f;
+    p.voice.loop_point = 0.f;
+    p.ram_edited = true;
+    p.sync_edit_to_voice();
+    set_status("trimmed to start–end (RAM · library safe)");
 }
 
 void Engine::apply_seq_soft(unsigned soft_index) {
@@ -1078,6 +1149,8 @@ void Engine::nudge_lock_param_value(int wheel_delta) {
     case AutoFiltAtk: v = base.filter_attack_ms; step = 5.f; break;
     case AutoFiltDec: v = base.filter_decay_ms; step = 8.f; break;
     case AutoFiltSus: v = base.filter_sustain; break;
+    case AutoVelocity: v = st.has_auto(AutoVelocity) ? st.velocity
+                        : (st.on ? st.velocity : 1.f); break;
     case AutoFxA: case AutoFxB: case AutoFxC: {
         const unsigned s = (st.has_auto(ap) ? st.fx_lock_slot : p.fx_slot) % k_insert_slots;
         if (ap == AutoFxA) v = st.has_auto(AutoFxA) ? st.fx_a : p.inserts[s].a;
@@ -1091,6 +1164,7 @@ void Engine::nudge_lock_param_value(int wheel_delta) {
     switch (ap) {
     case AutoStart: case AutoEnd: case AutoLoop:
     case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+    case AutoVelocity:
     case AutoFxA: case AutoFxB: case AutoFxC:
         v = std::clamp(v, 0.f, 1.f); break;
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
@@ -1372,10 +1446,29 @@ bool Engine::save_project() {
     out << "tempo " << clock.tempo() << "\n";
     out << "quant " << int(clock.global_quant()) << "\n";
     for (unsigned i = 0; i < k_num_pads; ++i) {
-        const auto& p = pads[i];
+        auto& p = pads[i];
         auto sample = p.sample_ptr();
+        // RAM edits (normalize / trim): write a project copy — never overwrite Sample Library.
+        std::string sample_path = sample ? sample->path : "";
+        if (p.ram_edited && sample && sample->ok() && !card.card_top.empty()) {
+            auto dir = std::filesystem::path(card.card_top) / "MPG" / "projects";
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            std::string base = "pad" + std::to_string(i + 1) + "-edit";
+            const std::string wav = (dir / (base + ".wav")).string();
+            std::string err;
+            if (write_wav_mono(wav, sample->mono,
+                               sample->sample_rate ? sample->sample_rate : 44100, err)) {
+                sample_path = wav;
+                auto written = std::make_shared<LoadedSample>(*sample);
+                written->path = wav;
+                written->name = base + ".wav";
+                p.store_sample(written);
+                p.ram_edited = false; // now on disk as project copy
+            }
+        }
         out << "pad " << i << "\n";
-        out << "path " << (sample ? sample->path : "") << "\n";
+        out << "path " << sample_path << "\n";
         out << "name " << (sample ? sample->name : "") << "\n";
         out << "launch " << int(p.launch_mode) << "\n";
         out << "loop " << int(p.voice.loop_mode) << "\n";

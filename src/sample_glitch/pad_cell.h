@@ -236,6 +236,8 @@ enum AutoParam : uint8_t {
     AutoFiltAtk,
     AutoFiltDec,
     AutoFiltSus,
+    // Step velocity / volume lock (Ash).
+    AutoVelocity,
     // Knob FX insert params for the step's fx_lock_slot (Ash: automatable).
     AutoFxA,
     AutoFxB,
@@ -261,6 +263,7 @@ inline const char* auto_param_name(AutoParam p) {
     case AutoFiltAtk: return "F ATK";
     case AutoFiltDec: return "F DEC";
     case AutoFiltSus: return "F SUS";
+    case AutoVelocity: return "VEL";
     case AutoFxA: return "FX A";
     case AutoFxB: return "FX B";
     case AutoFxC: return "FX C";
@@ -287,6 +290,7 @@ inline const char* auto_param_lock_label(AutoParam p) {
     case AutoFiltAtk: return "filt attack";
     case AutoFiltDec: return "filt decay";
     case AutoFiltSus: return "filt sustain";
+    case AutoVelocity: return "velocity";
     case AutoFxA: return "fx a";
     case AutoFxB: return "fx b";
     case AutoFxC: return "fx c";
@@ -301,6 +305,9 @@ inline void format_auto_param_value(char* out, size_t n, AutoParam p, float v) {
     case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
     case AutoFxA: case AutoFxB: case AutoFxC:
         std::snprintf(out, n, "%.2f", double(v));
+        break;
+    case AutoVelocity:
+        std::snprintf(out, n, "%.0f%%", double(v * 100.f));
         break;
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
@@ -329,6 +336,7 @@ inline float auto_param_to_unit(AutoParam p, float v) {
     switch (p) {
     case AutoStart: case AutoEnd: case AutoLoop:
     case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+    case AutoVelocity:
     case AutoFxA: case AutoFxB: case AutoFxC:
         return std::clamp(v, 0.f, 1.f);
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
@@ -346,6 +354,7 @@ inline float auto_param_from_unit(AutoParam p, float t) {
     switch (p) {
     case AutoStart: case AutoEnd: case AutoLoop:
     case AutoAmpSus: case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt: case AutoFiltSus:
+    case AutoVelocity:
     case AutoFxA: case AutoFxB: case AutoFxC:
         return t;
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
@@ -358,22 +367,13 @@ inline float auto_param_from_unit(AutoParam p, float t) {
     }
 }
 
-// Color-code lock params to SAMPLE pages: Trim=orange, Amp=yellow, Pitch=blue, Filter=cyan/green.
+// FUI: lock bars white; FX locks orange-red highlight only (Ash).
 inline uint32_t auto_param_argb(AutoParam p) {
     switch (p) {
-    case AutoStart: case AutoEnd: case AutoLoop:
-        return 0xffff8c28; // Trim orange
-    case AutoAmpAtk: case AutoAmpDec: case AutoAmpSus: case AutoAmpRel:
-        return 0xfff5d000; // Amp yellow
-    case AutoPitch: case AutoFine: case AutoOct:
-        return 0xff3b82f6; // Pitch blue
-    case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
-    case AutoFiltAtk: case AutoFiltDec: case AutoFiltSus:
-        return 0xff22c55e; // Filter green
     case AutoFxA: case AutoFxB: case AutoFxC:
-        return 0xffff8c28; // Knob FX orange
+        return 0xffff4500; // FX highlight
     default:
-        return 0xffe8eef8;
+        return 0xffffffff;
     }
 }
 
@@ -444,6 +444,7 @@ struct SeqStep {
         case AutoFiltAtk: filter_attack_ms = v; break;
         case AutoFiltDec: filter_decay_ms = v; break;
         case AutoFiltSus: filter_sustain = v; break;
+        case AutoVelocity: velocity = std::clamp(v, 0.f, 1.f); break;
         case AutoFxA: fx_a = v; break;
         case AutoFxB: fx_b = v; break;
         case AutoFxC: fx_c = v; break;
@@ -494,6 +495,7 @@ inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoicePara
         case AutoFiltAtk: return st.filter_attack_ms;
         case AutoFiltDec: return st.filter_decay_ms;
         case AutoFiltSus: return st.filter_sustain;
+        case AutoVelocity: return st.velocity;
         case AutoFxA: return st.fx_a;
         case AutoFxB: return st.fx_b;
         case AutoFxC: return st.fx_c;
@@ -518,6 +520,7 @@ inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoicePara
     case AutoFiltAtk: return seed.filter_attack_ms;
     case AutoFiltDec: return seed.filter_decay_ms;
     case AutoFiltSus: return seed.filter_sustain;
+    case AutoVelocity: return st.velocity > 0.f ? st.velocity : 1.f;
     case AutoFxA: case AutoFxB: case AutoFxC: return 0.35f;
     default: return 0.f;
     }
@@ -753,10 +756,14 @@ struct PadCell {
         return s && s->ok();
     }
 
-    // Waveform zoom (stock Shift+K on Trim) — display only, live-safe.
+    // Waveform zoom (Shift+K1 start / Shift+K2 end) — display only. No zoom-level knob.
     float zoom_start = 0.f;
     float zoom_end = 0.f;
-    float zoom_loop = 0.f;
+    float zoom_loop = 0.f; // unused (legacy)
+
+    // RAM edit: normalize / trim-to-region. Project save writes a copy; library file stays.
+    bool ram_edited = false;
+    std::string library_path;
 
     // Copy pad level into VoiceParams and push to every active voice slot.
     // Never note_on/note_off — editing SAMPLE must not choke or restart clips.
@@ -768,10 +775,12 @@ struct PadCell {
     }
 
     void load(std::shared_ptr<const LoadedSample> s) {
+        if (s) library_path = s->path;
         store_sample(std::move(s));
         voice.start = 0.f;
         voice.end = 1.f;
         voice.loop_point = 0.f;
+        ram_edited = false;
         sync_edit_to_voice();
     }
 

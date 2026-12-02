@@ -156,7 +156,10 @@ public:
     void set_seq_sub(SeqSub sub);
     void flip_sample_soft_bank(); // no-op legacy; SAMPLE re-press just re-enters
     void apply_sample_soft(unsigned soft_index); // B1=0 B2=1 B3=2 cycle column
-    void apply_sample_shift_soft(unsigned soft_index); // Shift+B1/B2/B3 secondaries
+    void apply_sample_shift_soft(unsigned soft_index); // Shift+B1 Loop Lock · B2 normalize
+    // Trim region ops (Ash): normalize peak between start/end; trim RAM to start–end.
+    void normalize_trim_region();
+    void trim_sample_to_region(); // Shift+Pad13 — library original untouched
     void apply_seq_soft(unsigned soft_index); // B1 shape · B2 ×2 · B3 ÷2 over brace
     void apply_seq_shift_soft(unsigned soft_index); // same as soft (Trim dropped)
     void cycle_lock_shape();                 // B1
