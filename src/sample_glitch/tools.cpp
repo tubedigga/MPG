@@ -22,12 +22,12 @@ int self_test(const std::string& wav_path) {
     constexpr unsigned frames = rate; // 1 s
     sg::Engine engine;
     engine.audio_opened(rate);
-    // Boot is blank — load synth demos explicitly for the offline peak check.
+    // Boot is blank — load demos explicitly, then SAMPLE-audition them.
+    // pad_press is SEQ clip launch only; empty clips stay silent after PR #22.
     engine.queue_demo_if_empty();
     engine.service_loads();
-    engine.pad_press(0, 1.f);
-    engine.pad_press(1, 0.9f);
-    engine.pads[0].clip.playing = true;
+    engine.pad_press_sample(0, 1.f);
+    engine.pad_press_sample(1, 0.9f);
 
     std::ofstream file(wav_path, std::ios::binary);
     if (!file) {
