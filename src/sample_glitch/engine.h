@@ -258,6 +258,8 @@ public:
     void nudge_seq_zoom(int direction); // -1 zoom in (fewer visible), +1 zoom out
     void set_seq_zoom_from_knob(float t01);
     void follow_seq_view(); // keep cursor visible in zoom window
+    // SEQ Shift+Loop: jump zoom window onto brace start–end (Ash). Sample Loop unchanged.
+    void reveal_seq_brace();
     int seq_zoom_clamped() const;
     int seq_view_clamped() const;
     void set_status(std::string_view text);

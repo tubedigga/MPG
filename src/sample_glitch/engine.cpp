@@ -1687,6 +1687,59 @@ void Engine::follow_seq_view() {
     seq_zoom.store(z, std::memory_order_relaxed);
 }
 
+void Engine::reveal_seq_brace() {
+    // Wheel can scroll the zoom window off the brace. Shift+Loop jumps back (Ash).
+    auto& c = focus().clip;
+    c.clamp_brace();
+    const int len = int(c.safe_length());
+    if (len <= 0) return;
+    const int ls = int(c.safe_loop_start());
+    const int le = int(c.safe_loop_end());
+    const int brace = le - ls + 1;
+
+    // Fit both brace ends when possible — expand zoom to discrete stops if needed.
+    static constexpr int stops[] = {4, 8, 16, 32, 64};
+    int z = seq_zoom_clamped();
+    if (brace > z) {
+        z = stops[0];
+        for (int s : stops) {
+            z = s;
+            if (s >= brace) break;
+        }
+    }
+    if (z > len) z = std::max(1, len);
+    if (z < 1) z = 1;
+
+    // Prefer brace start near the left; center when there is spare room.
+    int v = ls;
+    if (brace < z) v = ls - (z - brace) / 2;
+    const int max_v = std::max(0, len - z);
+    if (v < 0) v = 0;
+    if (v > max_v) v = max_v;
+    // Guarantee both ends stay inside the window when brace ≤ zoom.
+    if (brace <= z) {
+        if (ls < v) v = ls;
+        if (le >= v + z) v = le - z + 1;
+        if (v < 0) v = 0;
+        if (v > max_v) v = max_v;
+    }
+
+    seq_zoom.store(z, std::memory_order_relaxed);
+    seq_view.store(v, std::memory_order_relaxed);
+    // Park hover inside the new window so follow_seq_view won't scroll away.
+    int cur = seq_cursor.load(std::memory_order_relaxed);
+    if (cur < v || cur >= v + z) {
+        cur = ls;
+        if (cur < v) cur = v;
+        if (cur >= v + z) cur = v + z - 1;
+        if (cur < 0) cur = 0;
+        if (cur >= len) cur = len - 1;
+        seq_cursor.store(cur, std::memory_order_relaxed);
+    }
+    set_status("BRACE " + std::to_string(ls + 1) + "-" + std::to_string(le + 1)
+               + " · view " + std::to_string(v + 1));
+}
+
 void Engine::nudge_seq_zoom(int direction) {
     if (direction == 0) return;
     int z = seq_zoom_clamped();

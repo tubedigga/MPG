@@ -1093,6 +1093,34 @@ int main() {
         assert(((sg::k_marker_end_argb >> 16) & 0xff) > ((sg::k_marker_end_argb >> 8) & 0xff));
     }
 
+    // SEQ Shift+Loop: jump zoom view onto brace when wheel scrolled away (Ash).
+    {
+        Engine v;
+        v.audio_opened(44100);
+        v.service_loads();
+        v.enter_seq_mode();
+        auto& pad = v.focus();
+        pad.clip.ensure_length(64);
+        pad.clip.loop_start = 20;
+        pad.clip.loop_end = 27;
+        pad.clip.clamp_brace();
+        v.seq_zoom.store(8);
+        // Scroll cursor/view far past the brace.
+        v.set_seq_cursor(56);
+        assert(v.seq_view_clamped() >= 48); // window no longer covers brace
+        const auto loop_before = pad.voice.loop_mode;
+
+        v.reveal_seq_brace();
+        const int view = v.seq_view_clamped();
+        const int zoom = v.seq_zoom_clamped();
+        assert(view <= 20);
+        assert(view + zoom - 1 >= 27); // brace start–end on screen
+        assert(pad.voice.loop_mode == loop_before); // sample loop untouched
+        // Hover stays inside the revealed window.
+        const int cur = v.seq_cursor_clamped();
+        assert(cur >= view && cur < view + zoom);
+    }
+
     // Stock undo/redo (Shift+/-) + SEQ Shift K1/K2 lock edit (Ash).
     {
         Engine u;

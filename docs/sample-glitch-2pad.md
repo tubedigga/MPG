@@ -49,6 +49,7 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 | **Shift + K2** | Write that lock’s value on the hover step (K2 label shows the value). |
 | **K1–K3** | Brace start / brace end / zoom. While Shift: K1=PARAM SELECT, K2=value, K3=**ROTATE**. |
 | **Shift + K3** | **ROTATE** notes+locks inside brace (left=earlier, right=later, one step/detent). Release → Zoom. |
+| **Shift + Loop** | Jump zoomed view onto brace start–end (wheel can scroll off). Loop alone / SAMPLE Loop unchanged. |
 | Release Shift | Brace labels return. Accidental Sample Select during Shift is blocked / leaves browser. |
 | Soft **B1** | Cycle lock **shape** over the brace (ramp up → ramp down → ×2 zigzag → random) for the current lock param. |
 | Soft **B2 / B3** | **Double / half** shape resolution, then re-apply over the brace. |

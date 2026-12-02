@@ -327,8 +327,13 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         else engine_.clock.cycle_global_quant(-1);
         break;
     case B::Loop:
-        // Stock LOOP = sample loop mode. Shift+LOOP still cycles loop.
+        // SEQ Shift+Loop = jump zoom view onto brace (Ash). Loop alone stays free
+        // for sample loop; SAMPLE Shift+Loop still cycles loop — never change that.
         // Pad play mode (ONE SHOT / NOTE ON) is Shift+Chop — not LOOP.
+        if (shift && engine_.in_seq_mode()) {
+            engine_.reveal_seq_brace();
+            break;
+        }
         engine_.cycle_sample_loop(engine_.focused.load());
         break;
     case B::Mute:
