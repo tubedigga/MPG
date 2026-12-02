@@ -151,6 +151,12 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 }
             }
 
+            // Shift+Erase copy: next pad is destination (sample-only or seq-only).
+            if (engine_.copy_armed() && event.pad >= 0 && event.pad < int(sg::k_num_pads)) {
+                engine_.paste_copy_to(event.pad);
+                return;
+            }
+
             // Chop page: pad1 starts lazy play; pads 2–16 drop chops (Ash stock-like).
             if (sg::PadPage(engine_.page.load()) == sg::PadPage::Chop
                 && engine_.in_sample_mode()) {
@@ -228,12 +234,17 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     if (button == SurfaceButton::Erase) {
         erase_held_ = pressed;
         if (!pressed) return;
-        // Erase+SEQ clears lane. Erase+knob clears that param's automation (prompt).
+        // Shift+Erase was free — arm SAMPLE/SEQ-independent copy (Ash).
+        // Bare Erase+SEQ clears lane; Erase+knob clears that param's automation.
+        if (engine_.shift.load()) {
+            engine_.arm_copy();
+            return;
+        }
         if (seq_held_) {
             engine_.clear_focused_lane();
             return;
         }
-        engine_.set_status("Erase+knob = clear auto · Erase+SEQ = clear lane");
+        engine_.set_status("Erase+knob = clear auto · Erase+SEQ = clear lane · Shift+Erase = copy");
         return;
     }
     if (button == SurfaceButton::Seq) {
@@ -499,9 +510,10 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             return -1;
         }
         if (page == sg::PadPage::Filter) {
-            // CUT / RES / TYPE — type is not an automation lane.
+            // CUT / RES / TYPE — all automatable; type never moves cutoff (Ash).
             if (c == SurfaceControl::K1) return int(sg::AutoFiltCut);
             if (c == SurfaceControl::K2) return int(sg::AutoFiltReso);
+            if (c == SurfaceControl::K3) return int(sg::AutoFiltType);
             return -1;
         }
         if (page == sg::PadPage::FiltEnv) {
@@ -526,6 +538,7 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         case sg::AutoOct: return voice.octave;
         case sg::AutoFiltCut: return voice.filter_base;
         case sg::AutoFiltReso: return voice.filter_reso;
+        case sg::AutoFiltType: return float(voice.filter_type);
         case sg::AutoFiltAmt: return voice.filter_amount;
         case sg::AutoFiltAtk: return voice.filter_attack_ms;
         case sg::AutoFiltDec: return voice.filter_decay_ms;
@@ -907,10 +920,11 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             push_live();
             break;
         case sg::PadPage::Filter: {
-            // K3 = filter type suite (LP/HP/BP/NOTCH) — not depth (Ash).
+            // K3 = filter type suite (LP/HP/BP/NOTCH) — recordable; never moves cutoff.
             voice.filter_type = sg::clamp_filter_type(
                 int(t * float(int(sg::FilterType::Count) - 1) + 0.5f));
             push_live();
+            engine_.record_auto(sg::AutoFiltType, float(voice.filter_type));
             engine_.set_status(std::string("Filter ") + sg::filter_type_name(voice.filter_type));
             break;
         }

@@ -232,6 +232,7 @@ enum AutoParam : uint8_t {
     AutoOct,
     AutoFiltCut,
     AutoFiltReso,
+    AutoFiltType, // LP/HP/BP/Notch — stock automatable; never moves cutoff (Ash)
     AutoFiltAmt,
     AutoFiltAtk,
     AutoFiltDec,
@@ -261,6 +262,7 @@ inline const char* auto_param_name(AutoParam p) {
     case AutoOct: return "OCT";
     case AutoFiltCut: return "CUT";
     case AutoFiltReso: return "RES";
+    case AutoFiltType: return "TYPE";
     case AutoFiltAmt: return "DEP";
     case AutoFiltAtk: return "F ATK";
     case AutoFiltDec: return "F DEC";
@@ -289,6 +291,7 @@ inline const char* auto_param_lock_label(AutoParam p) {
     case AutoOct: return "pitch oct";
     case AutoFiltCut: return "filt cut";
     case AutoFiltReso: return "filt reso";
+    case AutoFiltType: return "filt type";
     case AutoFiltAmt: return "filt depth";
     case AutoFiltAtk: return "filt attack";
     case AutoFiltDec: return "filt decay";
@@ -315,6 +318,9 @@ inline void format_auto_param_value(char* out, size_t n, AutoParam p, float v) {
         break;
     case AutoChop:
         std::snprintf(out, n, "#%d", int(v + 0.5f) + 1);
+        break;
+    case AutoFiltType:
+        std::snprintf(out, n, "%s", filter_type_name(clamp_filter_type(int(v + 0.5f))));
         break;
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
@@ -348,6 +354,8 @@ inline float auto_param_to_unit(AutoParam p, float v) {
         return std::clamp(v, 0.f, 1.f);
     case AutoChop:
         return std::clamp(v / float(k_max_chops - 1), 0.f, 1.f);
+    case AutoFiltType:
+        return std::clamp(v / float(int(FilterType::Count) - 1), 0.f, 1.f);
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
         return std::clamp(v / 900.f, 0.f, 1.f);
@@ -368,6 +376,8 @@ inline float auto_param_from_unit(AutoParam p, float t) {
         return t;
     case AutoChop:
         return std::round(t * float(k_max_chops - 1));
+    case AutoFiltType:
+        return float(clamp_filter_type(int(std::round(t * float(int(FilterType::Count) - 1)))));
     case AutoAmpAtk: case AutoAmpDec: case AutoAmpRel:
     case AutoFiltAtk: case AutoFiltDec:
         return 0.2f + t * 899.8f;
@@ -418,6 +428,7 @@ struct SeqStep {
     float fine_cents = 0.f;
     float octave = 0.f;
     float filter_reso = 0.2f;
+    float filter_type = 0.f; // AutoFiltType — FilterType index
     float filter_amount = 0.f;
     float filter_attack_ms = 5.f;
     float filter_decay_ms = 100.f;
@@ -431,8 +442,9 @@ struct SeqStep {
 
     bool has_auto(AutoParam p) const { return (auto_mask & (1u << unsigned(p))) != 0; }
     bool has_any_filter_auto() const {
-        return has_auto(AutoFiltCut) || has_auto(AutoFiltReso) || has_auto(AutoFiltAmt)
-            || has_auto(AutoFiltAtk) || has_auto(AutoFiltDec) || has_auto(AutoFiltSus);
+        return has_auto(AutoFiltCut) || has_auto(AutoFiltReso) || has_auto(AutoFiltType)
+            || has_auto(AutoFiltAmt) || has_auto(AutoFiltAtk) || has_auto(AutoFiltDec)
+            || has_auto(AutoFiltSus);
     }
     bool has_any_amp_auto() const {
         return has_auto(AutoAmpAtk) || has_auto(AutoAmpDec)
@@ -458,6 +470,9 @@ struct SeqStep {
         case AutoOct: octave = v; break;
         case AutoFiltCut: filter_base = v; break;
         case AutoFiltReso: filter_reso = v; break;
+        case AutoFiltType:
+            filter_type = float(clamp_filter_type(int(std::round(v))));
+            break;
         case AutoFiltAmt: filter_amount = v; break;
         case AutoFiltAtk: filter_attack_ms = v; break;
         case AutoFiltDec: filter_decay_ms = v; break;
@@ -488,7 +503,7 @@ struct SeqStep {
         case AutoAmpAtk: case AutoAmpDec: case AutoAmpSus: case AutoAmpRel:
             if (!has_any_amp_auto()) lock_amp = false;
             break;
-        case AutoFiltCut: case AutoFiltReso: case AutoFiltAmt:
+        case AutoFiltCut: case AutoFiltReso: case AutoFiltType: case AutoFiltAmt:
         case AutoFiltAtk: case AutoFiltDec: case AutoFiltSus:
             if (!has_any_filter_auto()) lock_filt = false;
             break;
@@ -512,6 +527,7 @@ inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoicePara
         case AutoOct: return st.octave;
         case AutoFiltCut: return st.filter_base;
         case AutoFiltReso: return st.filter_reso;
+        case AutoFiltType: return st.filter_type;
         case AutoFiltAmt: return st.filter_amount;
         case AutoFiltAtk: return st.filter_attack_ms;
         case AutoFiltDec: return st.filter_decay_ms;
@@ -538,6 +554,7 @@ inline float seq_step_auto_value(const SeqStep& st, AutoParam p, const VoicePara
     case AutoOct: return seed.octave;
     case AutoFiltCut: return seed.filter_base;
     case AutoFiltReso: return seed.filter_reso;
+    case AutoFiltType: return float(seed.filter_type);
     case AutoFiltAmt: return seed.filter_amount;
     case AutoFiltAtk: return seed.filter_attack_ms;
     case AutoFiltDec: return seed.filter_decay_ms;
@@ -746,6 +763,9 @@ inline VoiceParams apply_step_locks(VoiceParams base, const SeqStep& st) {
     // sibling filter lane (reso/atk/…) is written — that looked like phantom CUT jumps.
     if (st.has_auto(AutoFiltCut)) base.filter_base = st.filter_base;
     if (st.has_auto(AutoFiltReso)) base.filter_reso = st.filter_reso;
+    // Type lock never writes cutoff (Ash — same isolation as reso).
+    if (st.has_auto(AutoFiltType))
+        base.filter_type = clamp_filter_type(int(std::round(st.filter_type)));
     if (st.has_auto(AutoFiltAmt)) base.filter_amount = st.filter_amount;
     if (st.has_auto(AutoFiltAtk)) base.filter_attack_ms = st.filter_attack_ms;
     if (st.has_auto(AutoFiltDec)) base.filter_decay_ms = st.filter_decay_ms;

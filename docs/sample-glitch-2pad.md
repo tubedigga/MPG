@@ -65,7 +65,16 @@ Hold **Mute** + pad = quantized **audio** mute/unmute for that pad (multiple pad
 
 ## Filter isolation
 
-Filter page CUT bar shows **filter_base** only (not live env-modulated cutoff). Recording reso/atk/dep/etc. must never move cutoff. One knob = one automation lane.
+Filter page CUT bar shows **filter_base** only (not live env-modulated cutoff). Recording reso/type/atk/dep/etc. must never move cutoff. **TYPE** (K3) is automatable like CUT/RES. One knob = one automation lane.
+
+## Copy (Shift+Erase)
+
+Shift+Erase was free (bare Erase stays Erase+knob / Erase+SEQ). Arms a mode-aware copy from the focused pad, then the next pad is the destination:
+
+| Mode | Prompt | Copies | Leaves alone |
+| --- | --- | --- | --- |
+| **SAMPLE** | `copy sample` | sample (+ voice/chops) | sequence |
+| **SEQ** | `copy sequence` | sequence lane | sample |
 
 ## Tap Tempo
 

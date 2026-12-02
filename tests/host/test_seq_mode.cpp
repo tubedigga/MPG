@@ -1003,6 +1003,68 @@ int main() {
         assert(c.steps[34].has_auto(sg::AutoStart));
     }
 
+    // Filter type automatable; no cutoff crosstalk (Ash).
+    {
+        sg::VoiceParams base {};
+        base.filter_base = 0.55f;
+        base.filter_type = sg::FilterType::LowPass;
+        sg::SeqStep st {};
+        st.set_auto(sg::AutoFiltType, float(sg::FilterType::HighPass));
+        assert(st.has_auto(sg::AutoFiltType));
+        assert(!st.has_auto(sg::AutoFiltCut));
+        auto out = sg::apply_step_locks(base, st);
+        assert(out.filter_type == sg::FilterType::HighPass);
+        assert(std::fabs(out.filter_base - 0.55f) < 1e-4f);
+        const float u = sg::auto_param_to_unit(sg::AutoFiltType, float(sg::FilterType::BandPass));
+        assert(int(sg::auto_param_from_unit(sg::AutoFiltType, u) + 0.5f)
+               == int(sg::FilterType::BandPass));
+    }
+
+    // Independent SAMPLE vs SEQ copy (Ash).
+    {
+        Engine cp;
+        cp.audio_opened(44100);
+        cp.service_loads();
+        // Force distinct samples / sequences on the two pads.
+        cp.pads[0].clip.ensure_length(16);
+        cp.pads[1].clip.ensure_length(16);
+        for (unsigned i = 0; i < 16; ++i) {
+            cp.pads[0].clip.steps[i] = {};
+            cp.pads[1].clip.steps[i] = {};
+        }
+        cp.pads[0].clip.steps[0].on = true;
+        cp.pads[0].clip.steps[0].set_auto(sg::AutoStart, 0.2f);
+        cp.pads[1].clip.steps[4].on = true;
+        auto s0 = cp.pads[0].sample_ptr();
+        auto s1 = cp.pads[1].sample_ptr();
+        // SEQ copy: sequence only.
+        cp.enter_seq_mode();
+        cp.focused.store(0);
+        cp.arm_copy();
+        assert(cp.copy_armed());
+        assert(std::string(cp.confirm_text.data()) == "copy sequence");
+        assert(cp.paste_copy_to(1));
+        assert(cp.pads[1].clip.steps[0].on);
+        assert(cp.pads[1].clip.steps[0].has_auto(sg::AutoStart));
+        assert(!cp.pads[1].clip.steps[4].on);
+        // Sample pointers unchanged by sequence copy.
+        assert(cp.pads[0].sample_ptr() == s0);
+        assert(cp.pads[1].sample_ptr() == s1);
+
+        // SAMPLE copy: sample only — restore distinct seq on pad1 first.
+        cp.pads[1].clip.steps[0] = {};
+        cp.pads[1].clip.steps[4].on = true;
+        cp.enter_sample_mode();
+        cp.focused.store(0);
+        cp.arm_copy();
+        assert(std::string(cp.confirm_text.data()) == "copy sample");
+        assert(cp.paste_copy_to(1));
+        assert(cp.pads[1].sample_ptr() == cp.pads[0].sample_ptr());
+        // Sequence on dest untouched by sample copy.
+        assert(!cp.pads[1].clip.steps[0].on);
+        assert(cp.pads[1].clip.steps[4].on);
+    }
+
     // Shift+pad commit confirm toast (Ash).
     {
         Engine conf;

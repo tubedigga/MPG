@@ -229,6 +229,76 @@ void Engine::flash_confirm(std::string_view text) {
     set_status(confirm_text.data());
 }
 
+void Engine::arm_copy() {
+    // Independent SAMPLE vs SEQ copy (Ash). Never copies the other domain.
+    const int src = std::clamp(focused.load(), 0, int(k_num_pads) - 1);
+    copy_source_pad.store(src);
+    if (in_sample_mode()) {
+        copy_kind.store(uint8_t(CopyKind::Sample));
+        flash_confirm("copy sample");
+        return;
+    }
+    if (in_seq_mode()) {
+        copy_kind.store(uint8_t(CopyKind::Sequence));
+        flash_confirm("copy sequence");
+        return;
+    }
+    copy_kind.store(uint8_t(CopyKind::None));
+    copy_source_pad.store(-1);
+    set_status("copy — enter SAMPLE or SEQ");
+}
+
+void Engine::cancel_copy() {
+    copy_kind.store(uint8_t(CopyKind::None));
+    copy_source_pad.store(-1);
+}
+
+bool Engine::paste_copy_to(int dest_pad) {
+    const auto kind = CopyKind(copy_kind.load());
+    if (kind == CopyKind::None) return false;
+    const int src = copy_source_pad.load();
+    if (src < 0 || src >= int(k_num_pads) || dest_pad < 0 || dest_pad >= int(k_num_pads)) {
+        cancel_copy();
+        return false;
+    }
+    if (dest_pad == src) {
+        set_status("copy — pick a different pad");
+        return true; // stay armed
+    }
+    break_undo_coalesce();
+    push_undo();
+    auto& from = pads[size_t(src)];
+    auto& to = pads[size_t(dest_pad)];
+    if (kind == CopyKind::Sample) {
+        // Sample only — leave destination sequence untouched.
+        to.store_sample(from.sample_ptr());
+        to.library_path = from.library_path;
+        to.ram_edited = from.ram_edited;
+        to.voice = from.voice;
+        to.chops = from.chops;
+        to.chop_count = from.chop_count;
+        to.chop_lazy_armed = false;
+        to.sample_note_on = from.sample_note_on;
+        to.level = from.level;
+        to.sync_edit_to_voice();
+        cancel_copy();
+        focused.store(dest_pad);
+        flash_confirm("sample copied");
+        return true;
+    }
+    // Sequence only — leave destination sample/voice untouched.
+    to.clip.length = from.clip.length;
+    to.clip.loop_start = from.clip.loop_start;
+    to.clip.loop_end = from.clip.loop_end;
+    to.clip.steps = from.clip.steps;
+    to.clip.clamp_brace();
+    // Keep transport state on dest.
+    cancel_copy();
+    focused.store(dest_pad);
+    flash_confirm("sequence copied");
+    return true;
+}
+
 void Engine::browser_activate() {
     // Wheel click: ".." / folder → enter; WAV/AIFF → assign to focused pad (stay in browser).
     BrowserEntry chosen;
@@ -1368,6 +1438,7 @@ void Engine::nudge_lock_param_value(int wheel_delta) {
     case AutoOct: v = base.octave; step = 1.f; break;
     case AutoFiltCut: v = base.filter_base; break;
     case AutoFiltReso: v = base.filter_reso; break;
+    case AutoFiltType: v = float(base.filter_type); step = 1.f; break;
     case AutoFiltAmt: v = base.filter_amount; break;
     case AutoFiltAtk: v = base.filter_attack_ms; step = 5.f; break;
     case AutoFiltDec: v = base.filter_decay_ms; step = 8.f; break;
@@ -1391,6 +1462,9 @@ void Engine::nudge_lock_param_value(int wheel_delta) {
     case AutoVelocity:
     case AutoFxA: case AutoFxB: case AutoFxC:
         v = std::clamp(v, 0.f, 1.f); break;
+    case AutoFiltType:
+        v = float(clamp_filter_type(int(std::round(v))));
+        break;
     case AutoChop: {
         const float max_i = p.chop_count > 0 ? float(p.chop_count - 1) : float(k_max_chops - 1);
         v = std::clamp(std::round(v), 0.f, max_i);

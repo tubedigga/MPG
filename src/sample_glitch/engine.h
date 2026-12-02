@@ -129,6 +129,15 @@ public:
     void nudge_preview_volume(float delta01); // kept for tests / absolute deltas
     void flash_assign_banner(std::string_view name, int pad0);
     void flash_confirm(std::string_view text); // short mid-screen confirm after commits
+    // Shift+Erase: arm mode-aware copy; next pad = destination (Ash).
+    // SAMPLE → sample only; SEQ → sequence only. Never both.
+    enum class CopyKind : uint8_t { None = 0, Sample = 1, Sequence = 2 };
+    std::atomic<uint8_t> copy_kind {uint8_t(CopyKind::None)};
+    std::atomic<int> copy_source_pad {-1};
+    void arm_copy();                 // Shift+Erase — prompt + arm from focused pad
+    void cancel_copy();
+    bool copy_armed() const { return CopyKind(copy_kind.load()) != CopyKind::None; }
+    bool paste_copy_to(int dest_pad); // pad press while armed
     void queue_load_file(int pad, const std::string& path);
     void queue_preview_file(int pad, const std::string& path);
     void queue_demo_if_empty();
