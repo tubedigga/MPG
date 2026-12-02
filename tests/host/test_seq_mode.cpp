@@ -7,10 +7,12 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1000,6 +1002,9 @@ int main() {
         np->service_loads();
 
         auto& pad = np->focus();
+        // New Project leaves the pad empty. Chop checks need a sample of their own.
+        pad.load(std::make_shared<sg::LoadedSample>(sg::synth_demo("kick")));
+        assert(pad.has_sample());
         np->equal_chop_split(4);
         assert(pad.chop_count == 4);
         assert(std::fabs(pad.chops[0]) < 1e-4f);
@@ -1385,6 +1390,206 @@ int main() {
             pad.clip.steps[3].on = !pad.clip.steps[3].on;
         }
         assert(u.undo_depth() <= sg::k_undo_depth);
+    }
+
+    // New Project wipes notes, samples, FX, tune, filter, and mix.
+    {
+        auto blank = std::make_unique<Engine>();
+        blank->audio_opened(44100);
+        blank->clock.set_tempo(93.f);
+        blank->clock.set_global_quant(sg::LaunchQuant::Bar);
+        blank->push_undo("dirty");
+        assert(blank->undo_depth() >= 1);
+        for (unsigned i : {0u, 15u}) {
+            auto& p = blank->pads[i];
+            p.load(std::make_shared<sg::LoadedSample>(sg::synth_demo("kick")));
+            assert(p.has_sample());
+            p.clip.steps[0].on = true;
+            p.clip.steps[3].on = true;
+            p.clip.steps[3].set_auto(sg::AutoPitch, 9.f);
+            p.clip.playing = true;
+            p.clip_want_on = true;
+            p.voice.loop_mode = sg::LoopMode::Forward;
+            p.voice.amp_mode = sg::AmpEnvMode::LoopFull;
+            p.voice.amp_attack_ms = 400.f;
+            p.voice.filter_mode = sg::FilterEnvMode::Adsr;
+            p.voice.filter_base = 0.15f;
+            p.voice.filter_amount = 0.8f;
+            p.voice.filter_reso = 0.9f;
+            p.voice.pitch_env_mode = sg::PitchEnvMode::Loop;
+            p.voice.pitch_env_amount = 12.f;
+            p.voice.transpose_semitones = -7.f;
+            p.voice.fine_cents = 40.f;
+            p.voice.octave = 2.f;
+            p.voice.delay_mix = 0.33f;
+            p.voice.reverb_mix = 0.44f;
+            p.level = 0.15f;
+            p.sample_note_on = true;
+            p.launch_mode = sg::LaunchMode::Gate;
+            p.inserts[0].type = sg::InsertFx::Delay;
+            p.inserts[0].a = 0.8f;
+            p.fx_slot = 2;
+            p.equal_chop_split(4);
+            p.audio_muted.store(true);
+            p.library_path = "left-behind.wav";
+            p.ram_edited = true;
+        }
+        blank->new_project();
+        assert(!blank->service_loads()); // boot demo must not reload
+        assert(blank->undo_depth() == 0);
+        assert(!blank->project_saved());
+        assert(blank->project_name().empty());
+        assert(blank->save_prompt() == sg::SavePrompt::None);
+        assert(std::fabs(blank->clock.tempo() - 120.f) < 1e-3f);
+        assert(blank->clock.global_quant() == sg::LaunchQuant::Step16th);
+        for (unsigned i = 0; i < sg::k_num_pads; ++i) {
+            const auto& p = blank->pads[i];
+            assert(!p.has_sample());
+            assert(p.library_path.empty());
+            assert(!p.ram_edited);
+            assert(!p.clip.playing);
+            assert(!p.clip_want_on);
+            assert(p.clip.safe_loop_start() == 0u);
+            assert(p.clip.safe_loop_end() == 15u);
+            for (unsigned s = 0; s < p.clip.safe_length(); ++s) {
+                assert(!p.clip.steps[s].on);
+                assert(p.clip.steps[s].auto_mask == 0u);
+            }
+            assert(p.voice.loop_mode == sg::LoopMode::OneShot);
+            assert(p.voice.amp_mode == sg::AmpEnvMode::Adsr);
+            assert(std::fabs(p.voice.amp_attack_ms - 2.f) < 1e-3f);
+            assert(std::fabs(p.voice.amp_decay_ms - 80.f) < 1e-3f);
+            assert(std::fabs(p.voice.amp_sustain - 0.75f) < 1e-3f);
+            assert(std::fabs(p.voice.amp_release_ms - 60.f) < 1e-3f);
+            assert(p.voice.filter_mode == sg::FilterEnvMode::Off);
+            assert(std::fabs(p.voice.filter_base - 1.f) < 1e-3f);
+            assert(std::fabs(p.voice.filter_amount) < 1e-4f);
+            assert(p.voice.pitch_env_mode == sg::PitchEnvMode::Off);
+            assert(std::fabs(p.voice.pitch_env_amount) < 1e-4f);
+            assert(std::fabs(p.voice.transpose_semitones) < 1e-4f);
+            assert(std::fabs(p.voice.fine_cents) < 1e-4f);
+            assert(std::fabs(p.voice.octave) < 1e-4f);
+            assert(std::fabs(p.voice.delay_mix) < 1e-4f);
+            assert(std::fabs(p.voice.reverb_mix) < 1e-4f);
+            assert(std::fabs(p.level - 0.9f) < 1e-3f);
+            assert(!p.sample_note_on);
+            assert(p.launch_mode == sg::LaunchMode::Toggle);
+            assert(p.chop_count == 0);
+            assert(p.fx_slot == 0);
+            for (const auto& slot : p.inserts) assert(slot.type == sg::InsertFx::Off);
+            assert(!p.audio_muted.load());
+        }
+    }
+
+    // Save asks for a name, then Overwrite or Save As. Nothing is written early.
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / "sg-save-name";
+        fs::remove_all(root);
+        fs::create_directories(root);
+        setenv("SAMPLE_GLITCH_CARD", root.c_str(), 1);
+        auto eng = std::make_unique<Engine>();
+        eng->refresh_card();
+        const fs::path dir = root / "MPG" / "projects";
+        auto slurp = [](const fs::path& p) {
+            std::ifstream in(p);
+            std::stringstream ss;
+            ss << in.rdbuf();
+            return ss.str();
+        };
+
+        assert(!eng->save_project());
+        assert(eng->save_prompt() == sg::SavePrompt::Name);
+        assert(!fs::exists(dir / "a.txt"));
+        assert(!eng->save_commit()); // empty name does not write
+        assert(eng->save_prompt() == sg::SavePrompt::Name);
+        assert(!eng->project_saved());
+
+        eng->shift.store(true);
+        assert(eng->save_glyph() == 'A');
+        eng->save_click();
+        assert(eng->save_name() == "A");
+        eng->shift.store(false);
+        eng->save_erase_char();
+        assert(eng->save_name().empty());
+
+        assert(eng->save_glyph() == 'a');
+        eng->save_click();
+        eng->save_wheel(1);
+        assert(eng->save_glyph() == 'b');
+        eng->save_click();
+        assert(eng->save_name() == "ab");
+        eng->save_move_char(-1);
+        assert(eng->save_cursor() == 1u);
+        assert(eng->save_glyph() == 'b'); // landed on the existing character
+        eng->save_wheel(1);
+        eng->save_click(); // replace that character
+        assert(eng->save_name() == "ac");
+        eng->save_erase_char();
+        assert(eng->save_name() == "a");
+
+        eng->pads[0].clip.steps[0].on = true;
+        assert(eng->save_commit());
+        assert(eng->project_saved());
+        assert(eng->project_name() == "a");
+        assert(eng->save_prompt() == sg::SavePrompt::None);
+        assert(fs::exists(dir / "a.txt"));
+        const std::string saved = slurp(dir / "a.txt");
+        assert(saved.find("title a") != std::string::npos);
+        assert(saved.find("steps 1") != std::string::npos);
+
+        eng->pads[0].clip.steps[0].on = false;
+        eng->pads[0].clip.steps[1].on = true;
+        assert(!eng->save_project()); // already saved: ask, do not write
+        assert(eng->save_prompt() == sg::SavePrompt::Overwrite);
+        assert(eng->save_choice() == sg::SaveChoice::Overwrite);
+        assert(slurp(dir / "a.txt") == saved);
+
+        eng->save_wheel(1);
+        assert(eng->save_choice() == sg::SaveChoice::SaveAs);
+        eng->save_wheel(-1);
+        assert(eng->save_choice() == sg::SaveChoice::Overwrite);
+        eng->save_click();
+        assert(eng->save_prompt() == sg::SavePrompt::None);
+        assert(eng->project_name() == "a");
+        const std::string overwritten = slurp(dir / "a.txt");
+        assert(overwritten != saved);
+        assert(overwritten.find("steps 0 1") != std::string::npos);
+
+        eng->begin_save();
+        assert(eng->save_prompt() == sg::SavePrompt::Overwrite);
+        eng->save_wheel(1);
+        eng->save_click();
+        assert(eng->save_prompt() == sg::SavePrompt::Name);
+        assert(eng->save_name() == "a"); // prefilled
+        eng->save_move_char(-1);
+        assert(eng->save_cursor() == 0u);
+        eng->save_wheel(1);
+        eng->save_click();
+        assert(eng->save_name() == "b");
+        assert(eng->save_commit());
+        assert(eng->project_name() == "b");
+        assert(fs::exists(dir / "a.txt"));
+        assert(fs::exists(dir / "b.txt"));
+        assert(slurp(dir / "b.txt").find("title b") != std::string::npos);
+
+        eng->pads[0].clip.steps[4].on = true;
+        eng->pads[0].voice.transpose_semitones = 5.f;
+        eng->pads[0].voice.loop_mode = sg::LoopMode::PingPong;
+        eng->new_project();
+        assert(!eng->project_saved());
+        assert(eng->project_name().empty());
+        assert(!eng->pads[0].has_sample());
+        assert(!eng->pads[0].clip.steps[4].on);
+        assert(eng->pads[0].voice.loop_mode == sg::LoopMode::OneShot);
+        assert(std::fabs(eng->pads[0].voice.transpose_semitones) < 1e-4f);
+        eng->begin_save();
+        assert(eng->save_prompt() == sg::SavePrompt::Name);
+        eng->save_cancel();
+        assert(eng->save_prompt() == sg::SavePrompt::None);
+
+        unsetenv("SAMPLE_GLITCH_CARD");
+        fs::remove_all(root);
     }
 
     std::cout << "OK test_seq_mode\n";

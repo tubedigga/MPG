@@ -1926,18 +1926,205 @@ bool Engine::save_focused_sample() {
 }
 
 namespace {
-std::string project_path_for(const CardDiscovery& card) {
+constexpr int k_save_charset_len = 36;
+
+const char* save_charset(bool upper) {
+    return upper ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+                 : "abcdefghijklmnopqrstuvwxyz0123456789";
+}
+
+std::string sanitize_project_name(const std::string& raw) {
+    std::string out;
+    for (unsigned char uc : raw) {
+        const char c = char(uc);
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        if (!ok) continue;
+        if (out.size() >= k_project_name_max) break;
+        out.push_back(c);
+    }
+    return out;
+}
+
+std::string project_dir_for(const CardDiscovery& card) {
     if (card.card_top.empty()) return {};
     auto dir = std::filesystem::path(card.card_top) / "MPG" / "projects";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    return (dir / "glitch2pad.txt").string();
+    return dir.string();
+}
+
+// Empty name → legacy single file (load of older projects only).
+std::string project_path_for(const CardDiscovery& card, const std::string& name) {
+    const std::string dir = project_dir_for(card);
+    if (dir.empty()) return {};
+    const std::string file = name.empty() ? std::string("glitch2pad.txt") : (name + ".txt");
+    return (std::filesystem::path(dir) / file).string();
 }
 } // namespace
 
 bool Engine::save_project() {
+    // Pressing Save must not write. Name a new project, or choose overwrite / save as.
+    begin_save();
+    return false;
+}
+
+void Engine::open_name_prompt(const std::string& prefill) {
+    save_edit_ = sanitize_project_name(prefill);
+    save_cursor_ = unsigned(save_edit_.size());
+    save_glyph_index_ = 0;
+    if (!save_edit_.empty()) snap_save_glyph(save_edit_.back());
+    save_prompt_ = SavePrompt::Name;
+}
+
+void Engine::snap_save_glyph(char c) {
+    char want = c;
+    if (shift.load()) {
+        if (want >= 'a' && want <= 'z') want = char(want - 'a' + 'A');
+    } else if (want >= 'A' && want <= 'Z') {
+        want = char(want - 'A' + 'a');
+    }
+    const char* set = save_charset(shift.load());
+    for (int i = 0; i < k_save_charset_len; ++i) {
+        if (set[i] == want) {
+            save_glyph_index_ = i;
+            return;
+        }
+    }
+}
+
+char Engine::save_glyph() const {
+    int i = save_glyph_index_;
+    if (i < 0) i = 0;
+    i %= k_save_charset_len;
+    return save_charset(shift.load())[i];
+}
+
+void Engine::save_glyph_window(char* out, int width, int& highlight) const {
+    if (!out || width <= 0) return;
+    const char* set = save_charset(shift.load());
+    const int half = width / 2;
+    highlight = half;
+    for (int i = 0; i < width; ++i) {
+        int idx = save_glyph_index_ - half + i;
+        idx %= k_save_charset_len;
+        if (idx < 0) idx += k_save_charset_len;
+        out[i] = set[idx];
+    }
+    out[width] = '\0';
+}
+
+void Engine::begin_save() {
+    if (save_prompt_ != SavePrompt::None) return;
+    if (project_saved_ && !project_name_.empty()) {
+        save_prompt_ = SavePrompt::Overwrite;
+        save_choice_ = SaveChoice::Overwrite;
+        set_status("save — overwrite or save as");
+        return;
+    }
+    open_name_prompt("");
+    set_status("save — name the project");
+}
+
+void Engine::save_wheel(int delta) {
+    if (delta == 0 || save_prompt_ == SavePrompt::None) return;
+    if (save_prompt_ == SavePrompt::Overwrite) {
+        save_choice_ = delta < 0 ? SaveChoice::Overwrite : SaveChoice::SaveAs;
+        set_status(save_choice_ == SaveChoice::Overwrite ? "overwrite" : "save as");
+        return;
+    }
+    int i = save_glyph_index_ + delta;
+    i %= k_save_charset_len;
+    if (i < 0) i += k_save_charset_len;
+    save_glyph_index_ = i;
+}
+
+void Engine::save_click() {
+    if (save_prompt_ == SavePrompt::Overwrite) {
+        if (save_choice_ == SaveChoice::SaveAs) {
+            open_name_prompt(project_name_);
+            set_status("save as — edit the name");
+            return;
+        }
+        if (write_project_file()) {
+            project_saved_ = true;
+            save_prompt_ = SavePrompt::None;
+            set_status("overwrote " + project_name_);
+        }
+        return;
+    }
+    if (save_prompt_ != SavePrompt::Name) return;
+    const char g = save_glyph();
+    if (save_cursor_ < save_edit_.size()) {
+        save_edit_[save_cursor_] = g;
+        ++save_cursor_;
+    } else if (save_edit_.size() < k_project_name_max) {
+        save_edit_.push_back(g);
+        save_cursor_ = unsigned(save_edit_.size());
+    }
+}
+
+void Engine::save_move_char(int delta) {
+    if (save_prompt_ != SavePrompt::Name || delta == 0) return;
+    int c = int(save_cursor_) + delta;
+    if (c < 0) c = 0;
+    if (c > int(save_edit_.size())) c = int(save_edit_.size());
+    save_cursor_ = unsigned(c);
+    if (save_cursor_ < save_edit_.size()) snap_save_glyph(save_edit_[save_cursor_]);
+}
+
+void Engine::save_erase_char() {
+    if (save_prompt_ != SavePrompt::Name || save_edit_.empty()) return;
+    save_edit_.pop_back();
+    if (save_cursor_ > save_edit_.size()) save_cursor_ = unsigned(save_edit_.size());
+}
+
+void Engine::save_clear_name() {
+    if (save_prompt_ != SavePrompt::Name) return;
+    save_edit_.clear();
+    save_cursor_ = 0;
+}
+
+bool Engine::save_commit() {
+    if (save_prompt_ == SavePrompt::Overwrite) {
+        save_click();
+        return save_prompt_ == SavePrompt::None && project_saved_;
+    }
+    if (save_prompt_ != SavePrompt::Name) return false;
+    const std::string clean = sanitize_project_name(save_edit_);
+    if (clean.empty()) {
+        set_status("name the project");
+        return false;
+    }
+    const std::string previous = project_name_;
+    const bool same = project_saved_ && clean == previous;
+    project_name_ = clean;
+    if (!write_project_file()) {
+        project_name_ = previous;
+        return false;
+    }
+    project_saved_ = true;
+    save_prompt_ = SavePrompt::None;
+    save_edit_.clear();
+    set_status(same ? ("overwrote " + project_name_) : ("saved " + project_name_));
+    return true;
+}
+
+void Engine::save_cancel() {
+    if (save_prompt_ == SavePrompt::None) return;
+    save_prompt_ = SavePrompt::None;
+    save_edit_.clear();
+    set_status("save cancelled");
+}
+
+bool Engine::write_project_file() {
     refresh_card();
-    const std::string path = project_path_for(card);
+    const std::string name = sanitize_project_name(project_name_);
+    if (name.empty()) {
+        set_status("name the project");
+        return false;
+    }
+    project_name_ = name;
+    const std::string path = project_path_for(card, project_name_);
     if (path.empty()) {
         set_status("save project: no card");
         return false;
@@ -1948,6 +2135,7 @@ bool Engine::save_project() {
         return false;
     }
     out << "sg2pad 1\n";
+    out << "title " << project_name_ << "\n";
     out << "tempo " << clock.tempo() << "\n";
     out << "quant " << int(clock.global_quant()) << "\n";
     for (unsigned i = 0; i < k_num_pads; ++i) {
@@ -1997,13 +2185,16 @@ bool Engine::save_project() {
         for (unsigned s = 0; s < len; ++s) out << " " << (p.clip.steps[s].on ? 1 : 0);
         out << "\n";
     }
-    set_status("project saved MPG/projects/glitch2pad.txt");
+    if (!out) {
+        set_status("save project: cannot write");
+        return false;
+    }
     return true;
 }
 
 bool Engine::load_project() {
     refresh_card();
-    const std::string path = project_path_for(card);
+    const std::string path = project_path_for(card, project_name_);
     if (path.empty()) {
         set_status("load project: no card");
         return false;
@@ -2024,8 +2215,17 @@ bool Engine::load_project() {
     // Keep clips running — only replace pad sound/seq state.
     std::string key;
     int cur = -1;
+    bool saw_title = false;
     while (in >> key) {
-        if (key == "tempo") {
+        if (key == "title") {
+            std::string title;
+            in >> title;
+            const std::string clean = sanitize_project_name(title);
+            if (!clean.empty()) {
+                project_name_ = clean;
+                saw_title = true;
+            }
+        } else if (key == "tempo") {
             float t = 120.f;
             in >> t;
             clock.set_tempo(t);
@@ -2133,46 +2333,85 @@ bool Engine::load_project() {
             }
         }
     }
-    set_status("project loaded");
+    if (saw_title || !project_name_.empty()) project_saved_ = true;
+    set_status(project_name_.empty() ? "project loaded" : ("project loaded " + project_name_));
     return true;
 }
 
 void Engine::new_project() {
-    // Ash: every pad one-shot, every envelope one-shot. Loop only if a saved
-    // project reloads that way — never default to sample/env loops on NEW.
-    // Full Bank A (16): demo patterns only on pads 1–2; others empty lanes.
-    for (unsigned i = 0; i < k_num_pads; ++i) {
-        pads[i].clip.ensure_length(32);
-        pads[i].clip.loop_start = 0;
-        pads[i].clip.loop_end = (i == 1) ? 7u : 15u;
-        pads[i].clip.clamp_brace();
-        for (auto& st : pads[i].clip.steps) st = {};
-        if (i == 0) {
-            for (unsigned s = 0; s < 16; s += 4) pads[i].clip.steps[s].on = true;
-        } else if (i == 1) {
-            for (unsigned s = 2; s < 32; s += 4) pads[i].clip.steps[s].on = true;
-        }
-        pads[i].voice = VoiceParams {};
-        pads[i].voice.loop_mode = LoopMode::OneShot;
-        pads[i].voice.amp_mode = AmpEnvMode::Adsr;
-        pads[i].voice.amp_attack_ms = 2.f;
-        pads[i].voice.amp_decay_ms = 80.f;
-        pads[i].voice.amp_sustain = 0.75f;
-        pads[i].voice.amp_release_ms = 60.f;
-        pads[i].voice.filter_mode = FilterEnvMode::Off;
-        pads[i].voice.filter_amount = 0.f;
-        pads[i].voice.pitch_env_mode = PitchEnvMode::Off;
-        pads[i].voice.pitch_env_amount = 0.f;
-        pads[i].sample_note_on = false; // ONE SHOT play
-        pads[i].launch_mode = LaunchMode::Toggle;
-        pads[i].clear_chops();
-        pads[i].level = 0.9f;
-        pads[i].clip_want_on = false;
-        pads[i].clip.playing = false;
-        pads[i].sync_edit_to_voice();
+    // Blank project: same fresh-pad defaults as boot, with none of the demo
+    // notes or demo samples. Previous sequence, sample, FX, tune, filter, and
+    // mix must not survive. Loop stays one-shot until the player turns it on.
+    cancel_copy();
+    {
+        std::lock_guard<std::mutex> guard(load_lock);
+        pending_load = {};
     }
-    queue_demo_if_empty();
-    set_status("new project — 16 one-shot pads/envs");
+    for (unsigned i = 0; i < k_num_pads; ++i) {
+        auto& p = pads[i];
+        p.release_all();
+        p.store_sample(nullptr);
+        std::atomic_store_explicit(&live_samples[i], std::shared_ptr<const LoadedSample> {},
+                                   std::memory_order_release);
+        p.library_path.clear();
+        p.ram_edited = false;
+        p.clip = ClipLane {};
+        p.clip.ensure_length(32);
+        p.clip.loop_start = 0;
+        p.clip.loop_end = 15;
+        p.clip.clamp_brace();
+        p.voice = VoiceParams {};
+        p.voice.loop_mode = LoopMode::OneShot;
+        p.voice.amp_mode = AmpEnvMode::Adsr;
+        p.voice.amp_attack_ms = 2.f;
+        p.voice.amp_decay_ms = 80.f;
+        p.voice.amp_sustain = 0.75f;
+        p.voice.amp_release_ms = 60.f;
+        p.voice.filter_mode = FilterEnvMode::Off;
+        p.voice.filter_amount = 0.f;
+        p.voice.pitch_env_mode = PitchEnvMode::Off;
+        p.voice.pitch_env_amount = 0.f;
+        p.sample_note_on = false;
+        p.launch_mode = LaunchMode::Toggle;
+        p.use_global_quant = true;
+        p.launch_quant = LaunchQuant::Step16th;
+        p.clear_chops();
+        p.level = 0.9f;
+        p.held = false;
+        p.clip_want_on = false;
+        p.inserts = {};
+        p.fx_chain.reset();
+        p.fx_slot = 0;
+        p.fx_catalog = 1;
+        p.fx_view = PadFxView::Slots;
+        p.zoom_start = 0.f;
+        p.zoom_end = 0.f;
+        p.zoom_loop = 0.f;
+        p.audio_muted.store(false);
+        p.mute_pending.store(false);
+        p.mute_want.store(false);
+        p.mute_when.store(0);
+        p.preview_gain.store(0.85f);
+        p.clear_browser_preview();
+        p.sync_edit_to_voice();
+    }
+    clock.set_tempo(120.f);
+    clock.set_global_quant(LaunchQuant::Step16th);
+    clock.reset();
+    undo_stack_.clear();
+    redo_stack_.clear();
+    undo_coalesce_ = false;
+    seq_cursor.store(0);
+    seq_zoom.store(16);
+    seq_view.store(0);
+    lock_step.store(-1);
+    project_name_.clear();
+    project_saved_ = false;
+    save_prompt_ = SavePrompt::None;
+    save_edit_.clear();
+    save_cursor_ = 0;
+    save_glyph_index_ = 0;
+    set_status("new project — blank pads");
 }
 
 } // namespace sg

@@ -38,6 +38,11 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
         return;
     }
     auto page = sg::PadPage(engine_.page.load());
+    // Project save: wheel scrolls the name keyboard, or Overwrite / Save As.
+    if (page == sg::PadPage::Project && engine_.save_prompt() != sg::SavePrompt::None) {
+        engine_.save_wheel(delta);
+        return;
+    }
     // Browser first — never fall through to pitch nudge. No Shift+wheel vol (Ash).
     if (page == sg::PadPage::Browser) {
         engine_.browser_move(delta);
@@ -66,6 +71,12 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
 }
 
 void SampleGlitchApp::handle_wheel_press() {
+    // Project save: click enters the highlighted letter, or commits Overwrite / Save As.
+    if (sg::PadPage(engine_.page.load()) == sg::PadPage::Project
+        && engine_.save_prompt() != sg::SavePrompt::None) {
+        engine_.save_click();
+        return;
+    }
     // Browser: wheel click enters folder or commits focused file to focused pad.
     if (sg::PadPage(engine_.page.load()) == sg::PadPage::Browser) {
         engine_.browser_activate();
@@ -237,6 +248,12 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     if (button == SurfaceButton::Erase) {
         erase_held_ = pressed;
         if (!pressed) return;
+        // Naming a project: Erase deletes the last character (Shift+Erase clears).
+        if (engine_.save_prompt() == sg::SavePrompt::Name) {
+            if (engine_.shift.load()) engine_.save_clear_name();
+            else engine_.save_erase_char();
+            return;
+        }
         // Shift+Erase latches copy; release Shift, then pad pastes (Ash).
         // Bare Erase+SEQ clears lane; Erase+knob clears that param's automation.
         if (engine_.shift.load()) {
@@ -305,6 +322,11 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         engine_.toggle_tempo_overlay();
         break;
     case B::Plus:
+        // Name screen: −/+ moves between characters (even while Shift selects capitals).
+        if (page == sg::PadPage::Project && engine_.save_prompt() == sg::SavePrompt::Name) {
+            engine_.save_move_char(1);
+            break;
+        }
         // Stock Shift++ = redo (never cycles SEQ lock params — Ash).
         if (shift) {
             engine_.redo();
@@ -317,6 +339,10 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         else engine_.clock.cycle_global_quant(1);
         break;
     case B::Minus:
+        if (page == sg::PadPage::Project && engine_.save_prompt() == sg::SavePrompt::Name) {
+            engine_.save_move_char(-1);
+            break;
+        }
         // Stock Shift+− = undo (incl. SEQ).
         if (shift) {
             engine_.undo();
@@ -344,6 +370,11 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         if (pressed) engine_.set_status("MUTE + pad · B2=Mute All");
         break;
     case B::TopLeft: // B1
+        // Save prompt: B1 cancels. Project menu: B1 opens Save (never writes yet).
+        if (page == sg::PadPage::Project && engine_.save_prompt() != sg::SavePrompt::None) {
+            engine_.save_cancel();
+            break;
+        }
         // Browser: Soft B1 = Back to the mode/screen before Sample Select.
         if (page == sg::PadPage::PadFx) {
             auto& pfx = engine_.focus();
@@ -356,7 +387,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         else if (page == sg::PadPage::Chop) engine_.equal_chop_split(2);
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
-        else if (page == sg::PadPage::Project) engine_.save_project();
+        else if (page == sg::PadPage::Project) engine_.begin_save();
         else if (engine_.in_seq_mode()) {
             if (shift) engine_.apply_seq_shift_soft(0);
             else engine_.apply_seq_soft(0);
@@ -364,6 +395,14 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         else engine_.apply_sample_soft(0);
         break;
     case B::TopMiddle: // B2
+        // Name screen: B2 deletes the last character. Shift+B2 clears the name.
+        if (page == sg::PadPage::Project && engine_.save_prompt() == sg::SavePrompt::Name) {
+            if (shift) engine_.save_clear_name();
+            else engine_.save_erase_char();
+            break;
+        }
+        if (page == sg::PadPage::Project && engine_.save_prompt() == sg::SavePrompt::Overwrite)
+            break;
         // Mute held: performance Mute All (quantized audio mute).
         if (mute_held_) {
             engine_.mute_all_pads();
@@ -381,6 +420,10 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         else engine_.apply_sample_soft(1);
         break;
     case B::TopRight: // B3
+        if (page == sg::PadPage::Project && engine_.save_prompt() != sg::SavePrompt::None) {
+            engine_.save_commit();
+            break;
+        }
         if (page == sg::PadPage::PadFx) engine_.set_pad_fx_view(sg::PadFxView::Mixer);
         else if (page == sg::PadPage::Chop) engine_.equal_chop_split(shift ? 16u : 8u);
         else if (page == sg::PadPage::Project) engine_.new_project();
@@ -1781,25 +1824,123 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
 }
 
 void SampleGlitchApp::draw_project(juce::Graphics& g) {
+    const auto prompt = engine_.save_prompt();
+    if (prompt == sg::SavePrompt::Name) {
+        draw_soft_labels(g, "CANCEL", "BACK", "DO IT", -1);
+        g.setColour(juce::Colours::white);
+        g.setFont(16.0f);
+        g.drawText("NAME", 8, 34, 200, 18, juce::Justification::centredLeft, false);
+
+        const std::string name = engine_.save_name();
+        const unsigned cur = engine_.save_cursor();
+        const int cell = 16;
+        const int name_y = 58;
+        g.setFont(14.0f);
+        for (unsigned i = 0; i <= name.size() && i <= sg::k_project_name_max; ++i) {
+            const int x = 8 + int(i) * cell;
+            const bool on = i == cur;
+            if (on) {
+                g.setColour(juce::Colour(0xffff4500));
+                g.fillRect(x, name_y, cell - 2, 20);
+                g.setColour(juce::Colours::black);
+            } else {
+                g.setColour(juce::Colours::white);
+            }
+            if (i < name.size()) {
+                const char glyph[2] = {name[i], '\0'};
+                g.drawText(glyph, x, name_y, cell - 2, 20, juce::Justification::centred, false);
+            } else if (on) {
+                g.drawText("_", x, name_y, cell - 2, 20, juce::Justification::centred, false);
+            }
+        }
+
+        char window[16] = {};
+        int highlight = 0;
+        engine_.save_glyph_window(window, 11, highlight);
+        const int key_y = 96;
+        const int key_w = 26;
+        const int key_x0 = 8;
+        g.setFont(15.0f);
+        for (int i = 0; i < 11; ++i) {
+            const int x = key_x0 + i * key_w;
+            if (i == highlight) {
+                g.setColour(juce::Colours::white);
+                g.fillRect(x, key_y, key_w - 3, 26);
+                g.setColour(juce::Colours::black);
+            } else {
+                g.setColour(juce::Colour(0xffa8b4c8));
+                g.drawRect(float(x), float(key_y), float(key_w - 3), 26.f, 1.f);
+                g.setColour(juce::Colours::white);
+            }
+            const char glyph[2] = {window[i], '\0'};
+            g.drawText(glyph, x, key_y, key_w - 3, 26, juce::Justification::centred, false);
+        }
+        g.setColour(juce::Colour(0xffa8b4c8));
+        g.setFont(11.0f);
+        g.drawText("wheel = letter    click = enter    Shift = capitals", 8, 132, 304, 14,
+                   juce::Justification::centredLeft, false);
+        g.drawText("- / + moves onto a letter    B2 deletes the last", 8, 148, 304, 14,
+                   juce::Justification::centredLeft, false);
+        g.drawText("click on a letter already in the name replaces it", 8, 164, 304, 14,
+                   juce::Justification::centredLeft, false);
+        g.setColour(juce::Colours::white);
+        g.drawText(engine_.status_text(), 8, 186, 304, 14, juce::Justification::centredLeft, false);
+        return;
+    }
+    if (prompt == sg::SavePrompt::Overwrite) {
+        draw_soft_labels(g, "CANCEL", "", "DO IT", -1);
+        g.setColour(juce::Colours::white);
+        g.setFont(16.0f);
+        g.drawText("SAVE", 8, 36, 200, 18, juce::Justification::centredLeft, false);
+        g.setFont(12.0f);
+        g.setColour(juce::Colour(0xffa8b4c8));
+        const std::string named = engine_.project_name().empty() ? std::string("this project")
+                                                                  : engine_.project_name();
+        g.drawText(named, 8, 58, 304, 16, juce::Justification::centredLeft, false);
+        const bool overwrite = engine_.save_choice() == sg::SaveChoice::Overwrite;
+        auto box = [&](int x, const char* label, bool on) {
+            if (on) {
+                g.setColour(juce::Colours::white);
+                g.fillRect(x, 88, 140, 36);
+                g.setColour(juce::Colours::black);
+            } else {
+                g.setColour(juce::Colour(0xffa8b4c8));
+                g.drawRect(float(x), 88.f, 140.f, 36.f, 1.f);
+                g.setColour(juce::Colours::white);
+            }
+            g.setFont(13.0f);
+            g.drawText(label, x, 88, 140, 36, juce::Justification::centred, false);
+        };
+        box(8, "OVERWRITE", overwrite);
+        box(160, "SAVE AS", !overwrite);
+        g.setColour(juce::Colour(0xffa8b4c8));
+        g.setFont(11.0f);
+        g.drawText("wheel left / right    click commits", 8, 136, 304, 14,
+                   juce::Justification::centredLeft, false);
+        g.drawText("Save As opens the name, already filled in", 8, 152, 304, 14,
+                   juce::Justification::centredLeft, false);
+        g.setColour(juce::Colours::white);
+        g.drawText(engine_.status_text(), 8, 186, 304, 14, juce::Justification::centredLeft, false);
+        return;
+    }
+
     draw_soft_labels(g, "SAVE", "LOAD", "NEW", -1);
-    g.setColour(juce::Colour(0xfff2ebe0));
+    g.setColour(juce::Colours::white);
     g.setFont(18.0f);
-    g.drawText("PROJECT", 8, 28, 200, 22, juce::Justification::centredLeft, false);
-    g.setFont(12.0f);
-    g.setColour(juce::Colour(0xffa8b4c8));
-    g.drawText("Shift+Pad16 only  ·  Knob FX = global send (later)", 8, 54, 300, 16,
-               juce::Justification::centredLeft, false);
-    g.setColour(juce::Colour(0xfff2ebe0));
-    g.drawText("B1  Save  →  MPG/projects/glitch2pad.txt", 8, 86, 304, 18,
-               juce::Justification::centredLeft, false);
-    g.drawText("B2  Load project", 8, 110, 304, 18, juce::Justification::centredLeft, false);
-    g.drawText("B3  New project (demos; clips keep flags)", 8, 134, 304, 18,
+    g.drawText("PROJECT", 8, 36, 200, 22, juce::Justification::centredLeft, false);
+    g.setFont(13.0f);
+    g.drawText("B1  Save", 8, 70, 304, 18, juce::Justification::centredLeft, false);
+    g.drawText("B2  Load project", 8, 94, 304, 18, juce::Justification::centredLeft, false);
+    g.drawText("B3  New project — blank pads", 8, 118, 304, 18,
                juce::Justification::centredLeft, false);
     g.setColour(juce::Colour(0xffa8b4c8));
     g.setFont(11.0f);
-    g.drawText("Shift+Sample Select = SAVE SAMPLE to MPG/samples/", 8, 170, 304, 16,
+    g.drawText("Save asks for a name, or overwrite / save as.", 8, 150, 304, 14,
                juce::Justification::centredLeft, false);
-    g.drawText(engine_.status_text(), 8, 200, 304, 14, juce::Justification::centredLeft, false);
+    g.drawText("New project clears notes, samples, and settings.", 8, 166, 304, 14,
+               juce::Justification::centredLeft, false);
+    g.setColour(juce::Colours::white);
+    g.drawText(engine_.status_text(), 8, 190, 304, 14, juce::Justification::centredLeft, false);
 }
 
 void SampleGlitchApp::draw_browser(juce::Graphics& g) {
