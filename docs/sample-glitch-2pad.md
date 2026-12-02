@@ -98,6 +98,17 @@ Suite: Off / Delay / Reverb / Sample / Drive / Chorus / Ring. Sample is a real s
 
 Root = SD **`Sample Library`** (capital S, space, Library) — not empty `Samples/`. Nested folders supported. Wheel scroll previews the focused file as the **whole raw WAV** (not a short slice; not the pad’s trim/pitch/filter/FX). Wheel click enters folder / `..` / assigns WAV and shows **sample name + “assign to pad N”** on screen. **Right knob (K3)** = preview volume (labeled bottom-right) — no Shift+wheel volume. Soft **B1 Back** returns to the previous SAMPLE/SEQ screen after browse/assign.
 
+## Project (Shift+Pad 16)
+
+**New project** starts blank. Every pad has no notes, no sample, and the fresh-pad defaults: sample loop one-shot, amp ADSR, filter and pitch env off, tune at zero, mix at the default level, inserts off. The previous pad’s sequence, sample, FX, tune, filter, and mix are cleared. Boot still loads the two demo pads; New Project does not put those back.
+
+**Save** does not write a file by itself.
+
+- A project that has never been saved asks for a name. The wheel scrolls letters and numbers (hold Shift for capitals). Click enters the highlighted character. **− / +** moves onto a character already in the name; click replaces that character. **B2** or **Erase** deletes the last character. **Shift+B2** clears the name. **B3 Do It** saves. **B1** cancels.
+- A project that already has a name asks **Overwrite** or **Save As**. The wheel moves left/right between them. Click commits. Overwrite writes the current name. Save As opens the same name screen, already filled with the current name, then saves under the edited name. That is how a project is renamed.
+
+Files land in `MPG/projects/<name>.txt`.
+
 ## Layout (~2″)
 
 Soft chips → waveform → mid status/graph → large knob values. **FUI:** bright white on black (`docs/ui-refs/`); red/orange only for record, alerts, FX highlight. **Trim**: larger wave + **single** current loop mode; **Shift+K1/K2** = zoom start/end (no zoom-level knob; keep zoomed marker on-screen); **Shift+B2** = normalize start–end; **Shift+Pad13** = trim to start–end in RAM (library file safe; project save writes copy). **Chop**: stock-like — pad1 plays, further pads drop chops (max 16); soft EQ 2/4/8, Shift+B3 or K3 = 16. SEQ lock **chop #** picks slice per step. **Mix**: shrunk wave + mixer/VU. **Tune (B2):** SEM/FIN/OCT; **Shift** = pitch-env amount / ms / mode. **Filter (B3):** CUT/RES/TYPE; **FiltEnv** A/D/shape, Shift S/R/depth. **Pad FX:** hold + pad selects that pad’s FX without launch; Slots knobs no-op (never brace); Params labels always on; catalog hover orange. **SEQ:** lock curves stay on notes without Shift; velocity + chop # are lock params; Shift+K1/K2 = param/value (PARAM SELECT labels); Shift+/- = undo/redo. **Focused pad LED** clearly bright; unfocused pads dim. **Mute LED** only while held.

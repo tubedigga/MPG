@@ -47,6 +47,11 @@ struct UndoFrame {
 
 enum class LoadRequestKind : uint8_t { None, File, Demo, Preview };
 
+// Save never writes until a name is committed (stock Project → Save).
+enum class SavePrompt : uint8_t { None = 0, Name = 1, Overwrite = 2 };
+enum class SaveChoice : uint8_t { Overwrite = 0, SaveAs = 1 };
+constexpr unsigned k_project_name_max = 16;
+
 struct LoadRequest {
     LoadRequestKind kind = LoadRequestKind::None;
     int pad = 0;
@@ -162,9 +167,27 @@ public:
     // Stock SAMPLE SELECT / SAVE SAMPLE / PROJECT (manual v1.4.0). Service-thread OK.
     void enter_project_page(); // Shift+Pad16 only — Pad FX stays unassigned
     bool save_focused_sample(); // Shift+Sample Select
+    // Opens the name keyboard or Overwrite / Save As. Never writes a file.
     bool save_project();
+    void begin_save();
+    void save_wheel(int delta);     // name: letter/number; overwrite: left/right
+    void save_click();              // name: enter glyph; overwrite: commit choice
+    void save_move_char(int delta); // −/+ moves onto a character already in the name
+    void save_erase_char();         // back: delete the last character
+    void save_clear_name();         // Shift+back: wipe the name
+    bool save_commit();             // Do It — write the named project
+    void save_cancel();
+    SavePrompt save_prompt() const { return save_prompt_; }
+    SaveChoice save_choice() const { return save_choice_; }
+    const std::string& save_name() const { return save_edit_; }
+    unsigned save_cursor() const { return save_cursor_; }
+    char save_glyph() const;
+    // `width` characters centered on the highlighted glyph. `highlight` is its index.
+    void save_glyph_window(char* out, int width, int& highlight) const;
+    bool project_saved() const { return project_saved_; }
+    const std::string& project_name() const { return project_name_; }
     bool load_project();
-    void new_project(); // reset pads to demos; never stops unless caller wants
+    void new_project(); // blank pads: no notes, no samples, fresh defaults
 
     // Audio
     void audio_opened(unsigned rate);
@@ -316,6 +339,16 @@ private:
     void inject_browser_parent_row(); // ".." when below Samples/ (holds browser_lock)
     UndoFrame capture_undo_frame() const;
     void apply_undo_frame(const UndoFrame& frame);
+    bool write_project_file();
+    void open_name_prompt(const std::string& prefill);
+    void snap_save_glyph(char c);
+    SavePrompt save_prompt_ = SavePrompt::None;
+    SaveChoice save_choice_ = SaveChoice::Overwrite;
+    std::string project_name_;
+    bool project_saved_ = false;
+    std::string save_edit_;
+    unsigned save_cursor_ = 0;
+    int save_glyph_index_ = 0;
     // Lock-free double-buffer status: MIDI is SCHED_FIFO; never block it on a mutex
     // held by the screen thread (priority-inversion / watchdog reboot candidate).
     std::atomic<unsigned> status_epoch_ {0};
