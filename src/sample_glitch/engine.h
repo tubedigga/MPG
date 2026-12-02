@@ -97,10 +97,11 @@ public:
     // Never stops clips; never SAMPLE↔SEQ flip. SEQ pads do not launch while on;
     // SAMPLE pads still trigger the sample.
     std::atomic<bool> auto_record {false};
-    // Erase+knob prompt pending (-1 = none). Cleared notice = brief white top flash.
+    // Erase+knob prompt pending (-1 = none). Cleared notice uses flash_confirm toast.
     std::atomic<int> erase_auto_param {-1};
-    std::atomic<int> auto_cleared_banner {-1}; // AutoParam index while flashing
-    std::atomic<uint64_t> auto_cleared_ns {0}; // steady_clock ns when erase fired
+    // Legacy top-banner atomics — kept cleared; toast is confirm_text / confirm_ns.
+    std::atomic<int> auto_cleared_banner {-1};
+    std::atomic<uint64_t> auto_cleared_ns {0};
     // SEQ Shift+K1 selects AutoParam; Shift+K2 writes value on hover step (Ash).
     // Shift+/- is stock undo/redo — never cycles lock params.
     std::atomic<uint8_t> lock_param {uint8_t(AutoStart)};
@@ -285,11 +286,15 @@ public:
     void clear_pad_sample(int pad);
     void toggle_auto_record();    // RECORD arm — never stops clips / never flips SAMPLE/SEQ
     void record_auto(AutoParam param, float value); // write to playhead step if recording
-    void request_erase_auto(AutoParam param);       // Erase+knob → clear + brief top flash
+    void request_erase_auto(AutoParam param);       // Erase+knob → clear + flash_confirm toast
     void confirm_erase_auto();                      // B2 yes (if prompt path used)
     void cancel_erase_auto();                       // B3 no
     void clear_auto_param(int pad, AutoParam param); // wipe that param across lane
     void apply_playhead_automation(PadCell& p);      // live-push locks without retrigger
+    // Knob / sound-design live push: merges playhead locks when the clip is
+    // running so edits never strip automation or snap the playhead (Ash).
+    void live_push_pad(int pad_index);
+    void live_push_focus() { live_push_pad(focused.load()); }
     void cycle_lock_param(int direction);            // Shift+K1 discrete / tests
     void set_lock_param_from_knob(float t01);        // SEQ Shift+K1 — pick lock param
     void set_lock_value_from_unit(float t01);        // SEQ Shift+K2 — write hover step value
@@ -300,7 +305,8 @@ public:
     // Stock Shift+− / Shift++ undo & redo (incl. SEQ). Bounded stack = k_undo_depth.
     // label appears in the 1–2s Undo/Redo info box (Ash).
     void push_undo(const char* label = "edit");
-    void ensure_undo_point(); // coalesce continuous knob gestures into one frame
+    // Coalesce continuous knob / automation gestures into one frame.
+    void ensure_undo_point(const char* label = "edit");
     void break_undo_coalesce();
     bool undo();
     bool redo();
