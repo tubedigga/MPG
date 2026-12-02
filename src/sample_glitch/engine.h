@@ -6,12 +6,34 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace sg {
+
+// Stock Shift+/- undo/redo. Manual names Undo/Redo but states no depth limit → 32.
+constexpr unsigned k_undo_depth = 32;
+
+struct UndoPadState {
+    unsigned length = 32;
+    unsigned loop_start = 0;
+    unsigned loop_end = 15;
+    std::array<SeqStep, k_max_steps> steps {};
+    VoiceParams voice {};
+    std::array<float, k_max_chops> chops {};
+    unsigned chop_count = 0;
+    float level = 1.f;
+    bool sample_note_on = false;
+};
+
+struct UndoFrame {
+    std::array<UndoPadState, k_num_pads> pads {};
+    int focused = 0;
+    uint8_t lock_param = 0;
+};
 
 enum class LoadRequestKind : uint8_t { None, File, Demo, Preview };
 
@@ -56,8 +78,8 @@ public:
     std::atomic<int> erase_auto_param {-1};
     std::atomic<int> auto_cleared_banner {-1}; // AutoParam index while flashing
     std::atomic<uint64_t> auto_cleared_ns {0}; // steady_clock ns when erase fired
-    // SEQ Shift+/- cycles which AutoParam Shift+wheel edits on the hover step.
-    // Brace knobs stay brace — only the data wheel nudges the lock value (Ash).
+    // SEQ Shift+K1 selects AutoParam; Shift+K2 writes value on hover step (Ash).
+    // Shift+/- is stock undo/redo — never cycles lock params.
     std::atomic<uint8_t> lock_param {uint8_t(AutoStart)};
     // Soft B1–B3: lock shapes over brace (not Brace/Zoom/Lock tools).
     std::atomic<uint8_t> lock_shape {uint8_t(LockShape::RampUp)};
@@ -193,11 +215,21 @@ public:
     void cancel_erase_auto();                       // B3 no
     void clear_auto_param(int pad, AutoParam param); // wipe that param across lane
     void apply_playhead_automation(PadCell& p);      // live-push locks without retrigger
-    void cycle_lock_param(int direction);            // Shift+/- on SEQ
-    void nudge_lock_param_value(int wheel_delta);    // Shift+wheel on hover step (empty OK)
+    void cycle_lock_param(int direction);            // Shift+K1 discrete / tests
+    void set_lock_param_from_knob(float t01);        // SEQ Shift+K1 — pick lock param
+    void set_lock_value_from_unit(float t01);        // SEQ Shift+K2 — write hover step value
+    void nudge_lock_param_value(int wheel_delta);    // tests / legacy nudge
     void begin_seq_shift_locks();                    // Shift down in SEQ → Lock tool + arm step
     void end_seq_shift_locks();                      // Shift up → brace; leave accidental browser
     AutoParam current_lock_param() const;
+    // Stock Shift+− / Shift++ undo & redo (incl. SEQ). Bounded stack = k_undo_depth.
+    void push_undo();       // new discrete checkpoint; clears redo
+    void ensure_undo_point(); // coalesce continuous knob gestures into one frame
+    void break_undo_coalesce();
+    bool undo();
+    bool redo();
+    unsigned undo_depth() const { return unsigned(undo_stack_.size()); }
+    unsigned redo_depth() const { return unsigned(redo_stack_.size()); }
     // Copy/paste + multi-select deferred (Ash).
     // 0 start, 1 end, 2 pitch, 3 amp_loop_ms, 4 filter_base, 5 filter_loop_ms
     void nudge_edit(int which, float delta);
@@ -237,11 +269,17 @@ public:
 
 private:
     void inject_browser_parent_row(); // ".." when below Samples/ (holds browser_lock)
+    UndoFrame capture_undo_frame() const;
+    void apply_undo_frame(const UndoFrame& frame);
     // Lock-free double-buffer status: MIDI is SCHED_FIFO; never block it on a mutex
     // held by the screen thread (priority-inversion / watchdog reboot candidate).
     std::atomic<unsigned> status_epoch_ {0};
     std::array<char, 96> status_buf0_ {{'S','a','m','p','l','e',' ','G','l','i','t','c','h','\0'}};
     std::array<char, 96> status_buf1_ {{}};
+    std::deque<UndoFrame> undo_stack_ {};
+    std::deque<UndoFrame> redo_stack_ {};
+    bool undo_coalesce_ = false;
+    bool undo_suppress_ = false; // true while applying undo/redo
 };
 
 } // namespace sg

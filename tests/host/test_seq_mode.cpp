@@ -951,6 +951,66 @@ int main() {
         assert(std::isfinite(peak));
     }
 
+    // Stock undo/redo (Shift+/-) + SEQ Shift K1/K2 lock edit (Ash).
+    {
+        Engine u;
+        u.audio_opened(44100);
+        u.service_loads();
+        u.enter_seq_mode();
+        assert(sg::k_undo_depth == 32u);
+
+        auto& pad = u.focus();
+        pad.clip.ensure_length(16);
+        pad.clip.steps[0].on = true;
+        pad.clip.steps[1].on = false;
+        u.set_seq_cursor(1);
+        assert(u.undo_depth() == 0);
+
+        u.toggle_step_at_cursor();
+        assert(pad.clip.steps[1].on);
+        assert(u.undo_depth() == 1);
+
+        u.toggle_step_at_cursor();
+        assert(!pad.clip.steps[1].on);
+        assert(u.undo_depth() == 2);
+
+        assert(u.undo());
+        assert(pad.clip.steps[1].on);
+        assert(u.redo_depth() >= 1);
+
+        assert(u.redo());
+        assert(!pad.clip.steps[1].on);
+
+        // Shift+K1 selects lock param; Shift+K2 writes hover value.
+        u.set_lock_param_from_knob(0.f); // AutoStart
+        assert(u.current_lock_param() == sg::AutoStart);
+        u.set_seq_cursor(2);
+        u.break_undo_coalesce();
+        u.set_lock_value_from_unit(0.25f);
+        assert(pad.clip.steps[2].has_auto(sg::AutoStart));
+        assert(std::fabs(pad.clip.steps[2].start - 0.25f) < 1e-3f);
+
+        // Coalesced brace edits = one undo frame until break.
+        u.break_undo_coalesce();
+        const unsigned before = u.undo_depth();
+        u.set_loop_brace_start(2);
+        u.set_loop_brace_start(4);
+        u.set_loop_brace_end(10);
+        assert(u.undo_depth() == before + 1);
+        assert(pad.clip.safe_loop_start() == 4u);
+        assert(u.undo());
+        assert(pad.clip.safe_loop_start() != 4u);
+
+        // Stack stays bounded.
+        u.break_undo_coalesce();
+        for (unsigned i = 0; i < 40; ++i) {
+            u.break_undo_coalesce();
+            u.push_undo();
+            pad.clip.steps[3].on = !pad.clip.steps[3].on;
+        }
+        assert(u.undo_depth() <= sg::k_undo_depth);
+    }
+
     std::cout << "OK test_seq_mode\n";
     return 0;
 }

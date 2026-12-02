@@ -48,14 +48,10 @@ void SampleGlitchApp::handle_wheel_scroll(int delta) {
         engine_.nudge_pad_fx_catalog(delta);
         return;
     }
-    // Seq: wheel = step hover. Shift+wheel ONLY = lock value (knobs stay brace — Ash).
+    // Seq: wheel scrolls steps/notes (Shift held or not). Lock value = Shift+K2 (Ash).
     if (page == sg::PadPage::Sequencer || engine_.in_seq_mode()) {
         if (sixteen_levels_held_) {
             engine_.nudge_seq_zoom(delta > 0 ? 1 : -1);
-            return;
-        }
-        if (engine_.shift.load()) {
-            engine_.nudge_lock_param_value(delta);
             return;
         }
         engine_.move_seq_cursor(delta);
@@ -294,22 +290,27 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         engine_.toggle_tempo_overlay();
         break;
     case B::Plus:
+        // Stock Shift++ = redo (never cycles SEQ lock params — Ash).
+        if (shift) {
+            engine_.redo();
+            break;
+        }
         if (page == sg::PadPage::PadFx) engine_.reorder_pad_fx_slot(1);
         else if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(1.f);
-        else if (engine_.in_seq_mode()) {
-            // Shift+/- cycles SEQ lock params; bare +/- moves hover.
-            if (shift) engine_.cycle_lock_param(1);
-            else engine_.move_seq_cursor(1);
-        } else if (page == sg::PadPage::Browser) engine_.browser_move(1);
+        else if (engine_.in_seq_mode()) engine_.move_seq_cursor(1);
+        else if (page == sg::PadPage::Browser) engine_.browser_move(1);
         else engine_.clock.cycle_global_quant(1);
         break;
     case B::Minus:
+        // Stock Shift+− = undo (incl. SEQ).
+        if (shift) {
+            engine_.undo();
+            break;
+        }
         if (page == sg::PadPage::PadFx) engine_.reorder_pad_fx_slot(-1);
         else if (page == sg::PadPage::Global) engine_.clock.nudge_tempo(-1.f);
-        else if (engine_.in_seq_mode()) {
-            if (shift) engine_.cycle_lock_param(-1);
-            else engine_.move_seq_cursor(-1);
-        } else if (page == sg::PadPage::Browser) engine_.browser_move(-1);
+        else if (engine_.in_seq_mode()) engine_.move_seq_cursor(-1);
+        else if (page == sg::PadPage::Browser) engine_.browser_move(-1);
         else engine_.clock.cycle_global_quant(-1);
         break;
     case B::Loop:
@@ -699,8 +700,12 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             return;
         }
         if (seq_mode) {
-            // Ash: brace knobs stay brace even while Shift+wheel edits locks.
-            if (shift || seq_tool == sg::SeqSub::Brace || seq_tool == sg::SeqSub::Grid
+            // Shift+K1 = PARAM SELECT (lock param). Release → brace start (Ash).
+            if (shift) {
+                engine_.set_lock_param_from_knob(t);
+                return;
+            }
+            if (seq_tool == sg::SeqSub::Brace || seq_tool == sg::SeqSub::Grid
                 || seq_tool == sg::SeqSub::Zoom) {
                 const unsigned len = pad.clip.safe_length();
                 engine_.set_loop_brace_start(unsigned(t * float(std::max(1u, len) - 1)));
@@ -766,7 +771,12 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
             return;
         }
         if (seq_mode) {
-            if (shift || seq_tool == sg::SeqSub::Brace || seq_tool == sg::SeqSub::Grid
+            // Shift+K2 = write lock value on hover step. Release → brace end (Ash).
+            if (shift) {
+                engine_.set_lock_value_from_unit(t);
+                return;
+            }
+            if (seq_tool == sg::SeqSub::Brace || seq_tool == sg::SeqSub::Grid
                 || seq_tool == sg::SeqSub::Zoom) {
                 const unsigned len = pad.clip.safe_length();
                 engine_.set_loop_brace_end(unsigned(t * float(std::max(1u, len) - 1)));
@@ -1500,13 +1510,22 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     char lock_val[32];
     sg::format_auto_param_value(lock_val, sizeof(lock_val), lock_ap, lock_v);
 
-    g.setColour(lock_col);
-    g.setFont(13.0f);
-    g.drawText(sg::auto_param_lock_label(lock_ap), 56, 33, 148, 20,
-               juce::Justification::centredLeft, false);
-    g.setColour(juce::Colours::white);
-    g.setFont(18.0f);
-    g.drawText(lock_val, 200, 32, 108, 22, juce::Justification::centredRight, false);
+    // Shift held: large param name next to SEQ so selection is obvious (Ash).
+    // Value lives on K2 label while Shift; brace labels return on release.
+    if (shift_locks) {
+        g.setColour(lock_col);
+        g.setFont(18.0f);
+        g.drawText(sg::auto_param_lock_label(lock_ap), 56, 32, 250, 22,
+                   juce::Justification::centredLeft, false);
+    } else {
+        g.setColour(lock_col);
+        g.setFont(13.0f);
+        g.drawText(sg::auto_param_lock_label(lock_ap), 56, 33, 148, 20,
+                   juce::Justification::centredLeft, false);
+        g.setColour(juce::Colours::white);
+        g.setFont(18.0f);
+        g.drawText(lock_val, 200, 32, 108, 22, juce::Justification::centredRight, false);
+    }
 
     const int lane_y = 56;
     const int lane_h = 134;
@@ -1575,9 +1594,16 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
     }
 
     char k1[40], k2[40], k3[40];
-    std::snprintf(k1, sizeof(k1), "BraceStart %u", brace_a + 1);
-    std::snprintf(k2, sizeof(k2), "BraceEnd %u", brace_b + 1);
-    std::snprintf(k3, sizeof(k3), "Zoom %d", zoom);
+    if (shift_locks) {
+        // Shift: K1 = PARAM SELECT, K2 = current lock value, K3 stays Zoom (Ash).
+        std::snprintf(k1, sizeof(k1), "PARAM\nSELECT");
+        std::snprintf(k2, sizeof(k2), "%s", lock_val);
+        std::snprintf(k3, sizeof(k3), "Zoom %d", zoom);
+    } else {
+        std::snprintf(k1, sizeof(k1), "BraceStart %u", brace_a + 1);
+        std::snprintf(k2, sizeof(k2), "BraceEnd %u", brace_b + 1);
+        std::snprintf(k3, sizeof(k3), "Zoom %d", zoom);
+    }
     draw_knob_strip(g, k1, k2, k3);
 }
 

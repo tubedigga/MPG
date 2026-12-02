@@ -43,11 +43,12 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 
 | Gesture | Behaviour |
 | --- | --- |
-| **Wheel** | Move hover / press toggles note (empty or occupied). |
-| **Shift + ±** | Pick lock param. Blue bar above notes shows a **specific** yellow/color label (e.g. `amp release`, not bare `release`) plus the **large current value**. No tiny P1/P2/tempo clutter. |
-| **Shift + wheel** | Manual edit of selected lock on the hover step (bars move). Empty steps OK — still works after shape softs. Amp locks write amp_* only; pitch sem/fine/oct write transpose — never pitch env. |
-| **K1–K3** | Always brace start / brace end / zoom — **not** remapped during Shift. |
-| Release Shift | Wheel scrolls steps again. Accidental Sample Select during Shift is blocked / leaves browser. |
+| **Wheel** | Move hover / press toggles note (empty or occupied). Same while Shift held. |
+| **Shift + − / +** | Stock **undo / redo** (depth 32; Sample manual states no limit). Never cycles lock params. |
+| **Shift + K1** | **PARAM SELECT** — pick lock param. Large param name in the bar next to SEQ. |
+| **Shift + K2** | Write that lock’s value on the hover step (K2 label shows the value). |
+| **K1–K3** | Brace start / brace end / zoom. While Shift: K1=PARAM SELECT, K2=value, K3=Zoom unchanged. |
+| Release Shift | Brace labels return. Accidental Sample Select during Shift is blocked / leaves browser. |
 | Soft **B1** | Cycle lock **shape** over the brace (ramp up → ramp down → ×2 zigzag → random) for the current lock param. |
 | Soft **B2 / B3** | **Double / half** shape resolution, then re-apply over the brace. |
 | Shift graphical | While Shift+param selected, step bars fill with that param’s color-coded level; notes without that lock stay default note red. |
@@ -84,4 +85,4 @@ Root = SD **`Sample Library`** (capital S, space, Library) — not empty `Sample
 
 ## Layout (~2″)
 
-Soft chips → waveform → mid status/graph → large knob values. **FUI:** bright white on black (`docs/ui-refs/`); red/orange only for record, alerts, FX highlight. **Trim**: larger wave + **single** current loop mode; **Shift+K1/K2** = zoom start/end (no zoom-level knob; keep zoomed marker on-screen); **Shift+B2** = normalize start–end; **Shift+Pad13** = trim to start–end in RAM (library file safe; project save writes copy). **Chop**: stock-like — pad1 plays, further pads drop chops (max 16); soft EQ 2/4/8, Shift+B3 or K3 = 16. SEQ lock **chop #** picks slice per step. **Mix**: shrunk wave + mixer/VU. **Tune (B2):** SEM/FIN/OCT; **Shift** = pitch-env amount / ms / mode. **Filter (B3):** CUT/RES/TYPE; **FiltEnv** A/D/shape, Shift S/R/depth. **Pad FX:** Slots knobs no-op (never brace); Params labels always on; catalog hover orange. **SEQ:** lock curves stay on notes without Shift; velocity is a lock param. **Mute LED** only while held.
+Soft chips → waveform → mid status/graph → large knob values. **FUI:** bright white on black (`docs/ui-refs/`); red/orange only for record, alerts, FX highlight. **Trim**: larger wave + **single** current loop mode; **Shift+K1/K2** = zoom start/end (no zoom-level knob; keep zoomed marker on-screen); **Shift+B2** = normalize start–end; **Shift+Pad13** = trim to start–end in RAM (library file safe; project save writes copy). **Chop**: stock-like — pad1 plays, further pads drop chops (max 16); soft EQ 2/4/8, Shift+B3 or K3 = 16. SEQ lock **chop #** picks slice per step. **Mix**: shrunk wave + mixer/VU. **Tune (B2):** SEM/FIN/OCT; **Shift** = pitch-env amount / ms / mode. **Filter (B3):** CUT/RES/TYPE; **FiltEnv** A/D/shape, Shift S/R/depth. **Pad FX:** Slots knobs no-op (never brace); Params labels always on; catalog hover orange. **SEQ:** lock curves stay on notes without Shift; velocity + chop # are lock params; Shift+K1/K2 = param/value (PARAM SELECT labels); Shift+/- = undo/redo. **Mute LED** only while held.

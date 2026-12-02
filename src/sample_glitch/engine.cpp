@@ -560,6 +560,8 @@ void Engine::live_record_pad_note(int pad_index, float velocity) {
     // Ash: Record+pad writes into that pad's lane while playback continues.
     // Never launch/stop clips; never choke sounding clip voices.
     if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    break_undo_coalesce();
+    push_undo();
     focused.store(pad_index);
     auto& p = pads[size_t(pad_index)];
     p.clip.ensure_length(p.clip.safe_length());
@@ -839,6 +841,8 @@ void Engine::half_lock_shape_res() {
 }
 
 void Engine::apply_lock_shape_to_brace() {
+    break_undo_coalesce();
+    push_undo();
     auto& p = focus();
     p.clip.clamp_brace();
     const unsigned ls = p.clip.safe_loop_start();
@@ -926,6 +930,8 @@ void Engine::equal_chop_split(unsigned n) {
         set_status("chop: empty pad");
         return;
     }
+    break_undo_coalesce();
+    push_undo();
     p.equal_chop_split(n);
     set_status(std::string("EQUAL ") + std::to_string(n) + " chops");
 }
@@ -941,6 +947,8 @@ void Engine::chop_pad_press(int pad_index) {
     const unsigned sr = clock.sample_rate() ? clock.sample_rate() : 44100;
     if (pad_index <= 0) {
         // Pad 1: start one-shot play from start; seed chop 0 at 0.
+        break_undo_coalesce();
+        push_undo();
         p.clear_chops();
         p.chops[0] = 0.f;
         p.chop_count = 1;
@@ -975,6 +983,8 @@ void Engine::chop_pad_press(int pad_index) {
         set_status("CHOP — playback ended");
         return;
     }
+    break_undo_coalesce();
+    push_undo();
     const int idx = p.add_chop_at(pos);
     if (idx < 0) {
         set_status("CHOP — max 16 slices");
@@ -1052,6 +1062,8 @@ void Engine::arm_lock_step_at_cursor() {
 }
 
 void Engine::half_length() {
+    break_undo_coalesce();
+    push_undo();
     focus().clip.half();
     clamp_seq_cursor();
     follow_seq_view();
@@ -1059,12 +1071,16 @@ void Engine::half_length() {
 }
 void Engine::double_length() {
     // Stock Shift+DOUBLE: duplicate brace contents; push later steps; expand brace.
+    break_undo_coalesce();
+    push_undo();
     focus().clip.double_brace();
     clamp_seq_cursor();
     follow_seq_view();
     set_status(focus().name + " DOUBLE brace → len " + std::to_string(focus().clip.safe_length()));
 }
 void Engine::trim_seq_to_brace() {
+    break_undo_coalesce();
+    push_undo();
     focus().clip.trim_to_brace();
     clamp_seq_cursor();
     follow_seq_view();
@@ -1155,6 +1171,102 @@ AutoParam Engine::current_lock_param() const {
     return AutoParam(std::min(uint8_t(AutoCount - 1), lock_param.load()));
 }
 
+UndoFrame Engine::capture_undo_frame() const {
+    UndoFrame frame {};
+    frame.focused = focused.load();
+    frame.lock_param = lock_param.load();
+    for (unsigned i = 0; i < k_num_pads; ++i) {
+        const auto& p = pads[i];
+        auto& s = frame.pads[i];
+        s.length = p.clip.safe_length();
+        s.loop_start = p.clip.loop_start;
+        s.loop_end = p.clip.loop_end;
+        s.steps = p.clip.steps;
+        s.voice = p.voice;
+        s.chops = p.chops;
+        s.chop_count = p.chop_count;
+        s.level = p.level;
+        s.sample_note_on = p.sample_note_on;
+    }
+    return frame;
+}
+
+void Engine::apply_undo_frame(const UndoFrame& frame) {
+    undo_suppress_ = true;
+    focused.store(std::clamp(frame.focused, 0, int(k_num_pads) - 1));
+    lock_param.store(frame.lock_param);
+    for (unsigned i = 0; i < k_num_pads; ++i) {
+        auto& p = pads[i];
+        const auto& s = frame.pads[i];
+        const bool playing = p.clip.playing;
+        const unsigned step_i = p.clip.step_index;
+        const int last = p.clip.last_tick_step;
+        p.clip.length = s.length;
+        p.clip.loop_start = s.loop_start;
+        p.clip.loop_end = s.loop_end;
+        p.clip.steps = s.steps;
+        p.clip.clamp_brace();
+        p.clip.playing = playing;
+        p.clip.step_index = step_i;
+        p.clip.last_tick_step = last;
+        p.voice = s.voice;
+        p.chops = s.chops;
+        p.chop_count = s.chop_count;
+        p.level = s.level;
+        p.sample_note_on = s.sample_note_on;
+        p.sync_edit_to_voice();
+    }
+    clamp_seq_cursor();
+    follow_seq_view();
+    undo_suppress_ = false;
+    undo_coalesce_ = false;
+}
+
+void Engine::push_undo() {
+    if (undo_suppress_) return;
+    undo_stack_.push_back(capture_undo_frame());
+    while (undo_stack_.size() > k_undo_depth) undo_stack_.pop_front();
+    redo_stack_.clear();
+    undo_coalesce_ = true;
+}
+
+void Engine::ensure_undo_point() {
+    if (undo_suppress_ || undo_coalesce_) return;
+    push_undo();
+}
+
+void Engine::break_undo_coalesce() {
+    undo_coalesce_ = false;
+}
+
+bool Engine::undo() {
+    if (undo_stack_.empty()) {
+        set_status("UNDO — empty");
+        return false;
+    }
+    redo_stack_.push_back(capture_undo_frame());
+    while (redo_stack_.size() > k_undo_depth) redo_stack_.pop_front();
+    const UndoFrame frame = undo_stack_.back();
+    undo_stack_.pop_back();
+    apply_undo_frame(frame);
+    set_status(std::string("UNDO (") + std::to_string(undo_stack_.size()) + " left)");
+    return true;
+}
+
+bool Engine::redo() {
+    if (redo_stack_.empty()) {
+        set_status("REDO — empty");
+        return false;
+    }
+    undo_stack_.push_back(capture_undo_frame());
+    while (undo_stack_.size() > k_undo_depth) undo_stack_.pop_front();
+    const UndoFrame frame = redo_stack_.back();
+    redo_stack_.pop_back();
+    apply_undo_frame(frame);
+    set_status(std::string("REDO (") + std::to_string(redo_stack_.size()) + " left)");
+    return true;
+}
+
 void Engine::cycle_lock_param(int direction) {
     int cur = int(lock_param.load());
     cur = (cur + direction) % int(AutoCount);
@@ -1163,17 +1275,51 @@ void Engine::cycle_lock_param(int direction) {
     set_status(std::string("LOCK ") + auto_param_lock_label(AutoParam(cur)));
 }
 
+void Engine::set_lock_param_from_knob(float t01) {
+    // Shift+K1: select lock parameter (stock-like). Does not write a step.
+    t01 = std::clamp(t01, 0.f, 1.f);
+    const int idx = std::clamp(int(t01 * float(AutoCount - 1) + 0.5f), 0, int(AutoCount) - 1);
+    lock_param.store(uint8_t(idx));
+    set_status(std::string("LOCK ") + auto_param_lock_label(AutoParam(idx))
+               + " · K2 = value");
+}
+
+void Engine::set_lock_value_from_unit(float t01) {
+    // Shift+K2: write current lock param on hover step (empty OK).
+    ensure_undo_point();
+    auto& p = focus();
+    clamp_seq_cursor();
+    const int cur = seq_cursor_clamped();
+    if (cur < 0 || cur >= int(p.clip.safe_length())) return;
+    auto& st = p.clip.steps[size_t(cur)];
+    const AutoParam ap = current_lock_param();
+    float v = auto_param_from_unit(ap, t01);
+    if (ap == AutoChop) {
+        const float max_i = p.chop_count > 0 ? float(p.chop_count - 1) : float(k_max_chops - 1);
+        v = std::clamp(std::round(v), 0.f, max_i);
+    }
+    st.set_auto(ap, v);
+    if (ap == AutoFxA || ap == AutoFxB || ap == AutoFxC)
+        st.fx_lock_slot = p.fx_slot % k_insert_slots;
+    apply_playhead_automation(p);
+    char val[24];
+    format_auto_param_value(val, sizeof(val), ap, v);
+    set_status(std::string("LOCK ") + auto_param_lock_label(ap) + " @"
+               + std::to_string(cur + 1) + " = " + val);
+}
+
 void Engine::begin_seq_shift_locks() {
-    // Shift held: ± pick param (under LOCK), wheel edits value. Brace knobs untouched.
+    // Shift held: K1 = lock param, K2 = value, wheel scrolls steps. ± = undo/redo.
     seq_sub_before_shift.store(seq_sub.load());
     set_seq_sub(SeqSub::Lock);
     arm_lock_step_at_cursor();
     set_status(std::string("LOCK ") + auto_param_lock_label(current_lock_param())
-               + " · ± pick · wheel nudge");
+               + " · K1 param · K2 value · wheel steps");
 }
 
 void Engine::end_seq_shift_locks() {
     // Release Shift → note-position scroll + brace knobs again.
+    break_undo_coalesce();
     const auto prev = SeqSub(seq_sub_before_shift.load());
     if (prev == SeqSub::Lock) set_seq_sub(SeqSub::Brace);
     else set_seq_sub(prev == SeqSub::Grid ? SeqSub::Brace : prev);
@@ -1188,15 +1334,15 @@ void Engine::end_seq_shift_locks() {
 }
 
 void Engine::nudge_lock_param_value(int wheel_delta) {
-    // Shift+wheel: edit current lock param on hover step — works on empty steps too.
+    // Legacy / host tests: nudge current lock on hover (Shift+wheel now scrolls steps).
     if (wheel_delta == 0) return;
+    ensure_undo_point();
     auto& p = focus();
     clamp_seq_cursor();
     const int cur = seq_cursor_clamped();
     if (cur < 0 || cur >= int(p.clip.safe_length())) return;
     auto& st = p.clip.steps[size_t(cur)];
     const AutoParam ap = current_lock_param();
-    // Seed from pad defaults if step has no lock yet.
     VoiceParams base = apply_step_locks(p.voice, st);
     float v = 0.f;
     float step = 0.02f;
@@ -1326,6 +1472,8 @@ void Engine::set_seq_cursor(int index) {
 }
 
 void Engine::toggle_step_at_cursor() {
+    break_undo_coalesce();
+    push_undo();
     clamp_seq_cursor();
     const unsigned step = unsigned(seq_cursor_clamped());
     focus().clip.toggle_step(step);
@@ -1334,6 +1482,8 @@ void Engine::toggle_step_at_cursor() {
 }
 
 void Engine::clear_focused_lane() {
+    break_undo_coalesce();
+    push_undo();
     auto& c = focus().clip;
     c.ensure_length(c.safe_length());
     for (unsigned i = 0; i < c.safe_length(); ++i) c.steps[i] = {};
@@ -1342,6 +1492,7 @@ void Engine::clear_focused_lane() {
 }
 
 void Engine::set_loop_brace_start(unsigned step) {
+    ensure_undo_point();
     auto& c = focus().clip;
     c.ensure_length(c.safe_length());
     const unsigned len = c.safe_length();
@@ -1353,6 +1504,7 @@ void Engine::set_loop_brace_start(unsigned step) {
 }
 
 void Engine::set_loop_brace_end(unsigned step) {
+    ensure_undo_point();
     auto& c = focus().clip;
     c.ensure_length(c.safe_length());
     const unsigned len = c.safe_length();
