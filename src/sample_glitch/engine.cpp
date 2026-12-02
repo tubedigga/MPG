@@ -27,29 +27,31 @@ Engine::Engine() {
         pads[i].clip.loop_start = 0;
         pads[i].clip.loop_end = 15;
         pads[i].clip.clamp_brace();
-        // Both pads start as audible micro-sound cells (Ash testable slice).
-        // Amp = full ADSR by default (loop shapes via Shift+K1 on Amp page).
+        // Fresh pads: sample + amp/filter envs are one-shot. Loop only via Loop /
+        // Amp Shift+K1, or when a saved project reloads that way (Ash).
+        pads[i].voice.loop_mode = LoopMode::OneShot;
         pads[i].voice.amp_mode = AmpEnvMode::Adsr;
         pads[i].voice.amp_attack_ms = 2.f;
         pads[i].voice.amp_decay_ms = 80.f;
         pads[i].voice.amp_sustain = 0.75f;
         pads[i].voice.amp_release_ms = 60.f;
-        pads[i].voice.filter_mode = FilterEnvMode::Adsr;
-        pads[i].voice.filter_amount = 0.75f;
+        pads[i].voice.filter_mode = FilterEnvMode::Off;
+        pads[i].voice.filter_amount = 0.f;
+        pads[i].voice.pitch_env_mode = PitchEnvMode::Off;
+        pads[i].sample_note_on = false; // ONE SHOT play
+        pads[i].launch_mode = LaunchMode::Toggle;
+        pads[i].voice.start = 0.f;
+        pads[i].voice.end = 1.f;
+        // Demo patterns only on pads 1–2; rest of Bank A start empty (Ash).
         if (i == 0) {
             for (unsigned s = 0; s < 16; s += 4) pads[i].clip.steps[s].on = true;
             pads[i].clip.steps[16].on = true;
             pads[i].clip.steps[20].on = true;
             pads[i].clip.steps[24].on = true;
             pads[i].clip.steps[28].on = true;
-            pads[i].launch_mode = LaunchMode::Toggle;
-            pads[i].voice.loop_mode = LoopMode::Forward;
-            pads[i].voice.amp_loop_ms = 35.f;       // snappy pump
             pads[i].voice.filter_base = 0.55f;
-            pads[i].voice.filter_loop_ms = 55.f;
-            pads[i].voice.start = 0.f;
             pads[i].voice.end = 0.45f;
-        } else {
+        } else if (i == 1) {
             pads[i].clip.steps[2].on = true;
             pads[i].clip.steps[6].on = true;
             pads[i].clip.steps[10].on = true;
@@ -60,15 +62,12 @@ Engine::Engine() {
             pads[i].clip.steps[30].on = true;
             pads[i].clip.loop_end = 7; // shorter brace for denser clip feel
             pads[i].clip.clamp_brace();
-            pads[i].launch_mode = LaunchMode::Toggle;
-            pads[i].voice.loop_mode = LoopMode::PingPong;
-            pads[i].voice.amp_loop_ms = 18.f;       // snappier
             pads[i].voice.filter_base = 0.28f;
-            pads[i].voice.filter_loop_ms = 90.f;
             pads[i].voice.start = 0.08f;
             pads[i].voice.end = 0.42f;
             pads[i].voice.transpose_semitones = 12.f;
         }
+        pads[i].sync_edit_to_voice();
     }
     refresh_card();
     queue_demo_if_empty();
@@ -230,17 +229,20 @@ void Engine::flash_confirm(std::string_view text) {
 }
 
 void Engine::arm_copy() {
-    // Independent SAMPLE vs SEQ copy (Ash). Never copies the other domain.
+    // Shift+Erase latches copy from focused pad. Release Shift, then pad pastes
+    // (no launch / no Shift+pad). SAMPLE=sample only; SEQ=sequence only (Ash).
     const int src = std::clamp(focused.load(), 0, int(k_num_pads) - 1);
     copy_source_pad.store(src);
     if (in_sample_mode()) {
         copy_kind.store(uint8_t(CopyKind::Sample));
         flash_confirm("copy sample");
+        set_status("copy sample — release Shift · pad to paste");
         return;
     }
     if (in_seq_mode()) {
         copy_kind.store(uint8_t(CopyKind::Sequence));
         flash_confirm("copy sequence");
+        set_status("copy sequence — release Shift · pad to paste");
         return;
     }
     copy_kind.store(uint8_t(CopyKind::None));
@@ -266,12 +268,14 @@ bool Engine::paste_copy_to(int dest_pad) {
         return true; // stay armed
     }
     break_undo_coalesce();
-    push_undo();
+    push_undo(kind == CopyKind::Sample ? "sample copy" : "sequence copy");
     auto& from = pads[size_t(src)];
     auto& to = pads[size_t(dest_pad)];
     if (kind == CopyKind::Sample) {
         // Sample only — leave destination sequence untouched.
-        to.store_sample(from.sample_ptr());
+        auto sample = from.sample_ptr();
+        to.store_sample(sample);
+        std::atomic_store_explicit(&live_samples[size_t(dest_pad)], sample, std::memory_order_release);
         to.library_path = from.library_path;
         to.ram_edited = from.ram_edited;
         to.voice = from.voice;
@@ -446,9 +450,33 @@ void Engine::audio_opened(unsigned rate) {
     clock.set_sample_rate(rate);
 }
 
+void Engine::start_clock() {
+    // Resume pads that were launched before Stop — unlaunched stay off (Ash).
+    clock.set_running(true);
+    for (auto& p : pads) {
+        if (!p.clip_want_on) continue;
+        p.clip.playing = true;
+        p.clip.last_tick_step = -1;
+    }
+    set_status("clock run");
+}
+
+void Engine::stop_clock() {
+    // Silence voices but keep clip_want_on so Play can resume launched pads.
+    clock.set_running(false);
+    for (auto& p : pads) {
+        p.clip.playing = false;
+        p.clip.last_tick_step = -1;
+        p.release_clip_voices();
+        p.release_audit_voices();
+    }
+    metro_click_i_ = -1;
+    set_status("clock stop");
+}
+
 void Engine::apply_due_launches() {
-    PendingLaunch due[4];
-    unsigned n = clock.pop_due(due, 4);
+    PendingLaunch due[16];
+    unsigned n = clock.pop_due(due, 16);
     for (unsigned i = 0; i < n; ++i) {
         if (due[i].pad < 0 || due[i].pad >= int(k_num_pads)) continue;
         auto& p = pads[size_t(due[i].pad)];
@@ -558,6 +586,32 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
             pk = abs_s > pk ? abs_s : pk * 0.995f;
             pad_peak[pi].store(pk, std::memory_order_relaxed);
         }
+
+        // Metronome: audible quarter-note click while latched + clock running (Ash).
+        if (metronome.load(std::memory_order_relaxed) && clock.running() && spb > 1.0) {
+            const int64_t abs = clock.sample_pos() + int64_t(i);
+            const int64_t beat = int64_t(std::floor(double(abs) / spb));
+            if (beat != metro_last_beat_ && beat >= 0) {
+                metro_last_beat_ = beat;
+                metro_click_i_ = 0;
+                const bool downbeat = (beat % 4) == 0;
+                metro_click_freq_ = downbeat ? 2000.f : 1400.f;
+                metro_click_amp_ = downbeat ? 0.42f : 0.28f;
+            }
+        }
+        if (metro_click_i_ >= 0 && sr > 0) {
+            constexpr int k_metro_len = 2205; // ~50 ms @ 44.1k
+            if (metro_click_i_ < k_metro_len) {
+                const float t = float(metro_click_i_) / float(sr);
+                const float click = std::exp(-t * 90.f)
+                    * std::sin(6.2831853f * metro_click_freq_ * t) * metro_click_amp_;
+                mix += click;
+                ++metro_click_i_;
+            } else {
+                metro_click_i_ = -1;
+            }
+        }
+
         float g = main_volume_gain_local(main_volume.load());
         mix = std::clamp(mix * g, -0.95f, 0.95f);
         interleaved_stereo[2 * i] = mix;
@@ -568,11 +622,12 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
 
 void Engine::pad_press(int pad_index, float velocity) {
     // SEQ: launch/stop that pad's looping clip only (even with no notes) — never sample trigger.
+    // Toggle clip_want_on (not playing) so Stop→Play resume and stopped un-launch stay correct.
     if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
     focused.store(pad_index);
     auto& p = pads[size_t(pad_index)];
     p.held = true;
-    p.clip_want_on = !p.clip.playing;
+    p.clip_want_on = !p.clip_want_on;
     clock.schedule(pad_index, p.clip_want_on, p.launch_quant, p.use_global_quant);
     if (p.clip_want_on && quant_beats(p.use_global_quant ? clock.global_quant() : p.launch_quant) <= 0.f) {
         p.clip.playing = true;
@@ -685,6 +740,17 @@ void Engine::toggle_tempo_overlay() {
     } else {
         set_status("tempo overlay off");
     }
+}
+
+void Engine::toggle_metronome() {
+    // Shift+Tap Tempo — stock metro latch; confirm box; Tap alone stays overlay (Ash).
+    const bool on = !metronome.load();
+    metronome.store(on);
+    if (!on) {
+        metro_click_i_ = -1;
+        metro_last_beat_ = -1;
+    }
+    flash_confirm(on ? "Metro on" : "Metro off");
 }
 
 void Engine::nudge_tempo_from_wheel(int delta, bool fine) {
@@ -1266,6 +1332,13 @@ UndoFrame Engine::capture_undo_frame() const {
         s.chop_count = p.chop_count;
         s.level = p.level;
         s.sample_note_on = p.sample_note_on;
+        s.sample = p.sample_ptr();
+        s.library_path = p.library_path;
+        s.ram_edited = p.ram_edited;
+        s.launch_mode = p.launch_mode;
+        s.inserts = p.inserts;
+        s.fx_slot = p.fx_slot;
+        s.fx_catalog = p.fx_catalog;
     }
     return frame;
 }
@@ -1293,6 +1366,14 @@ void Engine::apply_undo_frame(const UndoFrame& frame) {
         p.chop_count = s.chop_count;
         p.level = s.level;
         p.sample_note_on = s.sample_note_on;
+        p.store_sample(s.sample);
+        std::atomic_store_explicit(&live_samples[i], s.sample, std::memory_order_release);
+        p.library_path = s.library_path;
+        p.ram_edited = s.ram_edited;
+        p.launch_mode = s.launch_mode;
+        p.inserts = s.inserts;
+        p.fx_slot = s.fx_slot;
+        p.fx_catalog = s.fx_catalog;
         p.sync_edit_to_voice();
     }
     clamp_seq_cursor();
@@ -1301,9 +1382,17 @@ void Engine::apply_undo_frame(const UndoFrame& frame) {
     undo_coalesce_ = false;
 }
 
-void Engine::push_undo() {
+void Engine::push_undo(const char* label) {
     if (undo_suppress_) return;
-    undo_stack_.push_back(capture_undo_frame());
+    UndoFrame frame = capture_undo_frame();
+    frame.label.fill('\0');
+    if (label && label[0]) {
+        const size_t n = std::min(std::strlen(label), frame.label.size() - 1);
+        std::memcpy(frame.label.data(), label, n);
+    } else {
+        std::memcpy(frame.label.data(), "edit", 4);
+    }
+    undo_stack_.push_back(std::move(frame));
     while (undo_stack_.size() > k_undo_depth) undo_stack_.pop_front();
     redo_stack_.clear();
     undo_coalesce_ = true;
@@ -1323,12 +1412,15 @@ bool Engine::undo() {
         set_status("UNDO — empty");
         return false;
     }
-    redo_stack_.push_back(capture_undo_frame());
-    while (redo_stack_.size() > k_undo_depth) redo_stack_.pop_front();
     const UndoFrame frame = undo_stack_.back();
     undo_stack_.pop_back();
+    UndoFrame current = capture_undo_frame();
+    current.label = frame.label; // same action name for Redo toast
+    redo_stack_.push_back(std::move(current));
+    while (redo_stack_.size() > k_undo_depth) redo_stack_.pop_front();
     apply_undo_frame(frame);
-    set_status(std::string("UNDO (") + std::to_string(undo_stack_.size()) + " left)");
+    const char* name = frame.label.data()[0] ? frame.label.data() : "edit";
+    flash_confirm(std::string("Undo ") + name);
     return true;
 }
 
@@ -1337,12 +1429,15 @@ bool Engine::redo() {
         set_status("REDO — empty");
         return false;
     }
-    undo_stack_.push_back(capture_undo_frame());
-    while (undo_stack_.size() > k_undo_depth) undo_stack_.pop_front();
     const UndoFrame frame = redo_stack_.back();
     redo_stack_.pop_back();
+    UndoFrame current = capture_undo_frame();
+    current.label = frame.label;
+    undo_stack_.push_back(std::move(current));
+    while (undo_stack_.size() > k_undo_depth) undo_stack_.pop_front();
     apply_undo_frame(frame);
-    set_status(std::string("REDO (") + std::to_string(redo_stack_.size()) + " left)");
+    const char* name = frame.label.data()[0] ? frame.label.data() : "edit";
+    flash_confirm(std::string("Redo ") + name);
     return true;
 }
 
@@ -2045,15 +2140,16 @@ bool Engine::load_project() {
 void Engine::new_project() {
     // Ash: every pad one-shot, every envelope one-shot. Loop only if a saved
     // project reloads that way — never default to sample/env loops on NEW.
+    // Full Bank A (16): demo patterns only on pads 1–2; others empty lanes.
     for (unsigned i = 0; i < k_num_pads; ++i) {
         pads[i].clip.ensure_length(32);
         pads[i].clip.loop_start = 0;
-        pads[i].clip.loop_end = (i == 0) ? 15u : 7u;
+        pads[i].clip.loop_end = (i == 1) ? 7u : 15u;
         pads[i].clip.clamp_brace();
         for (auto& st : pads[i].clip.steps) st = {};
         if (i == 0) {
             for (unsigned s = 0; s < 16; s += 4) pads[i].clip.steps[s].on = true;
-        } else {
+        } else if (i == 1) {
             for (unsigned s = 2; s < 32; s += 4) pads[i].clip.steps[s].on = true;
         }
         pads[i].voice = VoiceParams {};
@@ -2068,12 +2164,15 @@ void Engine::new_project() {
         pads[i].voice.pitch_env_mode = PitchEnvMode::Off;
         pads[i].voice.pitch_env_amount = 0.f;
         pads[i].sample_note_on = false; // ONE SHOT play
+        pads[i].launch_mode = LaunchMode::Toggle;
         pads[i].clear_chops();
         pads[i].level = 0.9f;
+        pads[i].clip_want_on = false;
+        pads[i].clip.playing = false;
         pads[i].sync_edit_to_voice();
     }
     queue_demo_if_empty();
-    set_status("new project — one-shot pads/envs");
+    set_status("new project — 16 one-shot pads/envs");
 }
 
 } // namespace sg

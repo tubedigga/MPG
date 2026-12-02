@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Host tests: SAMPLE/SEQ, wheel notes, Erase+SEQ clear, keep-playing.
 #include "sample_glitch/engine.h"
+#include "sample_glitch/sample_io.h"
 #include <atomic>
 #include <cassert>
 #include <cmath>
@@ -8,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -104,6 +106,7 @@ int main() {
 
     // SEQ: pad_press launches clip only (immediate quant for test).
     // Hold SEQ + pad uses select_pad — focuses without start/stop (Ash).
+    // Stop→Play resumes launched pads; unlaunched stay off (Ash).
     {
         Engine seq;
         seq.audio_opened(44100);
@@ -114,9 +117,11 @@ int main() {
         assert(!seq.pads[0].clip.playing);
         seq.pad_press(0, 1.f);
         assert(seq.pads[0].clip.playing);
+        assert(seq.pads[0].clip_want_on);
         assert(!seq.pads[0].clip.steps[0].on || true); // launch ≠ note entry
 
         seq.pads[1].clip.playing = true;
+        seq.pads[1].clip_want_on = true;
         const bool p0 = seq.pads[0].clip.playing;
         const bool p1 = seq.pads[1].clip.playing;
         seq.select_pad(1);
@@ -127,6 +132,19 @@ int main() {
         assert(seq.focused.load() == 0);
         assert(seq.pads[0].clip.playing == p0);
         assert(seq.pads[1].clip.playing == p1);
+
+        // Launch pad 0 only; pad 1 unlaunched. Stop then Play resumes 0 only.
+        seq.pads[1].clip.playing = false;
+        seq.pads[1].clip_want_on = false;
+        seq.stop_clock();
+        assert(!seq.clock.running());
+        assert(!seq.pads[0].clip.playing);
+        assert(seq.pads[0].clip_want_on); // launch arm kept
+        assert(!seq.pads[1].clip_want_on);
+        seq.start_clock();
+        assert(seq.clock.running());
+        assert(seq.pads[0].clip.playing); // resumed without re-hit
+        assert(!seq.pads[1].clip.playing); // unlaunched stayed off
     }
 
     // Keep-playing across mode changes.
@@ -647,6 +665,7 @@ int main() {
     }
 
     // Tap Tempo overlay: latch, wheel / fine, dismiss.
+    // Shift+Tap Tempo: metronome confirm + audible click while clock runs (Ash).
     {
         Engine tp;
         tp.audio_opened(44100);
@@ -660,6 +679,31 @@ int main() {
         assert(std::fabs(tp.clock.tempo() - 121.1f) < 1e-3f);
         tp.toggle_tempo_overlay();
         assert(!tp.tempo_overlay.load());
+
+        tp.clock.set_tempo(120.f);
+        tp.clock.set_running(true);
+        tp.clock.reset();
+        assert(!tp.metronome.load());
+        tp.toggle_metronome();
+        assert(tp.metronome.load());
+        assert(std::string(tp.confirm_text.data()) == "Metro on");
+        assert(!tp.tempo_overlay.load()); // Shift path must not open overlay
+
+        const unsigned beat = 22050; // 120 BPM @ 44.1k
+        std::vector<float> buf(beat * 2u * 2u, 0.f); // 2 beats, stereo
+        tp.render(buf.data(), beat * 2u);
+        float peak = 0.f;
+        for (float s : buf) peak = std::max(peak, std::fabs(s));
+        assert(peak > 0.05f); // audible click
+
+        tp.toggle_metronome();
+        assert(!tp.metronome.load());
+        assert(std::string(tp.confirm_text.data()) == "Metro off");
+        std::fill(buf.begin(), buf.end(), 0.f);
+        tp.render(buf.data(), beat);
+        peak = 0.f;
+        for (float s : buf) peak = std::max(peak, std::fabs(s));
+        assert(peak < 1e-4f); // silent when metro off, no pads playing
     }
 
     // Sample Select preview: K3 volume API + assign banner wording.
@@ -908,24 +952,55 @@ int main() {
         if (!src->path.empty()) assert(pad.library_path == src->path);
     }
 
-    // New project one-shot + chop equal/lazy + SEQ AutoChop (Ash).
+    // Boot + new project: sample/env one-shot defaults (Ash — loop only from saves).
+    // Full Pad Bank A = 16 pads. Engine is ~2.5MB — heap-allocate in tests.
+    assert(sg::k_num_pads == 16u);
     {
-        Engine np;
-        np.audio_opened(44100);
-        np.service_loads();
-        np.new_project();
+        auto boot = std::make_unique<Engine>();
+        boot->audio_opened(44100);
+        assert(boot->pads.size() == 16u);
         for (unsigned i = 0; i < sg::k_num_pads; ++i) {
-            assert(np.pads[i].voice.loop_mode == sg::LoopMode::OneShot);
-            assert(np.pads[i].voice.amp_mode == sg::AmpEnvMode::Adsr);
-            assert(np.pads[i].voice.filter_mode == sg::FilterEnvMode::Off);
-            assert(np.pads[i].voice.pitch_env_mode == sg::PitchEnvMode::Off);
-            assert(!np.pads[i].sample_note_on);
-            assert(np.pads[i].chop_count == 0);
+            assert(boot->pads[i].voice.loop_mode == sg::LoopMode::OneShot);
+            assert(boot->pads[i].voice.amp_mode == sg::AmpEnvMode::Adsr);
+            assert(boot->pads[i].voice.filter_mode == sg::FilterEnvMode::Off);
+            assert(boot->pads[i].voice.pitch_env_mode == sg::PitchEnvMode::Off);
+            assert(!boot->pads[i].sample_note_on);
         }
-        np.service_loads();
+        // Pads 3–16 start with empty lanes (demo notes only on 1–2).
+        bool any_on = false;
+        for (unsigned s = 0; s < boot->pads[2].clip.safe_length(); ++s)
+            if (boot->pads[2].clip.steps[s].on) any_on = true;
+        assert(!any_on);
+    }
+    {
+        auto np = std::make_unique<Engine>();
+        np->audio_opened(44100);
+        np->service_loads();
+        np->new_project();
+        for (unsigned i = 0; i < sg::k_num_pads; ++i) {
+            assert(np->pads[i].voice.loop_mode == sg::LoopMode::OneShot);
+            assert(np->pads[i].voice.amp_mode == sg::AmpEnvMode::Adsr);
+            assert(np->pads[i].voice.filter_mode == sg::FilterEnvMode::Off);
+            assert(np->pads[i].voice.pitch_env_mode == sg::PitchEnvMode::Off);
+            assert(!np->pads[i].sample_note_on);
+            assert(np->pads[i].chop_count == 0);
+        }
+        // Pad 16 is a valid launch/focus/copy destination.
+        np->enter_seq_mode();
+        np->clock.set_running(true);
+        np->clock.set_global_quant(sg::LaunchQuant::Immediate);
+        np->pad_press(15, 1.f);
+        assert(np->focused.load() == 15);
+        assert(np->pads[15].clip.playing);
+        assert(np->pads[15].clip_want_on);
+        np->select_pad(0);
+        assert(np->focused.load() == 0);
+        assert(np->pads[15].clip.playing); // select does not stop
 
-        auto& pad = np.focus();
-        np.equal_chop_split(4);
+        np->service_loads();
+
+        auto& pad = np->focus();
+        np->equal_chop_split(4);
         assert(pad.chop_count == 4);
         assert(std::fabs(pad.chops[0]) < 1e-4f);
         assert(std::fabs(pad.chops[1] - 0.25f) < 1e-4f);
@@ -935,14 +1010,14 @@ int main() {
         assert(std::fabs(a - 0.25f) < 1e-4f);
         assert(std::fabs(b - 0.5f) < 1e-4f);
 
-        np.equal_chop_split(16);
+        np->equal_chop_split(16);
         assert(pad.chop_count == 16);
-        np.equal_chop_split(2);
+        np->equal_chop_split(2);
         assert(pad.chop_count == 2);
 
         // Lazy chop: pad1 arms, pad2 drops at playhead.
-        np.enter_chop_page();
-        np.chop_pad_press(0);
+        np->enter_chop_page();
+        np->chop_pad_press(0);
         assert(pad.chop_lazy_armed);
         assert(pad.chop_count >= 1);
         // Simulate playhead mid-sample then drop.
@@ -958,9 +1033,9 @@ int main() {
         pad.clip.steps[0].set_auto(sg::AutoChop, 1.f);
         assert(pad.clip.steps[0].has_auto(sg::AutoChop));
         assert(std::fabs(pad.clip.steps[0].chop_index - 1.f) < 1e-4f);
-        np.pads[0].clip.playing = true;
-        np.pads[0].clip.steps[0].on = true;
-        float peak = render_peak(np, 2048);
+        np->pads[0].clip.playing = true;
+        np->pads[0].clip.steps[0].on = true;
+        float peak = render_peak(*np, 2048);
         assert(std::isfinite(peak));
     }
 
@@ -1050,13 +1125,15 @@ int main() {
         cp.pads[1].clip.steps[4].on = true;
         auto s0 = cp.pads[0].sample_ptr();
         auto s1 = cp.pads[1].sample_ptr();
-        // SEQ copy: sequence only.
+        // SEQ copy: sequence only. Latch stays until paste (release Shift on hardware).
         cp.enter_seq_mode();
         cp.focused.store(0);
         cp.arm_copy();
         assert(cp.copy_armed());
         assert(std::string(cp.confirm_text.data()) == "copy sequence");
+        assert(cp.status_text().find("release Shift") != std::string::npos);
         assert(cp.paste_copy_to(1));
+        assert(!cp.copy_armed()); // disarmed after paste
         assert(cp.pads[1].clip.steps[0].on);
         assert(cp.pads[1].clip.steps[0].has_auto(sg::AutoStart));
         assert(!cp.pads[1].clip.steps[4].on);
@@ -1071,11 +1148,94 @@ int main() {
         cp.focused.store(0);
         cp.arm_copy();
         assert(std::string(cp.confirm_text.data()) == "copy sample");
+        assert(cp.status_text().find("release Shift") != std::string::npos);
         assert(cp.paste_copy_to(1));
+        assert(!cp.copy_armed());
         assert(cp.pads[1].sample_ptr() == cp.pads[0].sample_ptr());
         // Sequence on dest untouched by sample copy.
         assert(!cp.pads[1].clip.steps[0].on);
         assert(cp.pads[1].clip.steps[4].on);
+    }
+
+    // Full-state undo/redo after sample copy (Ash): restore sample, seq, params, FX.
+    {
+        auto* eng = new Engine();
+        eng->audio_opened(44100);
+        eng->service_loads();
+        auto& p1 = eng->pads[0];
+        auto& p2 = eng->pads[1];
+        // Force distinct samples so undo can prove sample restore.
+        p1.load(std::make_shared<const sg::LoadedSample>(sg::synth_demo("kick")));
+        p2.load(std::make_shared<const sg::LoadedSample>(sg::synth_demo("glitch")));
+        p1.clip.ensure_length(16);
+        p2.clip.ensure_length(16);
+        for (unsigned i = 0; i < 16; ++i) {
+            p1.clip.steps[i] = {};
+            p2.clip.steps[i] = {};
+        }
+        // Distinct seq / voice / FX on pad 2 before the copy.
+        p2.clip.steps[4].on = true;
+        p2.clip.steps[4].set_auto(sg::AutoStart, 0.33f);
+        p2.voice.start = 0.12f;
+        p2.voice.end = 0.88f;
+        p2.level = 0.42f;
+        p2.inserts[0].type = sg::InsertFx::Reverb;
+        p2.inserts[0].a = 0.61f;
+        p2.inserts[1].type = sg::InsertFx::Delay;
+        p2.fx_slot = 1;
+        p2.fx_catalog = int(sg::InsertFx::Delay);
+        auto s1 = p1.sample_ptr();
+        auto s2 = p2.sample_ptr();
+        assert(s1 && s2 && s1 != s2);
+
+        eng->enter_sample_mode();
+        eng->focused.store(0);
+        eng->arm_copy();
+        assert(eng->paste_copy_to(1));
+        assert(p2.sample_ptr() == s1);
+        // Sample copy leaves dest seq/FX alone; voice follows source.
+        assert(p2.clip.steps[4].on);
+        assert(p2.inserts[0].type == sg::InsertFx::Reverb);
+
+        assert(eng->undo());
+        assert(std::string(eng->confirm_text.data()) == "Undo sample copy");
+        assert(eng->confirm_ns.load() != 0);
+        // Full restore of pad 2 pre-copy state.
+        assert(p2.sample_ptr() == s2);
+        assert(p2.clip.steps[4].on);
+        assert(p2.clip.steps[4].has_auto(sg::AutoStart));
+        assert(std::fabs(p2.voice.start - 0.12f) < 1e-4f);
+        assert(std::fabs(p2.voice.end - 0.88f) < 1e-4f);
+        assert(std::fabs(p2.level - 0.42f) < 1e-4f);
+        assert(p2.inserts[0].type == sg::InsertFx::Reverb);
+        assert(std::fabs(p2.inserts[0].a - 0.61f) < 1e-4f);
+        assert(p2.inserts[1].type == sg::InsertFx::Delay);
+        assert(p2.fx_slot == 1);
+
+        assert(eng->redo());
+        assert(std::string(eng->confirm_text.data()) == "Redo sample copy");
+        assert(p2.sample_ptr() == s1);
+        assert(p2.clip.steps[4].on); // seq still dest's
+        assert(p2.inserts[0].type == sg::InsertFx::Reverb);
+
+        // Sequence copy undo restores dest sequence without wiping sample/FX.
+        eng->enter_seq_mode();
+        eng->focused.store(0);
+        p1.clip.steps[0].on = true;
+        eng->arm_copy();
+        assert(eng->paste_copy_to(1));
+        assert(p2.clip.steps[0].on);
+        assert(!p2.clip.steps[4].on);
+        assert(eng->undo());
+        assert(std::string(eng->confirm_text.data()) == "Undo sequence copy");
+        assert(!p2.clip.steps[0].on);
+        assert(p2.clip.steps[4].on);
+        assert(p2.sample_ptr() == s1); // sample from prior redo stays
+        assert(p2.inserts[0].type == sg::InsertFx::Reverb);
+        assert(eng->redo());
+        assert(std::string(eng->confirm_text.data()) == "Redo sequence copy");
+        assert(p2.clip.steps[0].on);
+        delete eng;
     }
 
     // Shift+pad commit confirm toast (Ash).

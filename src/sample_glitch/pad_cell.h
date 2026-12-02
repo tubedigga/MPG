@@ -14,7 +14,8 @@
 
 namespace sg {
 
-constexpr unsigned k_num_pads = 2;
+// Full Pad Bank A — each pad is a full sample + sequence cell (Ash).
+constexpr unsigned k_num_pads = 16;
 constexpr unsigned k_max_steps = 512;
 constexpr unsigned k_max_voices = 8;
 // Split pools so SAMPLE audition stays polyphonic over a running clip.

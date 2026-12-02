@@ -125,6 +125,13 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 return;
             }
 
+            // Shift+Erase latches copy; release Shift, then next pad pastes.
+            // Must beat Shift+pad shortcuts and launch/trigger (Ash).
+            if (engine_.copy_armed() && event.pad >= 0 && event.pad < int(sg::k_num_pads)) {
+                engine_.paste_copy_to(event.pad);
+                return;
+            }
+
             if (engine_.shift.load() && event.pad >= 0) {
                 // Ash: Shift+pad = ONLY stock shortcuts — never start/stop.
                 switch (event.pad) {
@@ -149,12 +156,6 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
                 default:
                     return;
                 }
-            }
-
-            // Shift+Erase copy: next pad is destination (sample-only or seq-only).
-            if (engine_.copy_armed() && event.pad >= 0 && event.pad < int(sg::k_num_pads)) {
-                engine_.paste_copy_to(event.pad);
-                return;
             }
 
             // Chop page: pad1 starts lazy play; pads 2–16 drop chops (Ash stock-like).
@@ -236,7 +237,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
     if (button == SurfaceButton::Erase) {
         erase_held_ = pressed;
         if (!pressed) return;
-        // Shift+Erase was free — arm SAMPLE/SEQ-independent copy (Ash).
+        // Shift+Erase latches copy; release Shift, then pad pastes (Ash).
         // Bare Erase+SEQ clears lane; Erase+knob clears that param's automation.
         if (engine_.shift.load()) {
             engine_.arm_copy();
@@ -246,7 +247,7 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             engine_.clear_focused_lane();
             return;
         }
-        engine_.set_status("Erase+knob = clear auto · Erase+SEQ = clear lane · Shift+Erase = copy");
+        engine_.set_status("Erase+knob = clear auto · Erase+SEQ = clear lane · Shift+Erase = copy latch");
         return;
     }
     if (button == SurfaceButton::Seq) {
@@ -288,21 +289,19 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         // Handled above (press/release for hold+pad select).
         break;
     case B::Play:
-        engine_.clock.set_running(true);
-        engine_.set_status("clock run");
+        // Resumes pads that were launched before Stop (Ash).
+        engine_.start_clock();
         break;
     case B::Stop:
-        engine_.clock.set_running(false);
-        for (auto& p : engine_.pads) {
-            p.clip.playing = false;
-            p.clip.last_tick_step = -1;
-            p.release_clip_voices();
-            p.release_audit_voices();
-        }
-        engine_.set_status("clock stop");
+        // Keeps launch arm; Play restores those pads without re-hitting (Ash).
+        engine_.stop_clock();
         break;
     case B::TapTempo:
-        // Latch mid tempo overlay in any mode; press again to dismiss.
+        // Shift+Tap = metronome on/off (confirm). Bare Tap = tempo overlay (Ash).
+        if (shift) {
+            engine_.toggle_metronome();
+            break;
+        }
         engine_.toggle_tempo_overlay();
         break;
     case B::Plus:
@@ -978,9 +977,14 @@ void SampleGlitchApp::lights(SurfaceLights& lights, Clock::time_point) {
     lights.button(SurfaceButton::Mute,
                   mute_held_ ? ButtonLight::Bright : ButtonLight::Off);
 
+    // Pad Bank A only — all 16 pads live here (Ash). Light bank A; dim the rest.
+    for (unsigned bank = 0; bank < surface_bank_lights; ++bank)
+        lights.bank(bank, bank == 0);
+    lights.button(SurfaceButton::PadBank, ButtonLight::Dim);
+
     // Focused pad = clearly bright; unfocused = dim — edit target must be obvious (Ash).
     const int focus_i = engine_.focused.load();
-    for (unsigned pad = 0; pad < 16; ++pad) {
+    for (unsigned pad = 0; pad < surface_pad_lights; ++pad) {
         if (pad >= sg::k_num_pads) { lights.pad(pad, Rgb {}); continue; }
         const auto& p = engine_.pads[pad];
         const bool focus = int(pad) == focus_i;
@@ -1012,7 +1016,8 @@ void SampleGlitchApp::service(Hardware&) {
 }
 
 std::string SampleGlitchApp::status() const {
-    return "app=sample_glitch pads=2 bpm=" + std::to_string(int(engine_.clock.tempo()))
+    return "app=sample_glitch pads=" + std::to_string(int(sg::k_num_pads))
+        + " bpm=" + std::to_string(int(engine_.clock.tempo()))
         + " mode=" + std::string(sg::primary_label(sg::PrimaryMode(engine_.primary.load())));
 }
 
@@ -1934,50 +1939,68 @@ void SampleGlitchApp::draw_pad_fx(juce::Graphics& g) {
     g.drawRect(8, 50, 304, 1);
 
     if (view == sg::PadFxView::Slots) {
-        // Left: 4 insert slots. Right: scrollable FX catalog.
+        // Slots page: no knob boxes — catalog runs to the bottom; slots spread (Ash).
+        constexpr int area_top = 56;
+        constexpr int area_bottom = screen_height - 4; // 236 on 320×240
+        constexpr int area_h = area_bottom - area_top;
+        constexpr int slot_box_h = 36;
+        constexpr int n_slots = int(sg::k_insert_slots);
+        // Even vertical gaps around the four slot rows.
+        const int slot_gap = (area_h - n_slots * slot_box_h) / (n_slots + 1);
         for (unsigned i = 0; i < sg::k_insert_slots; ++i) {
             const bool sel = i == pad.fx_slot;
-            const int y = 58 + int(i) * 28;
+            const int y = area_top + slot_gap + int(i) * (slot_box_h + slot_gap);
             g.setColour(juce::Colours::white);
-            if (sel) g.drawRect(8, y, 148, 24, 1);
+            if (sel) g.drawRect(8, y, 148, slot_box_h, 1);
             else {
                 // Corner brackets
                 g.drawLine(8, y, 16, y, 1.f);
                 g.drawLine(8, y, 8, y + 6, 1.f);
-                g.drawLine(148, y, 140, y, 1.f);
-                g.drawLine(155, y + 24, 147, y + 24, 1.f);
+                g.drawLine(155, y, 147, y, 1.f);
+                g.drawLine(155, y + slot_box_h, 147, y + slot_box_h, 1.f);
+                g.drawLine(8, y + slot_box_h, 8, y + slot_box_h - 6, 1.f);
+                g.drawLine(155, y + slot_box_h, 155, y + slot_box_h - 6, 1.f);
             }
             char line[40];
             std::snprintf(line, sizeof(line), "%d // %s", int(i) + 1,
                           sg::insert_fx_chip(pad.inserts[i].type));
-            g.setFont(sel ? 13.0f : 12.0f);
-            g.drawText(line, 14, y + 4, 136, 16, juce::Justification::centredLeft, false);
+            g.setFont(sel ? 14.0f : 13.0f);
+            g.drawText(line, 14, y + (slot_box_h - 16) / 2, 136, 16,
+                       juce::Justification::centredLeft, false);
         }
-        g.drawRect(164, 58, 148, 112, 1);
+
+        g.setColour(juce::Colours::white);
+        g.drawRect(164, area_top, 148, area_h, 1);
         g.setFont(11.0f);
-        g.drawText("CATALOG", 168, 60, 140, 12, juce::Justification::centredLeft, false);
+        g.drawText("CATALOG", 168, area_top + 2, 140, 12, juce::Justification::centredLeft, false);
         const int cat = std::clamp(pad.fx_catalog, 0, int(sg::InsertFx::Count) - 1);
-        for (int i = 0; i < int(sg::InsertFx::Count); ++i) {
-            const int y = 76 + i * 12;
-            if (y > 160) break;
+        const int cat_n = int(sg::InsertFx::Count);
+        const int list_top = area_top + 16;
+        const int list_h = area_bottom - list_top - 2;
+        const int row_h = std::max(12, list_h / cat_n);
+        for (int i = 0; i < cat_n; ++i) {
+            const int y = list_top + i * row_h;
+            if (y + row_h > area_bottom) break;
             if (i == cat) {
                 // FX highlight — orange-red on black (never black-on-black) (Ash).
                 g.setColour(juce::Colour(0xffff4500));
-                g.fillRect(168, y, 140, 12);
+                g.fillRect(168, y, 140, row_h);
                 g.setColour(juce::Colours::black);
-                g.drawText(sg::insert_fx_name(sg::InsertFx(i)), 170, y, 136, 12,
+                g.setFont(12.0f);
+                g.drawText(sg::insert_fx_name(sg::InsertFx(i)), 170, y, 136, row_h,
                            juce::Justification::centredLeft, false);
             } else {
                 g.setColour(juce::Colours::white);
-                g.drawText(sg::insert_fx_name(sg::InsertFx(i)), 170, y, 136, 12,
+                g.setFont(12.0f);
+                g.drawText(sg::insert_fx_name(sg::InsertFx(i)), 170, y, 136, row_h,
                            juce::Justification::centredLeft, false);
             }
         }
-        g.setColour(juce::Colours::white);
-        g.setFont(10.0f);
-        g.drawText("wheel=list  click=assign  B1=slot  +/-=reorder", 8, 176, 304, 12,
+        // Hint sits under the soft header on the left margin of the catalog edge.
+        g.setColour(juce::Colour(0xff8aa0b8));
+        g.setFont(9.0f);
+        g.drawText("wheel · click · B1 · +/−", 8, area_bottom - 10, 148, 10,
                    juce::Justification::centredLeft, false);
-        draw_knob_strip(g, "—", "—", "—");
         return;
     }
 

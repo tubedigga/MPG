@@ -1,7 +1,8 @@
-# Sample Glitch — 2-pad clip app
+# Sample Glitch — 16-pad Bank A clip app
 
 Chassis: sample-base. App: `sample_glitch`. FW **1.4**.  
-Stock map: Akai *MPC Sample User Guide v1.4.0 (RevA)*.
+Stock map: Akai *MPC Sample User Guide v1.4.0 (RevA)*.  
+**Pad Bank A:** all **16** pads are full sample+sequence cells (launch, focus, copy destination). Shift+pad stock shortcuts stay on their labeled pads (2/3/6/7/13/16).
 
 ## Rebuild
 
@@ -16,8 +17,8 @@ Host tests: `make -C tests/host`
 | System | Control | Behaviour |
 | --- | --- | --- |
 | **Launch** | Shift+Chop | ONE SHOT vs NOTE ON (gate). Never mutates sample loop or amp shape. |
-| **Sample loop** | Loop button | **One-shot → Forward → Ping-pong** only (Wrap/Scrub removed). |
-| **Env loop** | Amp Shift+K1 | ADSR / ENV LOOP AD / ENV LOOP using real A/D/S/R. |
+| **Sample loop** | Loop button | **One-shot → Forward → Ping-pong** only (Wrap/Scrub removed). New pads / new project default **One-shot**; loop only if a saved project set it. |
+| **Env loop** | Amp Shift+K1 | ADSR / ENV LOOP AD / ENV LOOP using real A/D/S/R. New pads / new project default **ADSR** (not env-loop). |
 
 ### Sample loop modes
 
@@ -44,6 +45,7 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 | Gesture | Behaviour |
 | --- | --- |
 | **Hold SEQ + pad** | Select that pad’s sequence for editing — does **not** start or stop it (mirrors hold SAMPLE + pad). Bare pad still launches/stops. |
+| **Stop → Play** | Resumes pads that were launched; unlaunched pads stay stopped (no re-hit needed). |
 | **Wheel** | Move hover (no wrap — stops at first/last sequence step, not brace). Press toggles note. Same while Shift held. |
 | **Shift + − / +** | Stock **undo / redo** (depth 32; Sample manual states no limit). Never cycles lock params. |
 | **Shift + K1** | **PARAM SELECT** — pick lock param. Large param name in the bar next to SEQ. |
@@ -71,7 +73,7 @@ Filter page CUT bar shows **filter_base** only (not live env-modulated cutoff). 
 
 ## Copy (Shift+Erase)
 
-Shift+Erase was free (bare Erase stays Erase+knob / Erase+SEQ). Arms a mode-aware copy from the focused pad, then the next pad is the destination:
+Shift+Erase was free (bare Erase stays Erase+knob / Erase+SEQ). **Shift+Erase** copies the focused pad and latches copy — **release Shift**, then the **next pad press pastes** (does not launch and does not run Shift+pad shortcuts):
 
 | Mode | Prompt | Copies | Leaves alone |
 | --- | --- | --- | --- |
@@ -80,7 +82,7 @@ Shift+Erase was free (bare Erase stays Erase+knob / Erase+SEQ). Arms a mode-awar
 
 ## Tap Tempo
 
-Press **Tap Tempo** in any mode to latch a mid-screen BPM overlay; press again to dismiss. **Wheel** = ±1 BPM; **Shift+wheel** = ±0.1 BPM. Tap Tempo LED lit while open.
+Press **Tap Tempo** in any mode to latch a mid-screen BPM overlay; press again to dismiss. **Wheel** = ±1 BPM; **Shift+wheel** = ±0.1 BPM. Tap Tempo LED lit while open. **Shift+Tap Tempo** toggles the metronome (**Metro on** / **Metro off** confirm); audible quarter-note click while on and the clock is running.
 
 ## Pad FX / Knob FX
 

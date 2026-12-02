@@ -8,7 +8,8 @@ ENGINE_SRC := $(SRC_ROOT)/engine.cpp $(SRC_ROOT)/sample_io.cpp $(SRC_ROOT)/card_
 all: test_card_roots test_sample_io test_seq_mode
 	./test_card_roots
 	./test_sample_io
-	./test_seq_mode
+	# 16-pad Engine is ~2.5MB; raise stack so host tests can keep stack Engines.
+	ulimit -s 65536 && ./test_seq_mode
 
 test_card_roots: test_card_roots.cpp $(SRC_ROOT)/card_roots.cpp
 	$(CXX) $(CXXFLAGS) -o $@ test_card_roots.cpp $(SRC_ROOT)/card_roots.cpp

@@ -27,12 +27,21 @@ struct UndoPadState {
     unsigned chop_count = 0;
     float level = 1.f;
     bool sample_note_on = false;
+    // Full pad restore (Ash): sample + FX + launch, not just seq/voice.
+    std::shared_ptr<const LoadedSample> sample {};
+    std::string library_path;
+    bool ram_edited = false;
+    LaunchMode launch_mode = LaunchMode::Toggle;
+    std::array<InsertSlot, k_insert_slots> inserts {};
+    uint8_t fx_slot = 0;
+    int fx_catalog = 1;
 };
 
 struct UndoFrame {
     std::array<UndoPadState, k_num_pads> pads {};
     int focused = 0;
     uint8_t lock_param = 0;
+    std::array<char, 40> label {{'e','d','i','t','\0'}}; // shown in Undo/Redo toast
 };
 
 enum class LoadRequestKind : uint8_t { None, File, Demo, Preview };
@@ -68,6 +77,8 @@ public:
     std::atomic<bool> shift {false};
     // Tap Tempo latches a mid-screen BPM overlay in any mode (press again = dismiss).
     std::atomic<bool> tempo_overlay {false};
+    // Shift+Tap Tempo toggles stock-style metronome click (Ash).
+    std::atomic<bool> metronome {false};
     // Wheel-press arms this step for per-step param locks (-1 = pad defaults).
     std::atomic<int> lock_step {-1};
     // RECORD latch (press on/off): knob automation + SEQ live note write.
@@ -129,15 +140,15 @@ public:
     void nudge_preview_volume(float delta01); // kept for tests / absolute deltas
     void flash_assign_banner(std::string_view name, int pad0);
     void flash_confirm(std::string_view text); // short mid-screen confirm after commits
-    // Shift+Erase: arm mode-aware copy; next pad = destination (Ash).
+    // Shift+Erase latches copy; release Shift; next pad pastes (no launch/Shift+pad).
     // SAMPLE → sample only; SEQ → sequence only. Never both.
     enum class CopyKind : uint8_t { None = 0, Sample = 1, Sequence = 2 };
     std::atomic<uint8_t> copy_kind {uint8_t(CopyKind::None)};
     std::atomic<int> copy_source_pad {-1};
-    void arm_copy();                 // Shift+Erase — prompt + arm from focused pad
+    void arm_copy();                 // Shift+Erase — prompt + latch from focused pad
     void cancel_copy();
     bool copy_armed() const { return CopyKind(copy_kind.load()) != CopyKind::None; }
-    bool paste_copy_to(int dest_pad); // pad press while armed
+    bool paste_copy_to(int dest_pad); // next pad while latched (beats launch/Shift+pad)
     void queue_load_file(int pad, const std::string& path);
     void queue_preview_file(int pad, const std::string& path);
     void queue_demo_if_empty();
@@ -154,6 +165,9 @@ public:
     // Audio
     void audio_opened(unsigned rate);
     void render(float* interleaved_stereo, unsigned frames);
+    // Transport: Stop keeps launch arm (clip_want_on); Play resumes armed pads (Ash).
+    void start_clock();
+    void stop_clock();
 
     // Pad launch from MIDI
     void pad_press(int pad, float velocity);           // SEQ: clip launch only
@@ -236,7 +250,8 @@ public:
     void end_seq_shift_locks();                      // Shift up → brace; leave accidental browser
     AutoParam current_lock_param() const;
     // Stock Shift+− / Shift++ undo & redo (incl. SEQ). Bounded stack = k_undo_depth.
-    void push_undo();       // new discrete checkpoint; clears redo
+    // label appears in the 1–2s Undo/Redo info box (Ash).
+    void push_undo(const char* label = "edit");
     void ensure_undo_point(); // coalesce continuous knob gestures into one frame
     void break_undo_coalesce();
     bool undo();
@@ -265,6 +280,7 @@ public:
     void set_status(std::string_view text);
     std::string status_text() const;
     void toggle_tempo_overlay(); // Tap Tempo button
+    void toggle_metronome(); // Shift+Tap Tempo — Metro on/off confirm + audible click
     void nudge_tempo_from_wheel(int delta, bool fine); // overlay: wheel / Shift+wheel
     bool in_sample_mode() const { return PrimaryMode(primary.load()) == PrimaryMode::Sample; }
     bool in_seq_mode() const { return PrimaryMode(primary.load()) == PrimaryMode::Seq; }
@@ -298,6 +314,11 @@ private:
     std::deque<UndoFrame> redo_stack_ {};
     bool undo_coalesce_ = false;
     bool undo_suppress_ = false; // true while applying undo/redo
+    // Metronome click envelope (audio thread only).
+    int metro_click_i_ = -1;
+    float metro_click_freq_ = 1400.f;
+    float metro_click_amp_ = 0.28f;
+    int64_t metro_last_beat_ = -1;
 };
 
 } // namespace sg
