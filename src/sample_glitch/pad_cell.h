@@ -388,6 +388,12 @@ inline uint32_t auto_param_argb(AutoParam p) {
     }
 }
 
+// Start/end markers: sample trim + SEQ loop brace (Ash — green start, red end).
+constexpr uint32_t k_marker_start_argb = 0xff22c55e; // green
+constexpr uint32_t k_marker_end_argb = 0xffef4444;   // red
+inline uint32_t marker_start_argb() { return k_marker_start_argb; }
+inline uint32_t marker_end_argb() { return k_marker_end_argb; }
+
 struct SeqStep {
     bool on = false;
     float velocity = 1.f;

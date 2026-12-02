@@ -1060,9 +1060,9 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
         float t = (u - view0) / std::max(1e-4f, view1 - view0);
         return x + int(std::clamp(t, 0.f, 1.f) * float(w - 1));
     };
-    g.setColour(juce::Colours::white); // start
+    g.setColour(juce::Colour(sg::k_marker_start_argb)); // sample start — green
     g.drawVerticalLine(x_at(viz.start), float(y), float(y + h));
-    g.setColour(juce::Colour(0xffff4500)); // end — alert orange (trim bound)
+    g.setColour(juce::Colour(sg::k_marker_end_argb)); // sample end — red
     g.drawVerticalLine(x_at(viz.end), float(y), float(y + h));
     g.setColour(juce::Colours::white); // loop
     g.drawVerticalLine(x_at(viz.loop_point), float(y + 2), float(y + h - 2));
@@ -1576,14 +1576,15 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
             g.drawRect(8 + int(i * step_w), lane_y + 3, std::max(3, int(step_w)), lane_h - 6, 2);
         }
     }
+    // SEQ loop brace: start green, end red (Ash).
     if (brace_a >= unsigned(view) && brace_a < unsigned(view) + show) {
         int x = 8 + int(float(brace_a - unsigned(view)) * step_w);
-        g.setColour(juce::Colour(0xff3b82f6));
+        g.setColour(juce::Colour(sg::k_marker_start_argb));
         g.drawVerticalLine(x, float(lane_y), float(lane_y + lane_h));
     }
     if (brace_b >= unsigned(view) && brace_b < unsigned(view) + show) {
         int x = 8 + int(float(brace_b - unsigned(view) + 1) * step_w) - 1;
-        g.setColour(juce::Colour(0xff3b82f6));
+        g.setColour(juce::Colour(sg::k_marker_end_argb));
         g.drawVerticalLine(x, float(lane_y), float(lane_y + lane_h));
     }
 

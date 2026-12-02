@@ -951,6 +951,16 @@ int main() {
         assert(std::isfinite(peak));
     }
 
+    // Marker colors: sample start/SEQ brace start = green; end = red (Ash).
+    {
+        assert(sg::marker_start_argb() == 0xff22c55e);
+        assert(sg::marker_end_argb() == 0xffef4444);
+        assert(sg::k_marker_start_argb != sg::k_marker_end_argb);
+        // Green channel dominant on start; red channel dominant on end.
+        assert(((sg::k_marker_start_argb >> 8) & 0xff) > ((sg::k_marker_start_argb >> 16) & 0xff));
+        assert(((sg::k_marker_end_argb >> 16) & 0xff) > ((sg::k_marker_end_argb >> 8) & 0xff));
+    }
+
     // Stock undo/redo (Shift+/-) + SEQ Shift K1/K2 lock edit (Ash).
     {
         Engine u;
