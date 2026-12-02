@@ -69,6 +69,15 @@ Engine::Engine() {
         }
         pads[i].sync_edit_to_voice();
     }
+    // Mix knobs feed these. Send 1 starts as Delay, send 2 as Reverb.
+    sends[0].set_type(InsertFx::Delay);
+    sends[0].set_b(0.55f);
+    sends[0].set_c(0.55f);
+    sends[0].prime();
+    sends[1].set_type(InsertFx::Reverb);
+    sends[1].set_b(0.70f);
+    sends[1].set_c(0.35f);
+    sends[1].prime();
     refresh_card();
     queue_demo_if_empty();
 }
@@ -583,15 +592,24 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
         }
 
         float mix = 0.f;
+        float send_a = 0.f;
+        float send_b = 0.f;
         for (size_t pi = 0; pi < pads.size(); ++pi) {
-            const float s = pads[pi].render_voices(sr);
+            float tap_a = 0.f;
+            float tap_b = 0.f;
+            const float s = pads[pi].render_voices(sr, &tap_a, &tap_b);
             mix += s;
+            send_a += tap_a;
+            send_b += tap_b;
             // Peak hold with fast decay for Mix VU meters.
             const float abs_s = std::fabs(s);
             float pk = pad_peak[pi].load(std::memory_order_relaxed);
             pk = abs_s > pk ? abs_s : pk * 0.995f;
             pad_peak[pi].store(pk, std::memory_order_relaxed);
         }
+        // One shared return per Mix send. Pads only contribute an amount.
+        mix += sends[0].process(send_a, sr);
+        mix += sends[1].process(send_b, sr);
 
         // Metronome: audible quarter-note click while latched + clock running (Ash).
         if (metronome.load(std::memory_order_relaxed) && clock.running() && spb > 1.0) {
@@ -806,7 +824,8 @@ void Engine::set_sample_sub(SampleSub sub) {
     switch (sub) {
     case SampleSub::Trim: soft_col0.store(0); soft_active_col.store(0); break;
     case SampleSub::Mix: soft_col0.store(1); soft_active_col.store(0); break;
-    case SampleSub::Env: soft_col0.store(2); soft_active_col.store(0); break;
+    case SampleSub::Sends: soft_col0.store(2); soft_active_col.store(0); break;
+    case SampleSub::Env: soft_col0.store(3); soft_active_col.store(0); break;
     case SampleSub::Pitch: soft_col1.store(0); soft_active_col.store(1); break;
     case SampleSub::PitchEnv: soft_col1.store(0); soft_active_col.store(1); break;
     case SampleSub::Launch: soft_col1.store(0); soft_active_col.store(1); break;

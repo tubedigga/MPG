@@ -3,6 +3,7 @@
 #pragma once
 #include "sample_glitch/card_roots.h"
 #include "sample_glitch/pad_cell.h"
+#include "sample_glitch/send_bus.h"
 #include <array>
 #include <atomic>
 #include <cstring>
@@ -58,13 +59,16 @@ public:
 
     MasterClock clock;
     std::array<PadCell, k_num_pads> pads {};
+    // Shared Mix sends. [0] = Mix K2 (default Delay), [1] = Mix K3 (default Reverb).
+    // One FX each, summed across pads — not a chain per pad.
+    std::array<SendBus, k_send_count> sends {};
     std::atomic<int> focused {0};
     // Ash final UX: SAMPLE + SEQ are primary; page follows mode/sub/overlays.
     std::atomic<uint8_t> primary {uint8_t(PrimaryMode::Sample)};
     std::atomic<uint8_t> sample_sub {uint8_t(SampleSub::Trim)};
     std::atomic<uint8_t> seq_sub {uint8_t(SeqSub::Grid)};
     // Stock SAMPLE soft columns: each Bi cycles its own page independently.
-    // Indices: B1 0..2 (Trim/Mix/Env), B2 0 (Tune only), B3 0..1 (Filter/FiltEnv).
+    // Indices: B1 0..3 (Trim/Mix/Send/Amp), B2 0 (Tune only), B3 0..1 (Filter/FiltEnv).
     std::atomic<uint8_t> soft_col0 {0};
     std::atomic<uint8_t> soft_col1 {0};
     std::atomic<uint8_t> soft_col2 {0};
