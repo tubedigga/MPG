@@ -22,6 +22,8 @@ int self_test(const std::string& wav_path) {
     constexpr unsigned frames = rate; // 1 s
     sg::Engine engine;
     engine.audio_opened(rate);
+    // Boot is blank — load synth demos explicitly for the offline peak check.
+    engine.queue_demo_if_empty();
     engine.service_loads();
     engine.pad_press(0, 1.f);
     engine.pad_press(1, 0.9f);

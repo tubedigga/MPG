@@ -34,10 +34,10 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 
 | Gesture | Behaviour |
 | --- | --- |
-| **RECORD** (above Play) | Arm/disarm REC AUTO **without** switching SAMPLE↔SEQ — stays on the current page. While clip plays, K1–K3 writes automation on the playhead step. |
+| **RECORD** (above Play) | Arm/disarm REC AUTO **without** switching SAMPLE↔SEQ — stays on the current page. While clip plays, K1–K3 writes continuous automation (not step-snapped). Held values stick across steps while latched. |
 | Params | Start / end / loop point, amp A/D/S/R, semi/fine/oct, filter cut/reso/depth, filt env A/D/S. |
 | **Erase + turn knob** | Clears that param across the focused pad lane. Brief white flash at the top of the graphic: `automation cleared for <param>` (~½s, does not obscure the view). |
-| Playback | Step locks push live into sounding voices — no retrigger/choke. |
+| Playback | Continuous params glide between adjacent locks; discrete (type / chop / oct / vel) stay stepped. Live push into sounding voices — no retrigger/choke. |
 | Isolation | One recorded knob = one param only. Sibling lanes never latch cutoff (or other params). |
 
 ## SEQ
@@ -100,7 +100,7 @@ Root = SD **`Sample Library`** (capital S, space, Library) — not empty `Sample
 
 ## Project (Shift+Pad 16)
 
-**New project** starts blank. Every pad has no notes, no sample, and the fresh-pad defaults: sample loop one-shot, amp ADSR, filter and pitch env off, tune at zero, mix at the default level, inserts off. The previous pad’s sequence, sample, FX, tune, filter, and mix are cleared. Boot still loads the two demo pads; New Project does not put those back.
+**Cold start** and **New project** are both blank. Every pad has no notes, no sample, and the fresh-pad defaults: sample loop one-shot, amp ADSR, filter and pitch env off, tune at zero, mix at the default level, inserts off. No demo pads or sequences are loaded — use Sample Select (or the host `load-demo` tool) to put audio on a pad.
 
 **Save** does not write a file by itself.
 
