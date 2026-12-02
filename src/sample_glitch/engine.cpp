@@ -844,6 +844,13 @@ void Engine::enter_sample_mode() {
 void Engine::enter_seq_mode() {
     primary.store(uint8_t(PrimaryMode::Seq));
     page.store(uint8_t(PadPage::Sequencer));
+    // Drop Chop overlay when entering SEQ so Chop LED / in_chop_mode cannot
+    // linger and steal pad/wheel UX. In-pad chops stay for AutoChop P-locks.
+    if (SampleSub(sample_sub.load()) == SampleSub::Chop) {
+        focus().chop_lazy_armed = false;
+        focus().chop_selected = -1;
+        sample_sub.store(uint8_t(soft_column_current(soft_active_col.load() % 3u)));
+    }
     clamp_seq_cursor();
     follow_seq_view();
     set_status("SEQ — wheel scroll+press enter notes · each pad own lane");
@@ -1809,6 +1816,7 @@ void Engine::toggle_step_at_cursor() {
 void Engine::seq_wheel_click(bool shift_held) {
     // Click adds/toggles the note at the hover step, including while Shift is
     // held, so the note can be dropped and its lock set without releasing Shift.
+    // Independent of lock_param — AutoChop must not block note entry (Ash).
     // Shift+wheel still scrolls; Shift+K1/K2/K3 stay param / value / rotate.
     if (shift_held)
         arm_lock_step_at_cursor();

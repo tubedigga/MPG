@@ -101,11 +101,16 @@ void SampleGlitchApp::handle_wheel_press() {
         engine_.assign_pad_fx_from_catalog();
         return;
     }
-    // Ash: wheel press toggles the note, including while Shift is held,
-    // so a note can be dropped and its lock set without releasing Shift.
-    // Shift+wheel still scrolls; Shift+K1/K2/K3 stay param / value / rotate.
+    // SEQ first — always. Lock param (incl. AutoChop) must never eat wheel-click;
+    // Shift+click still toggles notes so a lock can be set without releasing Shift
+    // (Ash PR #25). Chop overlay / sample_sub Chop are irrelevant here.
     if (engine_.in_seq_mode() || sg::PadPage(engine_.page.load()) == sg::PadPage::Sequencer) {
         engine_.seq_wheel_click(engine_.shift.load());
+        return;
+    }
+    // Not SEQ: Chop mode does not use wheel click for slice select (pads do).
+    if (engine_.in_chop_mode()) {
+        engine_.set_status("CHOP — press pad to select slice");
         return;
     }
     engine_.set_status("wheel press — enter notes on SEQ");
@@ -1804,12 +1809,20 @@ void SampleGlitchApp::draw_seq_mode(juce::Graphics& g) {
         const bool has_this_lock = st.has_auto(lock_ap);
         juce::Colour fill = in_br ? juce::Colour(0xff1a1a1a) : juce::Colour(0xff0a0a0a);
         int bar_h = on ? slot_h : 4;
-        // Lock curves stay drawn on notes without Shift (Ash). Shift only edits.
+        // Lock curves stay drawn without Shift (Ash). Shift only edits.
+        // Always reflect note on/off — AutoChop (and any lock) must not hide
+        // wheel-click toggles behind a lock-coloured bar (Ash PR #25).
         if (has_this_lock) {
             const float unit = sg::auto_param_to_unit(
                 lock_ap, sg::seq_step_auto_value(st, lock_ap, pad.voice));
             bar_h = std::max(3, int(float(slot_h) * std::clamp(unit, 0.05f, 1.f)));
-            fill = lock_col;
+            if (on) fill = lock_col;
+            else {
+                // Empty step with a lock value (K2/shape on empty): ghost the bar
+                // so wheel-click adding/removing the note stays obvious.
+                bar_h = std::max(3, bar_h / 3);
+                fill = lock_col.withMultipliedAlpha(in_br ? 0.28f : 0.16f);
+            }
         } else if (shift_locks) {
             const float unit = sg::auto_param_to_unit(
                 lock_ap, sg::seq_step_auto_value(st, lock_ap, pad.voice));

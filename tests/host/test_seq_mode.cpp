@@ -104,6 +104,36 @@ int main() {
         sh.seq_wheel_click(false);
         assert(sh.focus().clip.steps[5].on);
         assert(sh.lock_step.load() == 3); // bare click does not re-arm
+
+        // AutoChop as lock param must not eat wheel-click (Ash PR #25).
+        sh.lock_param.store(uint8_t(sg::AutoChop));
+        assert(sh.current_lock_param() == sg::AutoChop);
+        sh.focus().load(std::make_shared<sg::LoadedSample>(sg::synth_demo("kick")));
+        sh.equal_chop_split(8);
+        sh.seq_cursor.store(6);
+        sh.focus().clip.steps[6] = {};
+        sh.focus().clip.steps[6].set_auto(sg::AutoChop, 3.f); // lock on empty step
+        assert(!sh.focus().clip.steps[6].on);
+        sh.seq_wheel_click(true); // Shift+click
+        assert(sh.focus().clip.steps[6].on);
+        assert(sh.focus().clip.steps[6].has_auto(sg::AutoChop));
+        sh.seq_wheel_click(true); // remove
+        assert(!sh.focus().clip.steps[6].on);
+        assert(sh.focus().clip.steps[6].has_auto(sg::AutoChop)); // lock stays
+        sh.seq_wheel_click(false); // bare click still toggles with AutoChop selected
+        assert(sh.focus().clip.steps[6].on);
+        // Entering SEQ clears Chop overlay so Chop LED / mode cannot linger.
+        sh.enter_sample_mode();
+        sh.enter_chop_page();
+        assert(sh.in_chop_mode());
+        sh.enter_seq_mode();
+        assert(sh.in_seq_mode());
+        assert(!sh.in_chop_mode());
+        sh.lock_param.store(uint8_t(sg::AutoChop));
+        sh.seq_cursor.store(7);
+        sh.focus().clip.steps[7] = {};
+        sh.seq_wheel_click(false);
+        assert(sh.focus().clip.steps[7].on);
     }
 
     // Erase+Seq clear lane (Erase alone must not clear steps — no erase-step API).
