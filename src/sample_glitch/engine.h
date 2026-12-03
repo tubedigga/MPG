@@ -265,6 +265,13 @@ public:
     void equal_chop_split(unsigned n);
     // Chop-page K1/K2: edit selected slice start/end (not whole-sample trim).
     void set_chop_edge(bool edit_end, float pos01);
+    // Chop mode Erase+pad: delete that pad's chop marker only (sample stays).
+    void erase_chop_for_pad(int pad_index);
+    // Soft B3 in Chop: clear all chop markers on the focused pad (sample stays).
+    void clear_all_chops();
+    // Soft B1/B2 in Chop: equal-split ladder 2↔4↔8↔16.
+    void chop_equal_double();
+    void chop_equal_halve();
     void enter_envs_page();
     void enter_filter_page();
     void enter_pad_fx_page(); // Pad FX button — insert editor (toggle)

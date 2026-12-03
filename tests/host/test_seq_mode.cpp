@@ -2014,7 +2014,14 @@ int main() {
 
         auto& pad = np->focus();
         // New Project leaves the pad empty. Chop checks need a sample of their own.
-        pad.load(std::make_shared<sg::LoadedSample>(sg::synth_demo("kick")));
+        // Long tone so lazy consecutive pad stamps can advance the playhead.
+        {
+            auto tone = std::make_shared<sg::LoadedSample>();
+            tone->name = "chop-tone";
+            tone->sample_rate = 44100;
+            tone->mono.assign(44100, 0.35f); // 1s
+            pad.load(tone);
+        }
         assert(pad.has_sample());
         np->equal_chop_split(4);
         assert(pad.chop_count == 4);
@@ -2041,34 +2048,86 @@ int main() {
         np->equal_chop_split(2);
         assert(pad.chop_count == 2);
 
-        // Lazy chop: first pad arms + owns slice 1; further pad drops at playhead.
+        // Lazy chop: consecutive pad presses place markers in real time (Ash).
         pad.clear_chops();
+        pad.voice.start = 0.1f;
+        pad.voice.end = 0.9f; // trim must survive lazy + select (marker isolation)
+        const float keep_start = pad.voice.start;
+        const float keep_end = pad.voice.end;
         np->enter_chop_page();
         assert(np->in_chop_mode());
         np->chop_pad_press(0);
         assert(pad.chop_lazy_armed);
         assert(pad.chop_count >= 1);
         assert(pad.slice_for_pad(0) == 0);
-        if (pad.voices[sg::k_clip_voices].active()) {
-            assert(pad.add_chop_at(0.33f, 2) >= 0);
-            assert(pad.chop_count >= 2);
-            assert(pad.slice_for_pad(2) >= 0);
-        }
+        assert(std::fabs(pad.voice.start - keep_start) < 1e-4f);
+        assert(std::fabs(pad.voice.end - keep_end) < 1e-4f);
+        assert(pad.voices[sg::k_clip_voices].active());
+        // Advance the lazy scrub playhead, then stamp pad 3 at the live position.
+        (void)render_peak(*np, 6000);
+        assert(pad.voices[sg::k_clip_voices].active());
+        const float live_pos = pad.voices[sg::k_clip_voices].norm_pos();
+        assert(live_pos > 0.02f);
+        np->chop_pad_press(2);
+        assert(pad.chop_count >= 2);
+        assert(pad.slice_for_pad(2) >= 0);
+        assert(std::fabs(pad.chops[unsigned(pad.slice_for_pad(2))] - live_pos) < 0.05f);
+        assert(std::fabs(pad.voice.start - keep_start) < 1e-4f);
+        assert(std::fabs(pad.voice.end - keep_end) < 1e-4f);
+
         // After chops exist, pad press selects/plays that slice (not one-pad only).
         pad.chop_lazy_armed = false;
-        for (auto& v : pad.voices) v.force_stop();
+        for (unsigned i = sg::k_clip_voices; i < sg::k_max_voices; ++i)
+            pad.voices[i].force_stop();
         np->chop_pad_press(0);
         assert(pad.chop_selected == 0);
         assert(pad.voices[sg::k_clip_voices].active());
         float sa = 0.f, sb = 0.f;
         assert(pad.chop_bounds(0, sa, sb));
-        assert(sb <= 0.34f + 1e-3f); // bounded — not through rest of sample
+        assert(sb <= live_pos + 0.06f); // bounded — not through rest of sample
+        // Select must not rewrite pad trim (Ash: markers are just markers).
+        assert(std::fabs(pad.voice.start - keep_start) < 1e-4f);
+        assert(std::fabs(pad.voice.end - keep_end) < 1e-4f);
+
+        // Chop Erase+pad removes that slice only — sample stays.
+        assert(pad.has_sample());
+        const unsigned before_erase = pad.chop_count;
+        np->erase_chop_for_pad(2);
+        assert(pad.has_sample());
+        assert(pad.chop_count == before_erase - 1);
+        assert(pad.slice_for_pad(2) < 0);
+        assert(std::fabs(pad.voice.start - keep_start) < 1e-4f);
+
+        // Soft B1/B2/B3: x2 / /2 / clear-all (never sample).
+        assert(np->in_chop_mode());
+        np->equal_chop_split(2);
+        np->chop_equal_double();
+        assert(pad.chop_count == 4);
+        np->chop_equal_double();
+        assert(pad.chop_count == 8);
+        np->chop_equal_halve();
+        assert(pad.chop_count == 4);
+        pad.clip.ensure_length(8);
+        pad.clip.steps[1].on = true;
+        pad.clip.steps[1].set_auto(sg::AutoChop, 2.f);
+        np->clear_all_chops();
+        assert(pad.chop_count == 0);
+        assert(pad.has_sample());
+        assert(!pad.clip.steps[1].has_auto(sg::AutoChop));
+        assert(std::fabs(pad.voice.start - keep_start) < 1e-4f);
+        assert(std::fabs(pad.voice.end - keep_end) < 1e-4f);
+
+        // Re-seed chops for leave-Chop / AutoChop checks below.
+        np->equal_chop_split(4);
+        assert(pad.chop_count == 4);
 
         // Leaving Chop clears overlay selection; chops remain for P-locks / re-entry.
         np->enter_chop_page();
         assert(!np->in_chop_mode());
-        assert(pad.chop_count >= 2);
+        assert(pad.chop_count == 4);
         assert(pad.chop_selected < 0);
+        assert(std::fabs(pad.voice.start - keep_start) < 1e-4f);
+        assert(std::fabs(pad.voice.end - keep_end) < 1e-4f);
 
         assert(std::string(sg::auto_param_lock_label(sg::AutoChop)) == "chop #");
         pad.clip.ensure_length(8);
@@ -2080,6 +2139,54 @@ int main() {
         np->pads[0].clip.steps[0].on = true;
         float peak = render_peak(*np, 2048);
         assert(std::isfinite(peak));
+    }
+
+    // Marker isolation: chops must not change already-sequenced full-sample playback.
+    {
+        Engine iso;
+        iso.audio_opened(44100);
+        auto tone = std::make_shared<sg::LoadedSample>();
+        tone->name = "iso";
+        tone->sample_rate = 44100;
+        tone->mono.assign(44100, 0.35f);
+        auto& pad = iso.focus();
+        pad.load(tone);
+        pad.voice.start = 0.f;
+        pad.voice.end = 1.f;
+        pad.clip.ensure_length(8);
+        pad.clip.steps[0].on = true; // no AutoChop — full sample
+        pad.clip.playing = true;
+        iso.clock.set_running(true);
+        pad.trigger_clip(1.f, 44100, &pad.clip.steps[0]);
+        assert(pad.voices[0].active());
+        // Add equal chops + edit edges while clip runs — trim + clip voice stay full.
+        iso.enter_chop_page();
+        iso.equal_chop_split(8);
+        iso.set_chop_edge(false, 0.2f);
+        assert(std::fabs(pad.voice.start) < 1e-4f);
+        assert(std::fabs(pad.voice.end - 1.f) < 1e-4f);
+        (void)render_peak(iso, 2048);
+        assert(pad.voices[0].active());
+        // Editing chop points updates AutoChop-locked notes.
+        pad.clip.steps[1].on = true;
+        pad.clip.steps[1].set_auto(sg::AutoChop, 1.f);
+        float a = 0.f, b = 0.f;
+        assert(pad.chop_bounds(1, a, b));
+        sg::VoiceParams locked = pad.voice;
+        pad.apply_chop_lock(locked, &pad.clip.steps[1]);
+        assert(std::fabs(locked.start - a) < 1e-4f);
+        assert(std::fabs(locked.end - b) < 1e-4f);
+        // Nudge slice 1 start within neighbors; AutoChop bounds must follow.
+        pad.chop_selected = 1;
+        iso.set_chop_edge(false, 0.2f); // between slice0@0 and slice2@0.25
+        float a2 = 0.f, b2 = 0.f;
+        assert(pad.chop_bounds(1, a2, b2));
+        assert(std::fabs(a2 - 0.2f) < 1e-3f);
+        locked = pad.voice;
+        pad.apply_chop_lock(locked, &pad.clip.steps[1]);
+        assert(std::fabs(locked.start - a2) < 1e-4f);
+        assert(std::fabs(pad.voice.start) < 1e-4f); // still full-sample trim
+        assert(std::fabs(pad.voice.end - 1.f) < 1e-4f);
     }
 
     // AutoChop end bounds: slice N must stop at next chop (Ash: chop 12/16 played rest).
