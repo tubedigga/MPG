@@ -967,7 +967,7 @@ void Engine::apply_sample_shift_soft(unsigned soft_index) {
         normalize_trim_region();
         return;
     }
-    // B3: no Shift secondary.
+    // B3: no Shift secondary — Filter soft label/behavior unchanged.
 }
 
 void Engine::normalize_trim_region() {
@@ -1000,7 +1000,7 @@ void Engine::normalize_trim_region() {
     p.store_sample(edited);
     p.ram_edited = true;
     p.sync_edit_to_voice();
-    set_status("normalized start–end (RAM)");
+    flash_confirm("Normalized");
 }
 
 void Engine::trim_sample_to_region() {
@@ -1412,6 +1412,14 @@ void Engine::cycle_sample_loop(int pad_index) {
     // Live param push only — no note_on / choke / amp or launch latch.
     live_push_pad(pad_index);
     set_status(loop_mode_name(v.loop_mode));
+}
+
+void Engine::toggle_sample_reverse(int pad_index) {
+    // Stock Shift+Loop = reverse. SAMPLE only — SEQ Shift+Loop is brace jump (Ash).
+    auto& p = pad(pad_index);
+    p.voice.reverse = !p.voice.reverse;
+    live_push_pad(pad_index);
+    flash_confirm(p.voice.reverse ? "Reverse ON" : "Reverse OFF");
 }
 
 void Engine::toggle_auto_record() {
@@ -2393,6 +2401,7 @@ bool Engine::write_project_file() {
         out << "name " << (sample ? sample->name : "") << "\n";
         out << "launch " << int(p.launch_mode) << "\n";
         out << "loop " << int(p.voice.loop_mode) << "\n";
+        out << "reverse " << (p.voice.reverse ? 1 : 0) << "\n";
         out << "start " << p.voice.start << " end " << p.voice.end << "\n";
         out << "pitch " << p.voice.transpose_semitones << " " << p.voice.fine_cents << " "
             << p.voice.octave << "\n";
@@ -2481,6 +2490,10 @@ bool Engine::load_project() {
             int v = 0;
             in >> v;
             pads[size_t(cur)].voice.loop_mode = clamp_loop_mode(v); // drop legacy Wrap/Scrub
+        } else if (key == "reverse") {
+            int v = 0;
+            in >> v;
+            pads[size_t(cur)].voice.reverse = (v != 0);
         } else if (key == "start") {
             float s = 0, e = 1;
             std::string end_key;

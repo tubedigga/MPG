@@ -414,11 +414,15 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         else engine_.clock.cycle_global_quant(-1);
         break;
     case B::Loop:
-        // SEQ Shift+Loop = jump zoom view onto brace (Ash). Loop alone stays free
-        // for sample loop; SAMPLE Shift+Loop still cycles loop — never change that.
+        // SEQ Shift+Loop = jump zoom onto brace (Ash). SAMPLE Shift+Loop = reverse
+        // (stock; unclaimed on SAMPLE — Loop alone still cycles One-shot/Fwd/Ping).
         // Pad play mode (ONE SHOT / NOTE ON) is Shift+Chop — not LOOP.
         if (shift && engine_.in_seq_mode()) {
             engine_.reveal_seq_brace();
+            break;
+        }
+        if (shift) {
+            engine_.toggle_sample_reverse(engine_.focused.load());
             break;
         }
         engine_.cycle_sample_loop(engine_.focused.load());
@@ -774,8 +778,9 @@ void SampleGlitchApp::handle_control(SurfaceControl control, const SurfaceInput&
         }
         if (page == sg::PadPage::Envs) {
             if (control == SurfaceControl::K1) {
-                // Shift+K1 cycles amp shape (ADSR / loopAD / loopFull) — glitch secondary.
-                voice.amp_mode = sg::AmpEnvMode((uint8_t(voice.amp_mode) + 1) % 3);
+                // Shift+K1 = discrete amp shape across full encoder travel (Ash).
+                // Absolute map like Pitch Env Drop/Loop/Off — not incremental cycle.
+                voice.amp_mode = sg::amp_mode_from_unit(t);
                 push_live();
                 engine_.set_status(std::string("Amp ") + sg::amp_mode_name(voice.amp_mode));
                 return;
@@ -1361,8 +1366,8 @@ void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const 
 }
 
 void SampleGlitchApp::draw_sample_column_chips(juce::Graphics& g) {
-    // Soft chips = real page names always. Never swap to LpLock/Launch/FiltEnv or
-    // any other Shift labels on SAMPLE pages (Ash) — Shift+B1 Loop Lock is status-only.
+    // Soft chips = page names. Hold Shift: momentary Loop Lock / Normalize under
+    // B1/B2 (real secondaries). Filter (B3) stays unchanged — leave Filter alone.
     const int active_col = int(engine_.soft_active_col.load() % 3u);
     if (sg::SampleSub(engine_.sample_sub.load()) == sg::SampleSub::Chop) {
         // Chop softs: step equal 2..16 down/up; B3 presets 8 / Shift+16.
@@ -1373,6 +1378,13 @@ void SampleGlitchApp::draw_sample_column_chips(juce::Graphics& g) {
     sg::format_sample_column_chip(c0, sizeof(c0), 0, engine_.soft_col0.load());
     sg::format_sample_column_chip(c1, sizeof(c1), 1, engine_.soft_col1.load());
     sg::format_sample_column_chip(c2, sizeof(c2), 2, engine_.soft_col2.load());
+    if (engine_.shift.load()) {
+        // Momentary while Shift held — reflect Loop Lock state; Normalize label.
+        std::snprintf(c0, sizeof(c0), "LpLock\n%s",
+                      engine_.loop_lock.load() ? "ON" : "OFF");
+        std::snprintf(c1, sizeof(c1), "NORM\n");
+        // c2 (Filter / FiltEnv) left as page chip — Ash: do not change Filter.
+    }
     draw_soft_labels(g, c0, c1, c2, active_col);
 }
 

@@ -42,6 +42,13 @@ inline const char* amp_mode_name(AmpEnvMode m) {
     return "?";
 }
 
+// Absolute encoder 0..1 → discrete amp shape (ADSR / ENV LOOP AD / ENV LOOP).
+// Same detent style as Pitch Env Drop/Loop/Off — not incremental cycle (Ash).
+inline AmpEnvMode amp_mode_from_unit(float t01) {
+    const int sel = std::clamp(int(std::clamp(t01, 0.f, 1.f) * 2.999f), 0, 2);
+    return AmpEnvMode(sel);
+}
+
 inline const char* filter_mode_name(FilterEnvMode m) {
     switch (m) {
     case FilterEnvMode::Off: return "off";
