@@ -948,7 +948,8 @@ struct PadCell {
     VoiceParams voice {};
     ClipLane clip {};
     LaunchMode launch_mode = LaunchMode::Toggle; // SEQ clip launch (Toggle=clip)
-    // SAMPLE play (stock): one-shot default; Shift+Chop → note-on (gate while held).
+    // SAMPLE play (stock): one-shot default; Shift+Chop → NOTE ON
+    // (pad: gate while held; seq: gate for one step / note length).
     bool sample_note_on = false;
     bool use_global_quant = true;
     LaunchQuant launch_quant = LaunchQuant::Step16th;
@@ -1170,6 +1171,11 @@ struct PadCell {
 
     void release_clip_voices() {
         for (unsigned i = 0; i < k_clip_voices; ++i) voices[i].force_stop();
+    }
+
+    // NOTE ON seq: release at note length (amp release), not hard-stop.
+    void gate_off_clip_voices() {
+        for (unsigned i = 0; i < k_clip_voices; ++i) voices[i].note_off();
     }
 
     void release_audit_voices() {

@@ -633,6 +633,11 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
                         if (st.has_auto(AutoFiltSus)) hit.filter_sustain = smoothed.filter_sustain;
                         p.trigger_clip(hit.velocity, sr, &hit);
                         apply_smooth_insert_locks(p, lane, ls, brace, pos);
+                    } else if (p.sample_note_on) {
+                        // NOTE ON: plotted note length is one step — gate off when
+                        // the playhead leaves the hit for an empty step. ONE SHOT
+                        // leaves the voice alone (sample loop / amp run their course).
+                        p.gate_off_clip_voices();
                     }
                     // Automation-only steps: buffer-rate smooth push above covers them.
                 }
