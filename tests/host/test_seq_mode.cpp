@@ -299,6 +299,57 @@ int main() {
         assert(!p.voices[sg::k_clip_voices].active());
     }
 
+    // SEQ + NOTE ON: a plotted note gates for one step then releases.
+    // ONE SHOT seq leaves a Forward+sustain voice sounding past the step.
+    {
+        Engine seq_gate;
+        seq_gate.audio_opened(44100);
+        load_demos(seq_gate);
+        seq_gate.clock.set_tempo(120.f); // 16th = 5512.5 samples @ 44.1k
+        seq_gate.clock.set_global_quant(sg::LaunchQuant::Immediate);
+        seq_gate.clock.reset();
+        seq_gate.clock.set_running(true);
+        auto& p = seq_gate.pads[0];
+        p.voice.loop_mode = sg::LoopMode::Forward;
+        p.voice.amp_mode = sg::AmpEnvMode::Adsr;
+        p.voice.amp_attack_ms = 1.f;
+        p.voice.amp_decay_ms = 10.f;
+        p.voice.amp_sustain = 1.f;
+        p.voice.amp_release_ms = 20.f;
+        p.voice.start = 0.f;
+        p.voice.end = 1.f;
+        p.sync_edit_to_voice();
+        p.clip.ensure_length(16);
+        p.clip.loop_start = 0;
+        p.clip.loop_end = 15;
+        p.clip.clamp_brace();
+        for (unsigned s = 0; s < 16; ++s) p.clip.steps[s] = {};
+        p.clip.steps[0].on = true; // one plotted note, then empty steps
+        p.clip.steps[0].velocity = 1.f;
+
+        // ONE SHOT: still audible well after leaving step 0.
+        p.sample_note_on = false;
+        p.clip.playing = true;
+        p.clip_want_on = true;
+        p.clip.last_tick_step = -1;
+        assert(render_peak(seq_gate, 3000) > 1e-4f); // inside step 0
+        assert(render_peak(seq_gate, 4000) > 1e-4f); // into empty steps
+        assert(p.voices[0].active());
+        for (auto& v : p.voices) v.force_stop();
+        p.clip.playing = false;
+        p.clip.last_tick_step = -1;
+        seq_gate.clock.reset();
+
+        // NOTE ON: audible on the hit, silent after step length + amp release.
+        p.sample_note_on = true;
+        p.clip.playing = true;
+        p.clip_want_on = true;
+        assert(render_peak(seq_gate, 3000) > 1e-4f); // inside gated step
+        (void)render_peak(seq_gate, 4000); // leave step 0 + cover ~20ms release
+        assert(render_peak(seq_gate, 4410) < 1e-4f);
+        assert(!p.voices[0].active());
+    }
+
     // SEQ: pad_press launches clip only (immediate quant for test).
     // Hold SEQ + pad uses select_pad — focuses without start/stop (Ash).
     // Stop→Play resumes launched pads; unlaunched stay off (Ash).
