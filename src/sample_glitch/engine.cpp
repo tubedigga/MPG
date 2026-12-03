@@ -1086,8 +1086,13 @@ void Engine::apply_lock_shape_to_brace() {
     unsigned periods = std::max(uint8_t(1), lock_shape_res.load());
     if (shape == LockShape::ZigZag2) periods = std::max(2u, periods * 2u);
 
-    // Simple LCG for Random — re-roll each apply.
+    // Simple LCG for Random — reseed every apply so each select / regenerate
+    // yields a new pattern (was fixed from periods+param only → same forever).
     uint32_t rng = 0xA5u ^ (periods * 0x9E37u) ^ unsigned(ap) * 17u;
+    if (shape == LockShape::Random) {
+        const uint32_t salt = lock_rand_seed.fetch_add(0x9E3779B9u, std::memory_order_relaxed);
+        rng ^= salt ? salt : 1u;
+    }
     auto rnd01 = [&]() {
         rng = rng * 1664525u + 1013904223u;
         return float((rng >> 8) & 0xffffu) / 65535.f;

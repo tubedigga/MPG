@@ -108,6 +108,8 @@ public:
     // Soft B1–B3: lock shapes over brace (not Brace/Zoom/Lock tools).
     std::atomic<uint8_t> lock_shape {uint8_t(LockShape::RampUp)};
     std::atomic<uint8_t> lock_shape_res {1}; // B2 ×2 / B3 ÷2 (min 1)
+    // Advances on each Random shape apply so re-select / ×2 / ÷2 get a new pattern.
+    std::atomic<uint32_t> lock_rand_seed {1};
     // Soft tool restored when Shift released (Ash: back to brace / note scroll).
     std::atomic<uint8_t> seq_sub_before_shift {uint8_t(SeqSub::Brace)};
     // Per-pad peak for Mix VU (0..1), updated on audio thread.

@@ -932,6 +932,33 @@ int main() {
         assert(aut.lock_shape_res.load() == 2);
         aut.apply_seq_soft(2); // ÷2
         assert(aut.lock_shape_res.load() == 1);
+        // Random must reseed each apply — not one baked-in curve (Ash).
+        aut.lock_shape.store(uint8_t(sg::LockShape::ZigZag2));
+        aut.lock_shape_res.store(1);
+        aut.apply_seq_soft(0); // → Random + apply
+        assert(aut.current_lock_shape() == sg::LockShape::Random);
+        float rand_a[8];
+        for (unsigned i = 0; i < 8; ++i)
+            rand_a[i] = aut.focus().clip.steps[i].start;
+        aut.apply_lock_shape_to_brace(); // regenerate while still on Random
+        bool differed = false;
+        for (unsigned i = 0; i < 8; ++i) {
+            if (std::fabs(aut.focus().clip.steps[i].start - rand_a[i]) > 1e-6f) {
+                differed = true;
+                break;
+            }
+        }
+        assert(differed);
+        // Ramp shapes stay deterministic across applies.
+        aut.lock_shape.store(uint8_t(sg::LockShape::RampUp));
+        aut.apply_lock_shape_to_brace();
+        float ramp_a[8];
+        for (unsigned i = 0; i < 8; ++i)
+            ramp_a[i] = aut.focus().clip.steps[i].start;
+        aut.apply_lock_shape_to_brace();
+        for (unsigned i = 0; i < 8; ++i)
+            assert(std::fabs(aut.focus().clip.steps[i].start - ramp_a[i]) < 1e-6f);
+        assert(ramp_a[0] < ramp_a[7]);
         // Manual Shift+wheel still edits after shape.
         aut.seq_cursor.store(3);
         const float before = aut.focus().clip.steps[3].start;
