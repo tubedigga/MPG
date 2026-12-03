@@ -231,6 +231,8 @@ public:
     void cycle_launch_mode(int pad);
     // Sample playback loop (OneShot→Forward→PingPong). Loop point = return when looping.
     void cycle_sample_loop(int pad);
+    // SAMPLE Shift+Loop — stock reverse toggle (SEQ Shift+Loop stays brace jump).
+    void toggle_sample_reverse(int pad);
 
     // Primary SAMPLE / SEQ modes — never stop clips.
     void enter_sample_mode();

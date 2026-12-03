@@ -18,7 +18,8 @@ Host tests: `make -C tests/host`
 | --- | --- | --- |
 | **Launch** | Shift+Chop | ONE SHOT vs NOTE ON. SAMPLE: gate while pad held. SEQ: gate for one step (note length), then amp release. Mid-screen confirm toast (~1s). Never mutates sample loop or amp shape. |
 | **Sample loop** | Loop button | **One-shot → Forward → Ping-pong** only (Wrap/Scrub removed). New pads / new project default **One-shot**; loop only if a saved project set it. |
-| **Env loop** | Amp Shift+K1 | ADSR / ENV LOOP AD / ENV LOOP using real A/D/S/R. New pads / new project default **ADSR** (not env-loop). |
+| **Reverse** | SAMPLE Shift+Loop | Toggle playback reverse (`Reverse ON` / `OFF` toast). SEQ Shift+Loop stays brace jump. |
+| **Env loop** | Amp Shift+K1 | Discrete ADSR / ENV LOOP AD / ENV LOOP across full encoder travel (like Pitch Env Drop/Loop/Off). New pads / new project default **ADSR**. |
 
 ### Sample loop modes
 
@@ -59,7 +60,7 @@ Independent loop point (Trim K3 / blue) is the default return whenever looping �
 | **Shift + K2** | Write that lock’s value on the hover step (K2 label shows the value). |
 | **K1–K3** | Brace start / brace end / zoom. While Shift: K1=PARAM SELECT, K2=value, K3=**ROTATE**. |
 | **Shift + K3** | **ROTATE** notes+locks inside brace (left=earlier, right=later, one step/detent). Release → Zoom. |
-| **Shift + Loop** | Jump zoomed view onto brace start–end (wheel can scroll off). Loop alone / SAMPLE Loop unchanged. |
+| **Shift + Loop** | Jump zoomed view onto brace start–end (wheel can scroll off). SAMPLE Shift+Loop = reverse; Loop alone cycles sample loop. |
 | Release Shift | Brace labels return. Accidental Sample Select during Shift is blocked / leaves browser. |
 | Soft **B1** | Cycle lock **shape** over the brace (ramp up → ramp down → ×2 zigzag → random) for the current lock param. |
 | Soft **B2 / B3** | **Double / half** shape resolution, then re-apply over the brace. |
@@ -118,4 +119,4 @@ Files land in `MPG/projects/<name>.txt`.
 
 ## Layout (~2″)
 
-Soft chips → waveform → mid status/graph → large knob values. **FUI:** bright white on black (`docs/ui-refs/`); red/orange only for record, alerts, FX highlight. **Trim**: larger wave + **single** current loop mode; **Shift+K1/K2** = zoom start/end (no zoom-level knob; keep zoomed marker on-screen); **Shift+B2** = normalize start–end; **Shift+Pad13** = trim to start–end in RAM (library file safe; project save writes copy). **Chop**: stock-like — pad1 plays, further pads drop chops (max 16); soft EQ 2/4/8, Shift+B3 or K3 = 16. SEQ lock **chop #** picks slice per step. **Mix**: shrunk wave + mixer/VU. **Tune (B2):** SEM/FIN/OCT; **Shift** = pitch-env amount / ms / mode. **Filter (B3):** CUT/RES/TYPE; **FiltEnv** A/D/shape, Shift S/R/depth. **Pad FX:** hold + pad selects that pad’s FX without launch; Slots knobs no-op (never brace); Params labels always on; catalog hover orange. **SEQ:** lock curves stay on notes without Shift; velocity + chop # are lock params; Shift+K1/K2 = param/value (PARAM SELECT labels); Shift+/- = undo/redo. **Focused pad LED** clearly bright; unfocused pads dim. **Mute LED** only while held.
+Soft chips → waveform → mid status/graph → large knob values. **FUI:** bright white on black (`docs/ui-refs/`); red/orange only for record, alerts, FX highlight. **Trim**: larger wave + **single** current loop mode; **Shift+K1/K2** = zoom start/end (no zoom-level knob; keep zoomed marker on-screen); hold **Shift** soft labels: B1 **LpLock ON/OFF**, B2 **NORM** (normalize + toast), B3 Filter unchanged; **Shift+B1** = Loop Lock; **Shift+B2** = normalize start–end; **Shift+Pad13** = trim to start–end in RAM (library file safe; project save writes copy). **Chop**: stock-like — pad1 plays, further pads drop chops (max 16); soft EQ 2/4/8, Shift+B3 or K3 = 16. SEQ lock **chop #** picks slice per step. **Mix**: shrunk wave + mixer/VU. **Tune (B2):** SEM/FIN/OCT; **Shift** = pitch-env amount / ms / mode. **Filter (B3):** CUT/RES/TYPE; **FiltEnv** A/D/shape, Shift S/R/depth. **Pad FX:** hold + pad selects that pad’s FX without launch; Slots knobs no-op (never brace); Params labels always on; catalog hover orange. **SEQ:** lock curves stay on notes without Shift; velocity + chop # are lock params; Shift+K1/K2 = param/value (PARAM SELECT labels); Shift+/- = undo/redo. **Focused pad LED** clearly bright; unfocused pads dim. **Mute LED** only while held.

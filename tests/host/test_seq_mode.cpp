@@ -733,6 +733,16 @@ int main() {
         assert(std::string(sg::amp_mode_name(sg::AmpEnvMode::Adsr)) == "ADSR");
         assert(std::string(sg::amp_mode_name(sg::AmpEnvMode::LoopAd)) == "ENV LOOP AD");
         assert(std::string(sg::amp_mode_name(sg::AmpEnvMode::LoopFull)) == "ENV LOOP");
+        // Absolute encoder map → few detents (Pitch Env style), not incremental cycle.
+        assert(sg::amp_mode_from_unit(0.f) == sg::AmpEnvMode::Adsr);
+        assert(sg::amp_mode_from_unit(0.32f) == sg::AmpEnvMode::Adsr);
+        assert(sg::amp_mode_from_unit(0.34f) == sg::AmpEnvMode::LoopAd);
+        assert(sg::amp_mode_from_unit(0.66f) == sg::AmpEnvMode::LoopAd);
+        assert(sg::amp_mode_from_unit(0.67f) == sg::AmpEnvMode::LoopFull);
+        assert(sg::amp_mode_from_unit(1.f) == sg::AmpEnvMode::LoopFull);
+        // Tiny wobble inside a band must not flip mode.
+        assert(sg::amp_mode_from_unit(0.10f) == sg::amp_mode_from_unit(0.11f));
+        assert(sg::amp_mode_from_unit(0.50f) == sg::amp_mode_from_unit(0.51f));
     }
 
     // Sample loop / launch / env loop must stay independent (no cross-latch).
@@ -1938,6 +1948,7 @@ int main() {
         pad.voice.end = 0.6f;
         ed.normalize_trim_region();
         assert(pad.ram_edited);
+        assert(std::string(ed.confirm_text.data()) == "Normalized");
         auto mid = pad.sample_ptr();
         assert(mid && mid->mono.size() == before);
         float peak = 0.f;
@@ -3204,6 +3215,30 @@ int main() {
         assert(!p.clip.steps[0].has_auto(sg::AutoAmpDec));
         assert(p.clip.steps[0].has_auto(sg::AutoStart)); // pre-existing lock kept
         assert(live.undo_depth() == 1); // older unrelated frame still there
+    }
+
+    // SAMPLE Shift+Loop = reverse toggle; sample loop mode untouched (Ash).
+    {
+        Engine rev;
+        rev.audio_opened(44100);
+        load_demos(rev);
+        rev.enter_sample_mode();
+        auto& p = rev.focus();
+        p.voice.loop_mode = sg::LoopMode::Forward;
+        p.voice.reverse = false;
+        const auto loop_before = p.voice.loop_mode;
+        rev.toggle_sample_reverse(0);
+        assert(p.voice.reverse);
+        assert(p.voice.loop_mode == loop_before);
+        assert(std::string(rev.confirm_text.data()) == "Reverse ON");
+        rev.toggle_sample_reverse(0);
+        assert(!p.voice.reverse);
+        assert(p.voice.loop_mode == loop_before);
+        assert(std::string(rev.confirm_text.data()) == "Reverse OFF");
+        // Bare Loop still cycles sample loop independently.
+        rev.cycle_sample_loop(0);
+        assert(p.voice.loop_mode == sg::LoopMode::PingPong);
+        assert(!p.voice.reverse);
     }
 
     std::cout << "OK test_seq_mode\n";
