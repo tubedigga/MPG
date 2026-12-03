@@ -570,8 +570,10 @@ void Engine::render(float* interleaved_stereo, unsigned frames) {
                     : std::min(unsigned(std::max(0.f, pos)), brace - 1u);
                 p.apply_chop_lock(live, &lane.step_at(ls + i0));
             }
-            for (auto& v : p.voices) {
-                if (v.active()) v.live_params(live);
+            // Clip pool only — never push seq locks onto Chop/lazy audit voices
+            // (would kill real-time marker placement and slice audition).
+            for (unsigned vi = 0; vi < k_clip_voices; ++vi) {
+                if (p.voices[vi].active()) p.voices[vi].live_params(live);
             }
             apply_smooth_insert_locks(p, lane, ls, brace, pos);
         }
@@ -1160,7 +1162,7 @@ void Engine::enter_chop_page() {
     set_sample_sub(SampleSub::Chop);
     auto& p = focus();
     if (p.chop_count > 0 && p.chop_selected < 0) p.chop_selected = 0;
-    set_status("CHOP — pads=slices · lazy=first pad play · B1/B2/B3 · K3=2..16");
+    set_status("CHOP — pads=lazy/slices · B1=x2 B2=/2 B3=CLR · K3=2..16");
 }
 
 void Engine::equal_chop_split(unsigned n) {
@@ -1180,13 +1182,96 @@ void Engine::set_chop_edge(bool edit_end, float pos01) {
     if (p.chop_count == 0 || p.chop_selected < 0) return;
     ensure_undo_point(); // coalesce continuous K1/K2 moves
     p.nudge_chop_edge(unsigned(p.chop_selected), edit_end, pos01);
-    // Keep focused pad trim markers mirroring the selected slice for UI knobs.
-    float a = 0.f, b = 1.f;
-    p.chop_bounds(unsigned(p.chop_selected), a, b);
-    p.voice.start = a;
-    p.voice.end = b;
-    clamp_trim_markers(p.voice);
-    p.sync_edit_to_voice();
+    // Markers only — never rewrite pad.voice trim / live clip params (Ash).
+    // If the Chop audition voice is sounding this slice, update its window only.
+    if (p.voices[k_clip_voices].active()) {
+        VoiceParams params = p.voice;
+        p.apply_chop_bounds(params, unsigned(p.chop_selected),
+                            /*force_one_shot=*/params.loop_mode == LoopMode::OneShot);
+        p.voices[k_clip_voices].live_params(params);
+    }
+}
+
+void Engine::erase_chop_for_pad(int pad_index) {
+    // Chop mode Erase+pad: delete that pad's slice marker only — never the sample.
+    auto& p = focus();
+    if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
+    if (!p.has_sample()) {
+        set_status("chop: empty pad");
+        return;
+    }
+    const int idx = p.slice_for_pad(pad_index);
+    if (idx < 0) {
+        set_status(std::string("CHOP — pad") + std::to_string(pad_index + 1)
+                   + " has no chop");
+        return;
+    }
+    break_undo_coalesce();
+    push_undo("erase chop");
+    if (!p.remove_chop_for_pad(pad_index)) {
+        set_status("CHOP — erase failed");
+        return;
+    }
+    char line[48];
+    std::snprintf(line, sizeof(line), "chop erased · %u left", p.chop_count);
+    set_status(line);
+}
+
+void Engine::clear_all_chops() {
+    // Soft B3 in Chop — wipe markers only; sample + sequence stay (Ash).
+    auto& p = focus();
+    if (!p.has_sample()) {
+        set_status("chop: empty pad");
+        return;
+    }
+    if (p.chop_count == 0) {
+        set_status("CHOP — no chops");
+        return;
+    }
+    break_undo_coalesce();
+    push_undo("clear chops");
+    // Drop AutoChop locks so notes revert to full-sample playback.
+    const unsigned len = p.clip.safe_length();
+    for (unsigned s = 0; s < len; ++s)
+        p.clip.steps[s].clear_auto(AutoChop);
+    p.clear_chops();
+    set_status("CHOP — all chops cleared");
+}
+
+void Engine::chop_equal_double() {
+    // Soft B1: equal-slice ladder 2 → 4 → 8 → 16 (Ash).
+    auto& p = focus();
+    if (!p.has_sample()) {
+        set_status("chop: empty pad");
+        return;
+    }
+    const unsigned cur = p.chop_count;
+    unsigned n = 2;
+    if (cur >= 16) n = 16;
+    else if (cur >= 8) n = 16;
+    else if (cur >= 4) n = 8;
+    else if (cur >= 2) n = 4;
+    equal_chop_split(n);
+}
+
+void Engine::chop_equal_halve() {
+    // Soft B2: equal-slice ladder 16 → 8 → 4 → 2 (Ash).
+    auto& p = focus();
+    if (!p.has_sample()) {
+        set_status("chop: empty pad");
+        return;
+    }
+    const unsigned cur = p.chop_count;
+    if (cur < 2) {
+        set_status("CHOP — no chops to halve");
+        return;
+    }
+    unsigned n = 2;
+    if (cur > 8) n = 8;
+    else if (cur > 4) n = 4;
+    else if (cur > 2) n = 2;
+    else n = 2;
+    equal_chop_split(n);
 }
 
 void Engine::chop_pad_press(int pad_index) {
@@ -1194,6 +1279,7 @@ void Engine::chop_pad_press(int pad_index) {
     // - Lazy armed: pad press drops a marker at the playhead and owns that slice.
     // - Else if pad already owns a slice: select + audition that bounded slice.
     // - Else (no chops / fresh lazy): first pad starts playback as slice 1.
+    // Markers never rewrite pad.voice trim; clip voices keep playing (isolation).
     auto& p = focus();
     if (!p.has_sample()) {
         set_status("chop: empty pad");
@@ -1202,35 +1288,74 @@ void Engine::chop_pad_press(int pad_index) {
     if (pad_index < 0 || pad_index >= int(k_num_pads)) return;
     const unsigned sr = clock.sample_rate() ? clock.sample_rate() : 44100;
 
-    if (p.chop_lazy_armed) {
-        float pos = 0.f;
-        bool got = false;
-        for (auto& v : p.voices) {
-            if (v.active()) {
-                pos = v.norm_pos();
-                got = true;
-                break;
+    auto any_playhead = [&](float& pos_out) -> bool {
+        // Prefer clip voices (running sequence) so lazy can stamp without
+        // restarting an already-playing full sample.
+        for (unsigned i = 0; i < k_clip_voices; ++i) {
+            if (p.voices[i].active()) {
+                pos_out = p.voices[i].norm_pos();
+                return true;
             }
         }
+        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) {
+            if (p.voices[i].active()) {
+                pos_out = p.voices[i].norm_pos();
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto start_lazy_audit_play = [&]() {
+        VoiceParams play = p.voice;
+        // Full-file scrub for marker drops — never rewrite pad.voice trim.
+        play.start = 0.f;
+        play.end = 1.f;
+        play.loop_mode = LoopMode::OneShot;
+        play.amp_mode = AmpEnvMode::Adsr;
+        play.amp_sustain = 1.f;
+        play.amp_release_ms = 40.f;
+        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) p.voices[i].force_stop();
+        p.voices[k_clip_voices].note_on(p.sample_ptr(), play, 1.f, sr);
+    };
+
+    if (p.chop_lazy_armed) {
+        float pos = 0.f;
+        bool got = any_playhead(pos);
         if (!got) {
-            p.chop_lazy_armed = false;
-            set_status("CHOP — playback ended · pads play slices");
-            // Fall through to select/play if this pad already owns a slice.
-        } else {
-            break_undo_coalesce();
-            push_undo();
-            const int idx = p.add_chop_at(pos, pad_index);
-            if (idx < 0) {
+            // Playback ended mid-lazy: resume scrub from the last marker. This
+            // press restarts play only — next presses stamp as the playhead moves.
+            if (p.chop_count >= k_max_chops) {
+                p.chop_lazy_armed = false;
                 set_status("CHOP — max 16 slices");
                 return;
             }
-            p.chop_selected = idx;
-            char line[48];
-            std::snprintf(line, sizeof(line), "chop #%d → pad%d @ %.2f",
-                          idx + 1, pad_index + 1, double(pos));
-            set_status(line);
+            pos = p.chop_count > 0 ? p.chops[p.chop_count - 1] : 0.f;
+            VoiceParams play = p.voice;
+            play.start = pos;
+            play.end = 1.f;
+            play.loop_mode = LoopMode::OneShot;
+            play.amp_mode = AmpEnvMode::Adsr;
+            play.amp_sustain = 1.f;
+            play.amp_release_ms = 40.f;
+            for (unsigned i = k_clip_voices; i < k_max_voices; ++i) p.voices[i].force_stop();
+            p.voices[k_clip_voices].note_on(p.sample_ptr(), play, 1.f, sr);
+            set_status("CHOP lazy — resumed · hit pads to drop");
             return;
         }
+        break_undo_coalesce();
+        push_undo();
+        const int idx = p.add_chop_at(pos, pad_index);
+        if (idx < 0) {
+            set_status("CHOP — max 16 slices");
+            return;
+        }
+        p.chop_selected = idx;
+        char line[48];
+        std::snprintf(line, sizeof(line), "chop #%d → pad%d @ %.2f",
+                      idx + 1, pad_index + 1, double(pos));
+        set_status(line);
+        return;
     }
 
     const int existing = p.slice_for_pad(pad_index);
@@ -1238,9 +1363,7 @@ void Engine::chop_pad_press(int pad_index) {
         p.trigger_chop_slice(unsigned(existing), 1.f, sr);
         float a = 0.f, b = 1.f;
         p.chop_bounds(unsigned(existing), a, b);
-        p.voice.start = a;
-        p.voice.end = b;
-        clamp_trim_markers(p.voice);
+        // Do not write a/b into pad.voice — markers stay independent of trim.
         char line[40];
         std::snprintf(line, sizeof(line), "slice %d  %.2f–%.2f",
                       existing + 1, double(a), double(b));
@@ -1250,11 +1373,12 @@ void Engine::chop_pad_press(int pad_index) {
 
     // Soft-restart lazy only when there are no chops yet (don't wipe equal/lazy).
     if (p.chop_count > 0) {
-        set_status("CHOP — pad has no slice · EQ or lazy from empty");
+        set_status("CHOP — pad has no slice · Erase+pad or EQ · lazy from empty");
         return;
     }
 
     // Start lazy chop: this pad becomes slice 1 at 0; further pads drop markers.
+    // Never stop a running clip — stamp against its playhead, or start an audit scrub.
     break_undo_coalesce();
     push_undo();
     p.clear_chops();
@@ -1263,15 +1387,9 @@ void Engine::chop_pad_press(int pad_index) {
     p.chop_count = 1;
     p.chop_selected = 0;
     p.chop_lazy_armed = true;
-    VoiceParams play = p.voice;
-    play.start = 0.f;
-    play.end = 1.f;
-    play.loop_mode = LoopMode::OneShot;
-    play.amp_mode = AmpEnvMode::Adsr;
-    play.amp_sustain = 1.f;
-    play.amp_release_ms = 40.f;
-    for (auto& v : p.voices) v.force_stop();
-    p.voices[k_clip_voices].note_on(p.sample_ptr(), play, 1.f, sr);
+    float ignore = 0.f;
+    if (!any_playhead(ignore))
+        start_lazy_audit_play();
     set_status(std::string("CHOP lazy — pad") + std::to_string(pad_index + 1)
                + " play · hit pads to drop");
 }
@@ -1766,8 +1884,9 @@ void Engine::apply_playhead_automation(PadCell& p) {
         p.apply_chop_lock(params, &lane.step_at(ls + i0));
         apply_smooth_insert_locks(p, lane, ls, brace, pos);
     }
-    for (auto& v : p.voices) {
-        if (v.active()) v.live_params(params);
+    // Clip pool only — Chop audit / lazy scrub keep their own windows.
+    for (unsigned vi = 0; vi < k_clip_voices; ++vi) {
+        if (p.voices[vi].active()) p.voices[vi].live_params(params);
     }
 }
 
@@ -1780,6 +1899,14 @@ void Engine::live_push_pad(int pad_index) {
     p.voice.level = p.level;
     if (p.clip.playing && clock.running()) {
         apply_playhead_automation(p);
+        // Still push pad defaults into Chop audit (slice audition) when present.
+        if (in_chop_mode() && focused.load() == pad_index
+            && p.voices[k_clip_voices].active() && p.chop_selected >= 0) {
+            VoiceParams audit = p.voice;
+            p.apply_chop_bounds(audit, unsigned(p.chop_selected),
+                                /*force_one_shot=*/audit.loop_mode == LoopMode::OneShot);
+            p.voices[k_clip_voices].live_params(audit);
+        }
         return;
     }
     for (auto& v : p.voices) {

@@ -154,18 +154,24 @@ void SampleGlitchApp::surface(const SurfaceEvent& event) {
             }
 
             // Erase + pad (Ash):
+            //   Chop   → erase that pad's chop marker only (sample stays)
             //   SEQ    → clear that pad's sequence notes (sample/params stay)
             //   SAMPLE → clear that pad's sample assignment (sequence stays)
             // No launch/trigger. Beats copy paste / Shift+pad / pad press.
-            if (erase_held_ && !engine_.is_overlay_page()
-                && event.pad >= 0 && event.pad < int(sg::k_num_pads)) {
-                if (engine_.in_seq_mode()) {
-                    engine_.clear_pad_lane(event.pad);
+            if (erase_held_ && event.pad >= 0 && event.pad < int(sg::k_num_pads)) {
+                if (engine_.in_chop_mode() && engine_.in_sample_mode()) {
+                    engine_.erase_chop_for_pad(event.pad);
                     return;
                 }
-                if (engine_.in_sample_mode()) {
-                    engine_.clear_pad_sample(event.pad);
-                    return;
+                if (!engine_.is_overlay_page()) {
+                    if (engine_.in_seq_mode()) {
+                        engine_.clear_pad_lane(event.pad);
+                        return;
+                    }
+                    if (engine_.in_sample_mode()) {
+                        engine_.clear_pad_sample(event.pad);
+                        return;
+                    }
                 }
             }
 
@@ -444,10 +450,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
             engine_.set_pad_fx_view(sg::PadFxView::Slots);
         }
         else if (page == sg::PadPage::Chop) {
-            // Soft B1 steps equal count down through 2..16 (not capped at 8).
-            const unsigned cur = engine_.focus().chop_count >= 2
-                ? engine_.focus().chop_count : 4u;
-            engine_.equal_chop_split(cur <= 2 ? 16u : cur - 1u);
+            // Soft B1 = chop x2 equal slices: 2→4→8→16 (Ash).
+            engine_.chop_equal_double();
         }
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.cancel_erase_auto();
@@ -474,10 +478,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         }
         if (page == sg::PadPage::PadFx) engine_.set_pad_fx_view(sg::PadFxView::Params);
         else if (page == sg::PadPage::Chop) {
-            // Soft B2 steps equal count up through 2..16.
-            const unsigned cur = engine_.focus().chop_count >= 2
-                ? engine_.focus().chop_count : 2u;
-            engine_.equal_chop_split(cur >= 16 ? 2u : cur + 1u);
+            // Soft B2 = chop /2 equal slices: 16→8→4→2 (Ash).
+            engine_.chop_equal_halve();
         }
         else if (page == sg::PadPage::Browser) engine_.browser_back();
         else if (engine_.erase_auto_param.load() >= 0) engine_.confirm_erase_auto();
@@ -495,8 +497,8 @@ void SampleGlitchApp::handle_button(SurfaceButton button, bool pressed) {
         }
         if (page == sg::PadPage::PadFx) engine_.set_pad_fx_view(sg::PadFxView::Mixer);
         else if (page == sg::PadPage::Chop) {
-            // Soft B3 = jump presets: 8 · Shift = 16 (K3 still does continuous 2..16).
-            engine_.equal_chop_split(shift ? 16u : 8u);
+            // Soft B3 = erase all chops on focused pad (never the sample) (Ash).
+            engine_.clear_all_chops();
         }
         else if (page == sg::PadPage::Project) engine_.new_project();
         else if (page == sg::PadPage::Browser) engine_.browser_back();
@@ -1332,11 +1334,11 @@ void SampleGlitchApp::draw_waveform(juce::Graphics& g, int x, int y, int w, int 
 }
 
 void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3) {
-    draw_soft_labels(g, b1, b2, b3, -1);
+    draw_soft_labels(g, b1, b2, b3, -1, 0.f);
 }
 
 void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2,
-                                       const char* b3, int active_col) {
+                                       const char* b3, int active_col, float font_pt) {
     // FUI soft chips — bright white on black; active = orange underline (Ash ui-refs).
     // Sit just under the transport bar. Chip bottom stays at y=30.
     const int soft_y = k_transport_bar_h;
@@ -1354,7 +1356,8 @@ void SampleGlitchApp::draw_soft_labels(juce::Graphics& g, const char* b1, const 
             g.fillRect(x + 8.f, float(soft_y + chip_h - 3), 80.f, 2.f);
         }
         g.setColour(juce::Colours::white);
-        g.setFont(on ? 11.0f : 10.0f);
+        const float pt = font_pt > 0.f ? font_pt : (on ? 11.0f : 10.0f);
+        g.setFont(pt);
         g.drawFittedText(labels[i], int(x) + 2, soft_y + 1, 92, chip_h - 2,
                          juce::Justification::centred, 2);
     }
@@ -1365,8 +1368,8 @@ void SampleGlitchApp::draw_sample_column_chips(juce::Graphics& g) {
     // any other Shift labels on SAMPLE pages (Ash) — Shift+B1 Loop Lock is status-only.
     const int active_col = int(engine_.soft_active_col.load() % 3u);
     if (sg::SampleSub(engine_.sample_sub.load()) == sg::SampleSub::Chop) {
-        // Chop softs: step equal 2..16 down/up; B3 presets 8 / Shift+16.
-        draw_soft_labels(g, "EQ −\n*..", "EQ +\n.*.", "EQ 8\n..*", 0);
+        // Chop ops only — large readable labels, no EQ branding / junk glyphs (Ash).
+        draw_soft_labels(g, "x2", "/2", "CLR", -1, 16.0f);
         return;
     }
     char c0[24], c1[24], c2[24];
@@ -2023,9 +2026,11 @@ void SampleGlitchApp::draw_sample_mode(juce::Graphics& g) {
         float a = voice.start, b = voice.end;
         if (pad.chop_selected >= 0 && pad.chop_count > 0)
             pad.chop_bounds(unsigned(pad.chop_selected), a, b);
+        else if (pad.chop_count > 0)
+            pad.chop_bounds(0, a, b);
         std::snprintf(k1, sizeof(k1), "ST\n%.2f", double(a));
         std::snprintf(k2, sizeof(k2), "EN\n%.2f", double(b));
-        std::snprintf(k3, sizeof(k3), "EQ\n%u",
+        std::snprintf(k3, sizeof(k3), "N\n%u",
                       pad.chop_count >= 2 ? pad.chop_count : 0u);
         break;
     }

@@ -1112,6 +1112,7 @@ struct PadCell {
     }
 
     // Move selected slice start (and previous end) / end (next start). Keeps order.
+    // Markers only — never mutates pad.voice trim (Ash: unchopped playback stays).
     void nudge_chop_edge(unsigned index, bool edit_end, float pos01) {
         if (chop_count == 0 || index >= chop_count) return;
         pos01 = std::clamp(pos01, 0.f, 1.f);
@@ -1128,7 +1129,54 @@ struct PadCell {
         }
     }
 
-    // Audition one slice on the Chop overlay (bounded start→next). Never launches clip.
+    // Remap / clear AutoChop locks after a slice is removed.
+    void remap_autochop_after_remove(unsigned removed) {
+        const unsigned len = clip.safe_length();
+        for (unsigned s = 0; s < len; ++s) {
+            auto& st = clip.steps[s];
+            if (!st.has_auto(AutoChop)) continue;
+            if (chop_count == 0) {
+                st.clear_auto(AutoChop);
+                continue;
+            }
+            int ci = int(st.chop_index + 0.5f);
+            if (ci > int(removed)) --ci;
+            ci = std::clamp(ci, 0, int(chop_count) - 1);
+            st.chop_index = float(ci);
+        }
+    }
+
+    // Erase one chop marker (Chop overlay Erase+pad). Sample assignment stays.
+    // Returns true if a chop was removed.
+    bool remove_chop(unsigned index) {
+        if (chop_count == 0 || index >= chop_count) return false;
+        for (unsigned i = index; i + 1 < chop_count; ++i) {
+            chops[i] = chops[i + 1];
+            chop_pad[i] = chop_pad[i + 1];
+        }
+        --chop_count;
+        if (chop_count < k_max_chops) {
+            chops[chop_count] = 0.f;
+            chop_pad[chop_count] = int8_t(-1);
+        }
+        if (chop_selected == int(index))
+            chop_selected = chop_count == 0 ? -1 : int(std::min(index, chop_count - 1));
+        else if (chop_selected > int(index))
+            --chop_selected;
+        if (chop_count == 0) chop_lazy_armed = false;
+        remap_autochop_after_remove(index);
+        return true;
+    }
+
+    // Erase the chop owned by a hardware pad in the Chop overlay.
+    bool remove_chop_for_pad(int pad_index) {
+        const int idx = slice_for_pad(pad_index);
+        if (idx < 0) return false;
+        return remove_chop(unsigned(idx));
+    }
+
+    // Audition one slice on the Chop overlay (bounded start→next). Never launches
+    // clip and never stops a running sequence — audit pool only (Ash isolation).
     void trigger_chop_slice(unsigned index, float velocity, unsigned host_sr) {
         auto keep = sample_ptr();
         if (!keep || !keep->ok() || chop_count == 0) return;
@@ -1142,7 +1190,8 @@ struct PadCell {
         params.start = a;
         params.end = b;
         clamp_trim_markers(params);
-        for (auto& v : voices) v.force_stop();
+        // Leave clip voices alone so sequenced full-sample playback continues.
+        for (unsigned i = k_clip_voices; i < k_max_voices; ++i) voices[i].force_stop();
         voices[k_clip_voices].note_on(std::move(keep), params, velocity, host_sr);
     }
 

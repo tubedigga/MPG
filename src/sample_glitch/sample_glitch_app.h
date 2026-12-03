@@ -34,7 +34,7 @@ private:
     // Soft page labels sit under physical B1/B2/B3 at the TOP of the screen.
     void draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3);
     void draw_soft_labels(juce::Graphics& g, const char* b1, const char* b2, const char* b3,
-                          int active_col);
+                          int active_col, float font_pt = 0.f);
     void draw_sample_column_chips(juce::Graphics& g); // labeled columns + three-dot cues
     // Knob strip = three live value columns above the physical knobs (bottom).
     void draw_knob_strip(juce::Graphics& g, const char* k1, const char* k2, const char* k3);
